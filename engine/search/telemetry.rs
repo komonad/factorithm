@@ -7,6 +7,48 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+/// A routed candidate that violates only the bounded side. The excess
+/// is an observation from the search, never a lower bound on all layouts.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(super) struct NearMiss {
+    pub excess: i32,
+    pub depth: i32,
+    pub interface_width: i32,
+    trial: usize,
+}
+
+impl NearMiss {
+    pub(super) fn from_candidate(
+        candidate: &super::Candidate,
+        job: &super::Job,
+        plan: &super::Plan,
+        trial: usize,
+    ) -> Option<Self> {
+        let depth = i32::try_from(candidate.metrics["depth"].as_i64()?).ok()?;
+        let interface_width = i32::try_from(candidate.metrics["interface_width"].as_i64()?).ok()?;
+        let (excess, key) = match (job.max_depth, job.max_interface) {
+            (Some(d), None) if depth > d => (depth - d, "max_depth"),
+            (None, Some(h)) if interface_width > h => (interface_width - h, "max_interface_width"),
+            _ => return None,
+        };
+        let mut relaxed = job.clone();
+        relaxed.max_depth = None;
+        relaxed.max_interface = None;
+        relaxed.constraints.remove(key);
+        candidate.check(&relaxed, plan).ok()?;
+        Some(Self {
+            excess,
+            depth,
+            interface_width,
+            trial,
+        })
+    }
+
+    pub(super) fn retain(self, best: &mut Option<Self>) {
+        *best = Some(best.map_or(self, |old| old.min(self)));
+    }
+}
+
 /// Entity serial numbers depend on insertion order. Name wire endpoints by
 /// position and connector so reordering either list preserves the signature.
 pub(super) fn fingerprint(b: &Board) -> u64 {
@@ -33,6 +75,7 @@ pub(super) fn fingerprint(b: &Board) -> u64 {
 
 #[derive(Default)]
 pub(super) struct Telemetry {
+    pub(super) near_miss: Option<NearMiss>,
     layouts: HashSet<u64>,
     refining: usize,
     improvements: usize,
@@ -130,6 +173,11 @@ impl Search {
         });
         if let Some(sample) = &t.adaptive {
             summary["adaptive"] = sample.clone();
+        }
+        if best.is_none() {
+            if let Some(near) = t.near_miss {
+                summary["near_miss"] = json!(near);
+            }
         }
         summary
     }

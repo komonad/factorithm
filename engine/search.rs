@@ -28,6 +28,7 @@ fn adaptive(
     plan: &Plan,
     trial: usize,
     standard: Option<&Candidate>,
+    mut validate: impl FnMut(Candidate) -> Answer<Candidate>,
 ) -> Answer<Candidate> {
     if let Some(v) = standard.filter(|v| {
         v.replay["design"]["shared"] == true
@@ -49,9 +50,7 @@ fn adaptive(
                 "vertical":trial%4<2, "shrink":trial%8>=4,"beacons":beacons
             }),
         );
-        let result = attempt(&proposal, plan, 0)?;
-        result.check(job, plan)?;
-        return Ok(result);
+        return validate(attempt(&proposal, plan, 0)?);
     }
     job.inserters.scope(|| {
         job.quality.build(job.modules, || {
@@ -60,10 +59,7 @@ fn adaptive(
                 crate::placement::adaptive::proposal(&base, &design_plan(&base, plan), trial)
             })
             .and_then(|proposal| build(&proposal, plan, trial))
-            .and_then(|v| {
-                v.check(&base, plan)?;
-                Ok(v)
-            });
+            .and_then(&mut validate);
             if standard.is_some()
                 || proposal.is_ok()
                 || base.max_depth.is_some() == base.max_interface.is_some()
@@ -77,8 +73,7 @@ fn adaptive(
             if strip.max_depth.is_some() {
                 strip.floor.insert("transverse".into(), json!(true));
             }
-            let mut v = build(&strip, plan, 0)?;
-            v.check(job, plan)?;
+            let mut v = validate(build(&strip, plan, 0)?)?;
             if v.replay.is_null() {
                 v.replay =
                     json!({"floor":strip.floor,"design":{},"allocation":{},"attempts":1,"keep":1});
@@ -611,6 +606,7 @@ fn check_limits(job: &Job, plans: &[Plan], budget: usize) -> Answer<()> {
         return Ok(());
     }
     for (key, limit, label) in [
+        ("minimum_depth", job.max_depth.map(i64::from), "工厂进深"),
         (
             "minimum_interface",
             job.max_interface.map(i64::from),
@@ -625,7 +621,21 @@ fn check_limits(job: &Job, plans: &[Plan], budget: usize) -> Answer<()> {
         let Some(maximum) = limit else { continue };
         let bound = plans
             .iter()
-            .map(|p| p.lower_bound[key].as_i64().unwrap_or(0))
+            .map(|p| {
+                let bound = p.lower_bound[key].as_i64().unwrap_or(0);
+                if key == "area" {
+                    return bound;
+                }
+                // A rectangular machine may present either face to the interface.
+                p.processes
+                    .iter()
+                    .filter(|op| op.runs_s > plan::EPS)
+                    .map(|op| {
+                        let size = crate::board::dimensions(&op.machine, 0);
+                        i64::from(size.0.min(size.1))
+                    })
+                    .fold(bound, i64::max)
+            })
             .min()
             .unwrap_or(0);
         if bound > maximum {
@@ -733,6 +743,9 @@ impl Search {
             .is_some();
         let sample = self.telemetry.record(refined, &outcome.result);
         self.telemetry.adaptive = outcome.adaptive;
+        if let Some(miss) = outcome.near_miss {
+            miss.retain(&mut self.telemetry.near_miss);
+        }
         if let Some(parent) = outcome.next {
             self.pending.insert(trial, parent);
         }
@@ -821,8 +834,19 @@ impl Search {
                 .map(|(_, text)| text.as_str())
                 .collect::<Vec<_>>()
                 .join("；");
+            let detail = self.telemetry.near_miss.map_or_else(String::new, |m| {
+                let axis = if self.job.max_depth.is_some() {
+                    "进深"
+                } else {
+                    "接口宽度"
+                };
+                format!(
+                    "已布线候选中，{}×{} 最接近上限，{axis}超出 {} 格。",
+                    m.depth, m.interface_width, m.excess
+                )
+            });
             Err(format!(
-                "已搜索 {} 轮，暂未找到满足约束的布局。{errors}",
+                "已搜索 {} 轮，暂未找到满足约束的布局。{detail}{errors}",
                 self.n
             ))
         }
@@ -1304,6 +1328,40 @@ mod tests {
     fn infeasible_area_limit_is_detected_before_placement() {
         let error = Search::new(r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"],"constraints":{"max_area":1}}"#).err().unwrap();
         assert!(error.contains("厂内面积至少需要"), "{error}");
+    }
+
+    #[test]
+    fn machine_span_precedes_a_bounded_search() {
+        let mut task: Value =
+            serde_json::from_str(include_str!("../examples/green-circuits.json")).unwrap();
+        task["constraints"]["max_depth"] = json!(2);
+        let cause = Search::new(&task.to_string()).err().unwrap();
+        assert!(cause.contains("工厂进深至少需要 3 格"), "{cause}");
+    }
+
+    #[test]
+    fn a_routed_miss_is_diagnostic_only() {
+        let mut task: Value =
+            serde_json::from_str(include_str!("../examples/green-circuits.json")).unwrap();
+        task["constraints"]["max_depth"] = json!(8);
+        task["attempts"] = json!(4);
+        task["placement"] = json!("adaptive");
+        let mut search = Search::new(&task.to_string()).unwrap();
+        search.run_serial().unwrap();
+        let status = search.summary();
+        let near = &status["near_miss"];
+        let width = near["depth"].as_u64().unwrap();
+        assert!(width > 8);
+        assert_eq!(near["excess"], width - 8);
+        assert_eq!(status["solved"], 0);
+        assert!(status["best_metrics"].is_null());
+        let error = search.finish().unwrap_err();
+        assert!(error.contains("进深超出"));
+        assert!(!error.contains("至少需要"));
+        task["constraints"]["max_entities"] = json!(1);
+        let mut search = Search::new(&task.to_string()).unwrap();
+        search.run_serial().unwrap();
+        assert!(search.summary()["near_miss"].is_null());
     }
 
     #[test]

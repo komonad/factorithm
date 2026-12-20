@@ -13,6 +13,8 @@ pub(super) struct Outcome {
     pub next: Option<Pending>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adaptive: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near_miss: Option<super::telemetry::NearMiss>,
 }
 
 fn reflow(job: &Job, plan: &Plan, replay: &serde_json::Value) -> Option<Refinement> {
@@ -43,6 +45,16 @@ pub(super) fn evaluate(
 ) -> (Outcome, Option<Candidate>) {
     let plan = &plans[trial % plans.len()];
     let mut next = None;
+    let mut near_miss = None;
+    let mut validate = |v: Candidate| {
+        if let Err(reason) = v.check(job, plan) {
+            if let Some(miss) = super::telemetry::NearMiss::from_candidate(&v, job, plan, trial) {
+                miss.retain(&mut near_miss);
+            }
+            return Err(reason);
+        }
+        Ok(v)
+    };
     let mut run = || -> Answer<Candidate> {
         let mut v = if let Some(p) = parent {
             let mut proposal = resolve(job, &p.replay)?;
@@ -75,8 +87,7 @@ pub(super) fn evaluate(
                 area: v.metrics["area"].as_u64().ok_or("候选缺少面积")?,
             });
         }
-        v.check(job, plan)?;
-        Ok(v)
+        validate(v)
     };
     let mut result = run();
     if let Some(p) = parent.filter(|p| {
@@ -104,7 +115,13 @@ pub(super) fn evaluate(
     // the strip refinement chain. Its descendants remain budget independent.
     let mut adaptive = None;
     if crate::placement::adaptive::enabled(job, plan) {
-        let alternative = super::adaptive(job, plan, trial / plans.len(), result.as_ref().ok());
+        let alternative = super::adaptive(
+            job,
+            plan,
+            trial / plans.len(),
+            result.as_ref().ok(),
+            validate,
+        );
         let mut details = match &alternative {
             Ok(v) => {
                 serde_json::json!({"depth":v.metrics["depth"],"interface_width":v.metrics["interface_width"],
@@ -147,6 +164,7 @@ pub(super) fn evaluate(
             result,
             next,
             adaptive,
+            near_miss,
         },
         cached,
     )

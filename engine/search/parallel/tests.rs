@@ -133,6 +133,7 @@ fn reverse_completion_keeps_the_best_board_without_metadata_replay() {
 fn dependent() -> Outcome {
     Outcome {
         adaptive: None,
+        near_miss: None,
         result: Err("area exceeded".into()),
         next: Some(Pending {
             area: 140,
@@ -172,6 +173,7 @@ fn a_finished_branch_continues_before_other_roots_and_never_repeats_a_trial() {
             } else {
                 Outcome {
                     adaptive: None,
+                    near_miss: None,
                     result: Err(format!("failure {n}")),
                     next: None,
                 }
@@ -323,6 +325,7 @@ fn independent_plans_fill_idle_slots_and_never_borrow_a_move() {
             task,
             Outcome {
                 adaptive: None,
+                near_miss: None,
                 result: Err("blocked".into()),
                 next: None,
             },
