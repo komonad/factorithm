@@ -80,15 +80,20 @@ impl Frame {
 
 // The surface and underground edges of this one-dimensional DAG share
 // endpoints. Advancing past both mouths prevents overlapping tunnel pairs.
-fn connect(b: &mut Board, k: &str, x: i32, lo: i32, hi: i32, fluid: bool) -> Answer<()> {
-    let len = (hi + 1 - lo).max(0) as usize;
+fn connect(b: &mut Board, k: &str, start: P, end_y: i32, dir: u8, fluid: bool) -> Answer<()> {
+    let delta = if dir == S {
+        end_y - start.1
+    } else {
+        start.1 - end_y
+    };
+    let len = (delta + 1).max(0) as usize;
     let reach = if fluid {
         10
     } else {
         crate::inserters::tiers().primary().reach()
     } as usize;
     let layer = if fluid { 3 } else { 1 };
-    let pos = |i: usize| P(x, lo + i as i32);
+    let pos = |i: usize| start.step(dir, i as i32);
     let free = |i| b.get(pos(i)).is_none();
     let mut paths = vec![None; len + 1];
     paths[len] = Some((0, 0, len));
@@ -127,13 +132,13 @@ fn connect(b: &mut Board, k: &str, x: i32, lo: i32, hi: i32, fluid: bool) -> Ans
         let a = pos(i);
         let (_, _, z) = paths[i].ok_or_else(|| format!("{k} 在 {a:?} 无法跨过分区干线"))?;
         if z > i {
-            b.underground(a, pos(z), S, layer)?;
+            b.underground(a, pos(z), dir, layer)?;
             b.tag(a, k);
             b.tag(pos(z), k);
         } else if fluid {
             b.pipe(a, k)?;
         } else {
-            belt(b, k, x, a.1, S)?;
+            belt(b, k, a.0, a.1, dir)?;
         }
         i = z + 1;
     }
@@ -206,7 +211,11 @@ pub(super) fn layout(
     loads: &Value,
     count: i32,
     pitch: i32,
+    reverse: bool,
 ) -> Answer<(Board, P)> {
+    if reverse && count != 1 {
+        return Err("多分区干线需要同向供料".into());
+    }
     let mut input = Vec::new();
     let mut output = Vec::new();
     let mut network = BTreeMap::<String, Vec<i32>>::new();
@@ -240,7 +249,13 @@ pub(super) fn layout(
                 .filter(|e| {
                     e.cargo.contains(&name) && matches!(e.name.as_str(), "pipe" | "pipe-to-ground")
                 })
-                .map(|e| e.pos.0)
+                .map(|e| {
+                    if reverse {
+                        size.0 - 1 - e.pos.0
+                    } else {
+                        e.pos.0
+                    }
+                })
                 .max()
                 .unwrap_or(0);
             let peak = plan
@@ -260,40 +275,50 @@ pub(super) fn layout(
         .collect::<Vec<_>>();
     supply.sort_by_key(|s| std::cmp::Reverse(s.depth));
     let stride = if count == 1 { 2 } else { 5 };
-    let top = input.len() as i32 + stride * supply.len() as i32 + 1;
+    // A single panel has empty fixture columns. The innermost turns can
+    // occupy the old loaders as long as a tunnel still has a free mouth.
+    let top = if count == 1 && supply.is_empty() {
+        (input.len() as i32 - 1).max(0)
+    } else {
+        input.len() as i32 + stride * supply.len() as i32 + 1
+    };
+    let tail = output.len() as i32 - i32::from(count == 1 && !output.is_empty());
     let frame = Frame {
         length: size.1,
-        top,
+        top: if reverse { tail } else { top },
     };
     let meter = i32::from(count == 1 && output.last().is_some_and(|(x, _)| *x == size.1));
-    let final_size = P(size.1 + 2 + meter, top + size.0 + output.len() as i32);
+    let final_size = P(size.1 + 2 + meter, top + size.0 + tail);
     if i64::from(final_size.0) * i64::from(final_size.1) > BOARD_TILES {
         return Err("横向分区超过合并预算".into());
     }
     let mut b = frame.project(src)?;
+    let y_at = |y| if reverse { final_size.1 - 1 - y } else { y };
+    let dir = if reverse { N } else { S };
     let mut taps = Vec::new();
     for (i, line) in supply.iter().enumerate() {
-        taps.extend(line.trunk(&mut b, top - 2 - stride * i as i32, count, pitch)?);
+        taps.extend(line.trunk(&mut b, y_at(top - 2 - stride * i as i32), count, pitch)?);
     }
     for (p, k) in taps {
-        connect(&mut b, &k, p.0, p.1 + 1, top, true)?;
+        connect(&mut b, &k, p.step(dir, 1), y_at(top), dir, true)?;
     }
     // Monotone bends preserve port order and keep like inputs contiguous.
     for (i, (x, k)) in input.iter().rev().enumerate() {
-        let y = i as i32;
+        let y = y_at(i as i32);
         b.port(P(0, y), k, false)?;
         for px in 1..*x {
             belt(&mut b, k, px, y, E)?
         }
-        belt(&mut b, k, *x, y, S)?;
-        connect(&mut b, k, *x, y + 1, top, false)?;
+        belt(&mut b, k, *x, y, dir)?;
+        connect(&mut b, k, P(*x, y).step(dir, 1), y_at(top), dir, false)?;
     }
     let bottom = top + size.0 - 1;
     for (i, (x, k)) in output.iter().rev().enumerate() {
-        let y = bottom + 1 + i as i32;
-        for py in bottom..y {
-            belt(&mut b, k, *x, py, S)?
+        let lane = bottom + i32::from(count != 1) + i as i32;
+        for py in bottom..lane {
+            belt(&mut b, k, *x, y_at(py), dir)?
         }
+        let y = y_at(lane);
         for px in *x..final_size.0 - 1 {
             belt(&mut b, k, px, y, E)?
         }

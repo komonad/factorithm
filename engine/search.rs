@@ -29,6 +29,7 @@ fn adaptive(
     trial: usize,
     standard: Option<&Candidate>,
     mut validate: impl FnMut(Candidate) -> Answer<Candidate>,
+    spare: &mut Option<Candidate>,
 ) -> Answer<Candidate> {
     if let Some(v) = standard.filter(|v| {
         v.replay["design"]["shared"] == true
@@ -73,22 +74,34 @@ fn adaptive(
             if strip.max_depth.is_some() {
                 strip.floor.insert("transverse".into(), json!(true));
             }
-            let mut v = validate(build(&strip, plan, 0)?)?;
+            let mut v = validate(build_variants(&strip, plan, 0, spare)?)?;
             if v.replay.is_null() {
                 v.replay =
                     json!({"floor":strip.floor,"design":{},"allocation":{},"attempts":1,"keep":1});
             }
             v.replay["seed"] = json!(strip.seed);
+            if let Some(v) = spare {
+                v.replay["seed"] = json!(strip.seed);
+            }
             Ok(v)
         })
     })
 }
 
 fn build(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
+    build_variants(job, plan, trial, &mut None)
+}
+
+fn build_variants(
+    job: &Job,
+    plan: &Plan,
+    trial: usize,
+    spare: &mut Option<Candidate>,
+) -> Answer<Candidate> {
     let job = &*job.for_surface(&plan.surface);
     check_grid_bound(std::slice::from_ref(plan))?;
-    let mut result = crate::inserters::supply(plan, || {
-        if job.floor.get("transverse").is_some_and(|v| v == true) {
+    if job.floor.get("transverse").is_some_and(|v| v != false) {
+        let variants = crate::inserters::supply(plan, || {
             let mut local = job.clone();
             let cap = local.max_depth.take().ok_or("横向布置需要进深上限")?;
             local.constraints.remove("max_depth");
@@ -97,13 +110,17 @@ fn build(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
             local
                 .constraints
                 .insert("max_interface_width".into(), json!(cap));
-            let mut v = assemble(&local, plan, trial)?;
-            crate::placement::regions::transverse(job, plan, &mut v)?;
-            if v.replay.is_object() {
-                v.replay["floor"]["transverse"] = json!(true);
-            }
-            return Ok(v);
-        }
+            let core = assemble(&local, plan, trial)?;
+            crate::placement::regions::transverse(job, plan, core)
+        })?;
+        let mut offers = variants.into_iter().map(|v| finalize(job, plan, v));
+        let first = offers.next().ok_or("缺少横向布置结果")?;
+        return match offers.next() {
+            Some(second) => compete(job, plan, first, second, spare),
+            None => first,
+        };
+    }
+    let result = crate::inserters::supply(plan, || {
         if matches!(plan.processes.as_slice(), [op] if op.recipe==crate::catalyst::RECIPE) {
             return crate::catalyst::build(job, plan, variant(job, trial)?);
         }
@@ -127,6 +144,10 @@ fn build(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
             assemble(job, plan, trial)
         }
     })?;
+    finalize(job, plan, result)
+}
+
+fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> {
     if result.metrics["beacon_stagger"].as_u64().unwrap_or(0) > 0 {
         // Routing and trimming can release sites that were blocked during placement.
         let mut aligned = result.b.clone();
@@ -229,6 +250,16 @@ pub(crate) fn choose(
     a: Answer<Candidate>,
     b: Answer<Candidate>,
 ) -> Answer<Candidate> {
+    compete(job, plan, a, b, &mut None)
+}
+
+fn compete(
+    job: &Job,
+    plan: &Plan,
+    a: Answer<Candidate>,
+    b: Answer<Candidate>,
+    spare: &mut Option<Candidate>,
+) -> Answer<Candidate> {
     match (a, b) {
         (Ok(x), Ok(y)) => {
             let eligible = (x.check(job, plan).is_ok(), y.check(job, plan).is_ok());
@@ -237,7 +268,11 @@ pub(crate) fn choose(
             } else {
                 select_metrics(job, &[&x.metrics, &y.metrics])? == Some(1)
             };
-            Ok(if take_y { y } else { x })
+            let (winner, other) = if take_y { (y, x) } else { (x, y) };
+            if eligible == (true, true) && other.replay.is_object() {
+                *spare = Some(other);
+            }
+            Ok(winner)
         }
         (Err(_), Ok(y)) => Ok(y),
         (original, _) => original,
@@ -653,6 +688,8 @@ pub struct Search {
     pub n: usize,
     pub steps: usize,
     passes: Vec<Score>,
+    #[cfg(not(target_arch = "wasm32"))]
+    alternatives: BTreeMap<usize, Score>,
     pending: BTreeMap<usize, Pending>,
     dependent: Vec<bool>,
     cached: Option<Candidate>,
@@ -682,6 +719,8 @@ impl Search {
             n: 0,
             steps,
             passes: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            alternatives: BTreeMap::new(),
             pending: BTreeMap::new(),
             dependent,
             cached: None,
@@ -753,6 +792,13 @@ impl Search {
         match outcome.result {
             Ok(score) => {
                 debug_assert_eq!(score.trial, trial);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(alt) = outcome
+                    .alternative
+                    .filter(|c| c.fingerprint != score.fingerprint)
+                {
+                    self.alternatives.insert(trial, alt);
+                }
                 self.solved += 1;
                 let i = self.passes.partition_point(|v| v.trial < trial);
                 self.passes.insert(i, score);
@@ -880,7 +926,15 @@ impl Search {
             return Ok(None);
         };
         let layout = self.layout(ix)?;
-        self.passes.remove(ix);
+        let trial = self.passes[ix].trial;
+        // An alternate has the same trial number but its own resolved
+        // geometry. Replace the score only when verification consumes the head.
+        if let Some(other) = self.alternatives.remove(&trial) {
+            self.passes[ix] = other;
+            self.cached = None;
+        } else {
+            self.passes.remove(ix);
+        }
         Ok(Some(layout))
     }
 

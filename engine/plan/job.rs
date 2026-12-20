@@ -879,9 +879,9 @@ impl Job {
         if self
             .floor
             .get("transverse")
-            .is_some_and(|v| !v.is_boolean())
+            .is_some_and(|v| !v.is_boolean() && v != "clockwise" && v != "counterclockwise")
         {
-            return Err("floor.transverse 需要布尔值".into());
+            return Err("floor.transverse 需要布尔值、clockwise 或 counterclockwise".into());
         }
         if let Some(counts) = self.floor.get("row_counts") {
             if self.floor.get("contacts").is_some_and(|v| v == true)

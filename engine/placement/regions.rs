@@ -231,7 +231,11 @@ pub(crate) fn divide(plan: &Plan, count: i32) -> Plan {
 
 /// Keep the commissioned internal routes. Rebuild the external bends, robot
 /// coverage and power connections in the final coordinate system.
-pub(crate) fn transverse(job: &Job, plan: &Plan, candidate: &mut Candidate) -> Answer<()> {
+pub(crate) fn transverse(
+    job: &Job,
+    plan: &Plan,
+    mut candidate: Candidate,
+) -> Answer<Vec<Candidate>> {
     if !supported(plan) || job.platform() || job.recycle_overflow {
         return Err("横向布置需要无回流的常温产线和固体出口".into());
     }
@@ -259,29 +263,74 @@ pub(crate) fn transverse(job: &Job, plan: &Plan, candidate: &mut Candidate) -> A
         return Err("横向布置需要两侧对齐的接口".into());
     }
     body.ports = pins;
-    let (mut b, size) = axis::layout(body, size, plan, &candidate.loads, 1, size.1)?;
-    // Bends preserve the order of repeated inputs. Each loader can carry a
-    // different demand and stacking limit even when the item names match.
-    for (p, _, out) in b.ports.iter().filter(|(_, k, _)| !data().is_fluid(k)) {
-        let ((side, _), (attrs, load)) = terminals.pop_first().ok_or("缺少原始接口")?;
-        if *out != side {
-            return Err("横向布置的传送带接口不匹配".into());
+    let build = |src: Board, reverse: bool| -> Answer<Candidate> {
+        let (mut b, size) = axis::layout(src, size, plan, &candidate.loads, 1, size.1, reverse)?;
+        // Bends preserve the order of repeated inputs. Each loader can carry a
+        // different demand and stacking limit even when the item names match.
+        let mut ports = b
+            .ports
+            .iter()
+            .filter(|(_, k, _)| !data().is_fluid(k))
+            .collect::<Vec<_>>();
+        ports.sort_by_key(|(p, _, out)| (*out, p.1));
+        if terminals.len() != ports.len() {
+            return Err("横向布置未接通全部传送带接口".into());
         }
-        b.entities[b.occ[p]].attrs = attrs;
-        if let Some(q) = load {
-            b.feeder_load.insert(*p, q);
+        for ((p, _, out), ((side, _), (attrs, load))) in ports.into_iter().zip(&terminals) {
+            if out != side {
+                return Err("横向布置的传送带接口不匹配".into());
+            }
+            b.entities[b.occ[p]].attrs = attrs.clone();
+            if let Some(q) = load {
+                b.feeder_load.insert(*p, *q);
+            }
+        }
+        b.open_spans()?;
+        pipeline::check(&b, pipeline::LIMIT)?;
+        power::construction(&mut b, size, job)?;
+        power::install(&mut b, size, job, &plan.surface)?;
+        b.check_belt_spans()?;
+        let metrics = report::estimate(&b, job, plan, &candidate.heating);
+        let mut replay = candidate.replay.clone();
+        if replay.is_null() {
+            replay = json!({"floor":{},"design":{},"allocation":{},"attempts":1,"keep":1});
+        }
+        replay["floor"]["transverse"] = json!(if reverse {
+            "counterclockwise"
+        } else {
+            "clockwise"
+        });
+        Ok(Candidate {
+            b,
+            metrics,
+            replay,
+            ..candidate.clone()
+        })
+    };
+    let turn = &job.floor["transverse"];
+    if turn == "clockwise" {
+        return build(body, false).map(|c| vec![c]);
+    }
+    let mut results = Vec::new();
+    if turn == true {
+        if let Ok(c) = build(body.clone(), false) {
+            results.push(c);
         }
     }
-    if !terminals.is_empty() {
-        return Err("横向布置未接通全部传送带接口".into());
+    // A half-turn before projection gives a counterclockwise pose. Keep
+    // the supply face at the bottom and the outlet face at the top.
+    body.rotate_cw();
+    body.rotate_cw();
+    let mut reverse = Board::default();
+    match reverse
+        .append(&body, size)
+        .and_then(|_| build(reverse, true))
+    {
+        Ok(c) => results.push(c),
+        Err(e) if results.is_empty() => return Err(e),
+        Err(_) => (),
     }
-    b.open_spans()?;
-    pipeline::check(&b, pipeline::LIMIT)?;
-    power::construction(&mut b, size, job)?;
-    power::install(&mut b, size, job, &plan.surface)?;
-    candidate.metrics = report::estimate(&b, job, plan, &candidate.heating);
-    candidate.b = b;
-    Ok(())
+    Ok(results)
 }
 
 pub(crate) fn build(
@@ -404,7 +453,7 @@ pub(crate) fn build(
             ));
         }
         let (mut b, size) = if across {
-            axis::layout(b, size, plan, &loads, cfg.count, pitch)?
+            axis::layout(b, size, plan, &loads, cfg.count, pitch, false)?
         } else {
             (b, size)
         };

@@ -113,7 +113,10 @@ fn a_shallow_strip_replays_the_secondary_seed_and_keeps_both_outputs() {
     let result = solve(&job);
     check(&job, &result);
     let replay = &result["search"]["replay"];
-    assert_eq!(replay["floor"]["transverse"], true);
+    assert!(matches!(
+        replay["floor"]["transverse"].as_str(),
+        Some("clockwise" | "counterclockwise")
+    ));
     assert_ne!(replay["seed"], job["seed"]);
     assert_eq!(
         result["ports"]

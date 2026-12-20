@@ -134,6 +134,8 @@ fn dependent() -> Outcome {
     Outcome {
         adaptive: None,
         near_miss: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        alternative: None,
         result: Err("area exceeded".into()),
         next: Some(Pending {
             area: 140,
@@ -174,6 +176,8 @@ fn a_finished_branch_continues_before_other_roots_and_never_repeats_a_trial() {
                 Outcome {
                     adaptive: None,
                     near_miss: None,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    alternative: None,
                     result: Err(format!("failure {n}")),
                     next: None,
                 }
@@ -326,6 +330,8 @@ fn independent_plans_fill_idle_slots_and_never_borrow_a_move() {
             Outcome {
                 adaptive: None,
                 near_miss: None,
+                #[cfg(not(target_arch = "wasm32"))]
+                alternative: None,
                 result: Err("blocked".into()),
                 next: None,
             },
@@ -459,6 +465,40 @@ fn a_resumed_worker_replays_the_same_equipment_enumeration() {
         }
         assert_eq!(search.finish(), crate::generate(&formulas(steps)));
     }
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(debug_assertions, ignore = "two orientated production banks")]
+fn verification_can_consume_both_rotations_of_one_trial() {
+    let mut spec: Value =
+        serde_json::from_str(include_str!("../../../examples/science-pair.json")).unwrap();
+    spec["placement"] = json!("adaptive");
+    spec["constraints"]["max_depth"] = json!(20);
+    spec["attempts"] = json!(2);
+    spec["seed"] = json!(49);
+    let mut search = Search::new(&spec.to_string()).unwrap();
+    search.run(2, Default::default()).unwrap();
+    assert_eq!(search.solved, 1);
+    let a = search.take_best().unwrap().unwrap();
+    let b = search.take_best().unwrap().unwrap();
+    assert_eq!(a["search"]["trial"], b["search"]["trial"]);
+    assert_ne!(
+        a["search"]["replay"]["floor"]["transverse"],
+        b["search"]["replay"]["floor"]["transverse"]
+    );
+    assert!(a["blueprint"] != b["blueprint"]);
+    for layout in [a, b] {
+        let mut replay = spec.clone();
+        replay
+            .as_object_mut()
+            .unwrap()
+            .extend(layout["search"]["replay"].as_object().unwrap().clone());
+        let out: Value =
+            serde_json::from_str(&crate::generate(&replay.to_string()).unwrap()).unwrap();
+        assert!(out["blueprint"] == layout["blueprint"]);
+    }
+    assert!(search.take_best().unwrap().is_none());
 }
 
 #[test]
