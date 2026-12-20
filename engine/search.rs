@@ -35,7 +35,20 @@ fn adaptive(
             && v.metrics["machines"].as_u64().is_some_and(|n| n > 100)
     }) {
         let mut proposal = resolve(job, &v.replay)?;
-        proposal.floor.insert("compaction".into(), json!(trial % 8));
+        let beacons =
+            v.b.entities
+                .iter()
+                .filter(|e| e.name == crate::board::BEACON)
+                .map(|e| [e.pos.0, e.pos.1])
+                .collect::<Vec<_>>();
+        proposal.floor.insert(
+            "compaction".into(),
+            json!({
+                "radius":if trial%2==0{2}else{4},
+                "friction":if trial%4<2{4}else{8},
+                "vertical":trial%4<2, "shrink":trial%8>=4,"beacons":beacons
+            }),
+        );
         let result = attempt(&proposal, plan, 0)?;
         result.check(job, plan)?;
         return Ok(result);

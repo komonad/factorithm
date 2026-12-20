@@ -150,7 +150,17 @@ pub(crate) fn proposal(base: &Job, demand: &Plan, trial: usize) -> Answer<Job> {
     {
         return Err("生产单元数量超出自由排布预算".into());
     }
-    job.design.insert("pool_capacity".into(), json!(false));
+    // A producer feeding both a local recipe and an external sink cannot
+    // rely on free exchange of work after separate lanes are assigned.
+    if demand
+        .outputs_s
+        .keys()
+        .any(|k| demand.processes.iter().any(|op| op.inputs.contains_key(k)))
+    {
+        job.design.insert("pool_capacity".into(), json!(false));
+        job.allocation
+            .insert("margin".into(), job.design["reserve"].clone());
+    }
     let border = floor_value(&job, "border");
     let width = room(base.max_depth, border);
     let height = room(base.max_interface, border);
