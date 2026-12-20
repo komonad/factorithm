@@ -193,8 +193,17 @@ fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> 
         if count != 0 {
             result.metrics["staggered_discharges"] = json!(count);
         }
-        if let Some(fraction) = crate::placement::adaptive::supply::fraction(&result.b, plan) {
+        if let Some((fraction, changes)) = crate::inserters::supply(plan, || {
+            Ok(crate::placement::adaptive::supply::assess(
+                &mut result.b,
+                plan,
+                &mut result.loads,
+            ))
+        })? {
             result.metrics["connected_supply"] = json!(fraction);
+            if !changes.is_empty() {
+                result.metrics["metered_pickups"] = json!(changes);
+            }
         }
     }
     result.b.check_belt_spans()?;

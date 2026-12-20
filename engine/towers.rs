@@ -5,7 +5,7 @@ use crate::board::*;
 use crate::catalog::{data, Map};
 use crate::cell::Cell;
 use crate::fabric::Link;
-use crate::plan::{Answer, Plan, EPS};
+use crate::plan::{Answer, Plan, Process, EPS};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod allocation;
@@ -47,6 +47,11 @@ pub(crate) fn coverage_at(b: &Board, pos: P, side: i32) -> usize {
     .sites()
     .filter(|&p| b.get(p).is_some_and(|e| e.name == BEACON && e.pos == p))
     .count()
+}
+
+pub(crate) fn commissioned_capacity(b: &Board, op: &Process, pos: P) -> f64 {
+    let count = coverage_at(b, pos, data().machines[&op.machine].size);
+    op.capacity(count).min(transfer::limit(b, pos, op, true))
 }
 
 struct Site {

@@ -5,6 +5,8 @@ use crate::board::{BeltTier, Board, Entity, LOAD};
 use crate::catalog::data;
 use crate::plan::Plan;
 use std::collections::{BTreeMap, BTreeSet};
+mod priority;
+pub(crate) use priority::Meter;
 
 #[derive(Clone)]
 struct Components(Vec<usize>);
@@ -86,7 +88,9 @@ fn contacts(b: &Board) -> Option<(Components, BTreeMap<usize, Contacts>)> {
             for at in e.tiles() {
                 if let Some(&j) = b.occ.get(&at.step(e.d, 1)) {
                     let dest = &b.entities[j];
-                    if dest.name == LOAD || BeltTier::component(&dest.name).is_some() {
+                    if dest.name == LOAD
+                        || (BeltTier::component(&dest.name).is_some() && dest.d != e.d ^ 2)
+                    {
                         lines.join(id, j);
                     }
                 }
@@ -113,12 +117,19 @@ struct Machine {
     capacity: f64,
     contacts: Contacts,
     signature: Signature,
+    column: usize,
 }
 
-/// Return the fraction of requested solid output supported by this
-/// relaxation, clipped at one. Unknown hardware and oversized models
-/// stay unscored. Finite buffers may supply an individual short window.
-pub(crate) fn fraction(b: &Board, plan: &Plan) -> Option<f64> {
+struct Model {
+    machines: Vec<Machine>,
+    limits: Vec<(Vec<f64>, f64)>,
+    width: usize,
+    first_cap: usize,
+}
+
+/// Unknown hardware and oversized models stay unscored. Finite buffers
+/// may supply an individual short window even with a steady-state deficit.
+fn model(b: &Board, plan: &Plan) -> Option<Model> {
     if plan.processes.len() < 2 || plan.outputs_s.keys().any(|k| data().is_fluid(k)) {
         return None;
     }
@@ -171,6 +182,7 @@ pub(crate) fn fraction(b: &Board, plan: &Plan) -> Option<f64> {
                 capacity: op.capacity(count),
                 contacts: links.remove(&id)?,
                 signature: Vec::new(),
+                column: 0,
             });
         }
     }
@@ -229,40 +241,74 @@ pub(crate) fn fraction(b: &Board, plan: &Plan) -> Option<f64> {
             }
         }
     }
+    compress(machines, demand)
+}
+
+fn compress(mut machines: Vec<Machine>, demand: Vec<f64>) -> Option<Model> {
     let mut groups = BTreeMap::new();
-    for m in machines {
-        *groups.entry((m.op, m.signature)).or_insert(0.) += m.capacity;
+    for (id, machine) in machines.iter().enumerate() {
+        groups
+            .entry((machine.op, machine.signature.clone()))
+            .or_insert_with(Vec::new)
+            .push(id);
     }
     if groups.len() > 256 || demand.len() > 512 {
         return None;
     }
-    let mut rows = vec![vec![0.; groups.len() + 1]; demand.len()];
-    let mut capacities = Vec::new();
-    for (i, ((_, signature), rate)) in groups.into_iter().enumerate() {
-        for (eq, amount) in signature {
-            rows[eq][i + 1] += f64::from_bits(amount);
-        }
-        capacities.push(rate);
+    let width = groups.len() + 1;
+    let mut limits = vec![(vec![0.; width], 0.); demand.len()];
+    for ((row, _), need) in limits.iter_mut().zip(demand) {
+        row[0] = need;
     }
-    fit(rows, demand, capacities)
+    let first_cap = limits.len();
+    let unit = |i| {
+        let mut row = vec![0.; width];
+        row[i] = 1.;
+        row
+    };
+    limits.push((unit(0), 1.));
+    for (i, ((_, signature), ids)) in groups.into_iter().enumerate() {
+        let column = i + 1;
+        for (eq, amount) in signature {
+            limits[eq].0[column] += f64::from_bits(amount);
+        }
+        let mut rate = 0.;
+        for id in ids {
+            machines[id].column = column;
+            rate += machines[id].capacity;
+        }
+        limits.push((unit(column), rate));
+    }
+    Some(Model {
+        machines,
+        limits,
+        width,
+        first_cap,
+    })
 }
 
-fn fit(mut rows: Vec<Vec<f64>>, demand: Vec<f64>, capacities: Vec<f64>) -> Option<f64> {
-    let n = capacities.len() + 1;
-    for (r, need) in rows.iter_mut().zip(demand) {
-        r[0] = need;
+impl Model {
+    fn fraction(&self) -> Option<f64> {
+        let mut objective = vec![0.; self.width];
+        objective[0] = -1.;
+        crate::linear::minimum(&objective, self.limits.clone())
+            .ok()
+            .map(|x| x[0].clamp(0., 1.))
     }
-    let mut limits = rows.into_iter().map(|r| (r, 0.)).collect::<Vec<_>>();
-    for (i, cap) in std::iter::once(1.).chain(capacities).enumerate() {
-        let mut terms = vec![0.; n];
-        terms[i] = 1.;
-        limits.push((terms, cap));
+}
+
+pub(crate) fn assess(
+    b: &mut Board,
+    plan: &Plan,
+    loads: &mut serde_json::Value,
+) -> Option<(f64, Vec<Meter>)> {
+    let mut balance = model(b, plan)?;
+    let fraction = balance.fraction()?;
+    let mut changes = Vec::new();
+    if fraction >= 1. - crate::plan::EPS {
+        changes = priority::reserve(b, plan, &mut balance, loads);
     }
-    let mut objective = vec![0.; n];
-    objective[0] = -1.;
-    crate::linear::minimum(&objective, limits)
-        .ok()
-        .map(|x| x[0].clamp(0., 1.))
+    Some((fraction, changes))
 }
 
 #[cfg(test)]
@@ -271,6 +317,10 @@ mod tests {
     use crate::board::{E, N, P, S, W};
     use crate::plan::{self, Job};
     use serde_json::json;
+
+    fn fraction(b: &Board, plan: &Plan) -> Option<f64> {
+        model(b, plan)?.fraction()
+    }
 
     #[test]
     fn a_stranded_producer_changes_the_bound_without_changing_capacity() {
