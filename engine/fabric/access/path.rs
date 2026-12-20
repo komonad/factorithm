@@ -54,6 +54,9 @@ impl Segment {
     pub(super) fn plan(&self, b: &Board, set: &Contacts, size: P, bores: &Bores) -> Option<Edit> {
         let begin = (self.start.next(), self.start.d);
         let goal = (self.end.p, self.end.d);
+        let meter = b
+            .get(goal.0)
+            .is_some_and(|e| e.name == LOAD && e.attrs["type"] == "input");
         let mut best = BTreeMap::new();
         let mut queue = BinaryHeap::new();
         let source = (0, 0, 0, 0);
@@ -136,7 +139,8 @@ impl Segment {
             }
             let mut edge = |q: P, heading: u8, ground: bool| {
                 let next = (q, heading);
-                if q == goal.0 && heading != goal.1 {
+                // Both lanes of the final surface belt must span a full tile.
+                if q == goal.0 && (heading != goal.1 || meter && ground && d != heading) {
                     return;
                 }
                 let (length, turns, underground, count) = score;

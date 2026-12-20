@@ -16,6 +16,19 @@ fn upstream(b: &Board, p: P) -> Option<u8> {
     dirs.next().is_none().then_some(d)
 }
 
+fn bend(b: &Board, p: P, d: u8) -> bool {
+    b.get(p).is_some_and(|e| e.name.ends_with("transport-belt"))
+        && upstream(b, p).is_some_and(|incoming| incoming % 2 != d % 2)
+}
+
+pub(crate) fn curved_meter(b: &Board) -> Option<P> {
+    b.ports.iter().find_map(|&(p, _, out)| {
+        let e = b.get(p)?;
+        let belt = p.step(e.d, -1);
+        (out && e.name == LOAD && bend(b, belt, e.d)).then_some(belt)
+    })
+}
+
 fn project(origin: P, p: P, d: u8) -> P {
     if d == E || d == W {
         P(origin.0, p.1)
@@ -71,6 +84,7 @@ impl Shift {
             if travel == d
                 && slot != port
                 && dist > 0
+                && !(out && dist == 1 && bend(b, next, d))
                 && slot.step(d, step * dist) == next
                 && cleared.len() + 1 > dist as usize + saving
             {

@@ -261,6 +261,41 @@ fn all_parallel_extensions_stop_at_the_first_shared_column() {
 }
 
 #[test]
+fn shortening_keeps_a_straight_meter_after_the_last_turn() {
+    let mut b = Board::default();
+    for (x, y, d) in [
+        (6, 1, E),
+        (7, 1, N),
+        (7, 0, W),
+        (6, 0, W),
+        (5, 0, S),
+        (5, 1, S),
+        (5, 2, S),
+        (5, 3, S),
+        (5, 4, E),
+        (6, 4, E),
+        (7, 4, E),
+    ] {
+        b.belt(P(x, y), d).unwrap();
+    }
+    b.port(P(8, 4), "iron-plate", true).unwrap();
+    assert!(shorten(&mut b, P(9, 6), &Rates::new()) > 0);
+    assert_eq!(curved_meter(&b), None);
+    assert_eq!(b.get(P(6, 4)).unwrap().d, E);
+}
+
+#[test]
+fn a_single_side_feed_curves_the_meter_but_opposing_feeds_do_not() {
+    let mut b = Board::default();
+    b.belt(P(3, 1), S).unwrap();
+    b.belt(P(3, 2), E).unwrap();
+    b.port(P(4, 2), "iron-plate", true).unwrap();
+    assert_eq!(curved_meter(&b), Some(P(3, 2)));
+    b.belt(P(3, 3), N).unwrap();
+    assert_eq!(curved_meter(&b), None);
+}
+
+#[test]
 fn a_side_merge_keeps_one_straight_output_buffer() {
     let mut b = Board::default();
     for (p, d) in [

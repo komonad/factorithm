@@ -198,6 +198,9 @@ pub struct Candidate {
 
 impl Candidate {
     pub fn check(&self, job: &Job, plan: &Plan) -> Answer<()> {
+        if let Some(p) = crate::fabric::access::curved_meter(&self.b) {
+            return Err(format!("出口计量带必须为直线，位置 {p:?}"));
+        }
         let m = &self.metrics;
         if let Some(k) = self.heating["fuel"]
             .as_str()
