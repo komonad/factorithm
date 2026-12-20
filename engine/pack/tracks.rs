@@ -11,6 +11,7 @@ use serde_json::json;
 
 pub(crate) mod contacts;
 mod inlet;
+mod serial;
 
 #[derive(Clone)]
 struct Face {
@@ -230,10 +231,20 @@ fn mount(plan: &Plan, rows: &[Row], h: i32, variant: usize) -> Answer<Draft> {
     b.port(port, item, true)?;
     let size = P(port.0 + 1, h);
     crate::fabric::check_grid(size)?;
+    limit_inlets(&mut b, plan);
+    Ok(Draft {
+        b,
+        size,
+        links: Vec::new(),
+        offsets: vec![offset; rows.len()],
+    })
+}
+
+fn limit_inlets(b: &mut Board, plan: &Plan) {
     for (p, k, out) in b.ports.clone() {
         if !out {
             let id = b.occ[&p];
-            crate::cell::limit_inventory(&mut b, id, &k, plan.inputs_s[&k], &[]);
+            crate::cell::limit_inventory(b, id, &k, plan.inputs_s[&k], &[]);
             if !crate::inserters::allowed(STACK)
                 && plan.inputs_s[&k] <= plan.belts.input.speed(data()) + EPS
             {
@@ -241,12 +252,6 @@ fn mount(plan: &Plan, rows: &[Row], h: i32, variant: usize) -> Answer<Draft> {
             }
         }
     }
-    Ok(Draft {
-        b,
-        size,
-        links: Vec::new(),
-        offsets: vec![offset; rows.len()],
-    })
 }
 
 /// Route the feed rows with the generic bank router. `inlet::connect` only
@@ -950,6 +955,23 @@ fn explore_shape(
     }
     let faces = cells.iter().map(Face::read).collect::<Option<Vec<_>>>()?;
     let step = faces[0].height - 1;
+    if n == 1
+        && job.placement == crate::plan::PlacementMode::Adaptive
+        && job.max_interface.is_some_and(|h| h < 2 * step + 1)
+        && matching(&faces, plan, &[false, true])
+    {
+        if let Ok(mut v) = serial::solve(job, plan, trial, &cells, &faces) {
+            if v.check(job, plan).is_ok() {
+                let mut resolved = job.clone();
+                resolved.floor.insert(
+                    "row_counts".into(),
+                    json!(cells.iter().map(|r| r.count).collect::<Vec<_>>()),
+                );
+                v.replay = crate::search::replay_settings(&resolved, plan, trial, false).ok()?;
+                return Some(v);
+            }
+        }
+    }
     let mut best = None;
     for mask in row_patterns(cells.len(), step) {
         if !matching(&faces, panel, &mask) {
