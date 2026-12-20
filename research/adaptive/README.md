@@ -80,3 +80,9 @@ python research/adaptive/compare.py --pair single output/reference output/strip 
 ```sh
 python research/adaptive/discharge.py output/sweep-0ebba8a output/single-c9ee0c8 --exe output/bin/baseline.exe --out output/phase-study --csv output/discharge.csv
 ```
+
+### 供料连通性与试产顺序
+
+[复测记录](strips-ranked-0482cd6.csv)使用 `0482cd6`，两组都用三个搜索线程，验收序列用四个线程。先比较各条固体供料线路能支持的稳态产量，再按配置排序。首选图未通过时，优先试产采样较少的设备方案、排数及朝向组合。同一轮的备选图仍可参加后续试产。
+
+单边组的首选图、期末取足和四张上限通过数分别为 36、37 和 42。跨场景组分别为 16、16 和 18。以首选图的实测结果为准，`legendary-d150` 的生产科技包缺口为 5,264，`rockets-h60` 的轻质框架缺口为 13,608。两者均在第二张图通过。两项 `game: base` 任务在物料规划后结束，没有布局。
