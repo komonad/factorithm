@@ -1,0 +1,647 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Factorithm · 布局对照</title>
+  <style>
+    :root {
+      font:
+        15px/1.55 system-ui,
+        "Microsoft YaHei",
+        sans-serif;
+      color: #152b38;
+      background: #f2f5f7;
+      --weak: #536978;
+      --ink: #0b665c;
+      --line: #d9e1e5;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+    }
+    header {
+      background: #102d3a;
+      color: white;
+      padding: 16px max(20px, calc((100vw - 1520px) / 2));
+      display: flex;
+      align-items: center;
+      gap: 18px;
+    }
+    header strong {
+      font-size: 21px;
+      letter-spacing: -0.6px;
+    }
+    header span {
+      color: #c0d7e2;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    main {
+      padding: 22px;
+      max-width: 1564px;
+      margin: auto;
+    }
+    h1 {
+      font-size: 24px;
+      letter-spacing: -0.6px;
+    }
+    button,
+    select {
+      font: inherit;
+      font-size: 14px;
+      background: white;
+      color: #213849;
+      border: 1px solid #c8d5dc;
+      padding: 6px 12px;
+      border-radius: 7px;
+      max-width: 100%;
+      cursor: pointer;
+    }
+    button:hover,
+    select:hover {
+      border-color: var(--ink);
+    }
+    button:focus-visible,
+    select:focus-visible {
+      outline: 3px solid #5ec6bb;
+    }
+    button:disabled {
+      opacity: 0.35;
+      cursor: default;
+    }
+    h2 {
+      font-size: 17px;
+    }
+    .line,
+    nav,
+    .controls,
+    .summary {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .spread {
+      justify-content: space-between;
+    }
+    nav {
+      margin: 17px 0;
+    }
+    .muted,
+    .note,
+    footer {
+      color: var(--weak);
+      font-size: 13px;
+    }
+    .summary {
+      gap: 36px;
+      margin: 6px 0 15px;
+    }
+    .summary b {
+      font-size: 26px;
+      margin-left: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+    .comparison {
+      display: grid;
+      gap: 16px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      margin-top: 16px;
+    }
+    .panel,
+    .list {
+      background: #fff;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .panel > div {
+      padding: 14px 18px;
+    }
+    .panel .drawing {
+      border-block: 1px solid var(--line);
+      padding: 0;
+      height: clamp(300px, 41vh, 560px);
+      display: grid;
+      overflow: auto;
+      overscroll-behavior: contain;
+      background-color: #fff;
+      background-image: radial-gradient(#dce5e8 0.8px, transparent 0.8px);
+      background-size: 14px 14px;
+    }
+    canvas {
+      display: block;
+      margin: auto;
+    }
+    .status {
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-block;
+      border-radius: 5px;
+      padding: 3px 8px;
+      background: #f0f3f4;
+      color: var(--weak);
+    }
+    .passed {
+      color: #126858;
+      background: #dff4ed;
+    }
+    .shortfall,
+    .invalid,
+    .interface {
+      background: #fff1db;
+      color: #8d4818;
+    }
+    .empty {
+      align-self: center;
+      justify-self: center;
+      color: var(--weak);
+      padding: 5%;
+      max-width: 500px;
+      word-break: break-word;
+    }
+    .numbers {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .numbers b {
+      display: block;
+      font-size: 18px;
+      font-weight: 620;
+      font-variant-numeric: tabular-nums;
+    }
+    .result {
+      white-space: pre-wrap;
+      font-size: 13px;
+      overflow-wrap: anywhere;
+      color: #476271;
+      margin: 10px 0 14px;
+    }
+    .list {
+      margin-top: 18px;
+      overflow: auto;
+    }
+    table {
+      border-collapse: collapse;
+      min-width: 100%;
+      white-space: nowrap;
+      text-align: right;
+      font-size: 14px;
+      font-variant-numeric: tabular-nums;
+    }
+    td,
+    th {
+      border-bottom: 1px solid #e2e8eb;
+      padding: 9px 11px;
+    }
+    thead {
+      background: #f9fafb;
+      color: var(--weak);
+    }
+    td:first-child,
+    th:first-child {
+      text-align: left;
+      padding-left: 18px;
+    }
+    td button {
+      background: none;
+      border: 0;
+      font-weight: 600;
+      padding: 1px 0;
+    }
+    tbody tr {
+      cursor: pointer;
+    }
+    tr.current,
+    tr:hover {
+      background: #ecf8f4;
+    }
+    tr.current {
+      box-shadow: inset 4px 0 var(--ink);
+    }
+    tr.current button,
+    .better {
+      color: var(--ink);
+    }
+    .worse {
+      color: #a64d1e;
+    }
+    footer {
+      margin: 16px 0;
+    }
+    #feedback {
+      margin-left: auto;
+      color: #b4efe1;
+      font-size: 13px;
+    }
+    @media (max-width: 850px) {
+      main {
+        padding: 14px;
+      }
+      .comparison {
+        grid-template-columns: 1fr;
+      }
+      .numbers {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .summary {
+        gap: 15px;
+      }
+      .panel .drawing {
+        height: 330px;
+      }
+      h1 {
+        font-size: 20px;
+      }
+      header {
+        padding: 11px 14px;
+      }
+      .summary b {
+        font-size: 20px;
+      }
+    }
+  </style>
+  <header>
+    <strong>Factorithm</strong><span>布局能力对照</span
+    ><span id="feedback" role="status"></span>
+  </header>
+  <main>
+    <div id="loading" role="status">读取本地实验数据…</div>
+    <div id="app" hidden>
+      <div class="line spread">
+        <h1 id="title"></h1>
+        <div class="controls">
+          <select id="suite" aria-label="用例集"></select
+          ><select id="filter" aria-label="筛选">
+            <option value="all">全部用例</option>
+            <option value="gain">新增通过</option>
+            <option value="changed">布局变化</option>
+            <option value="longer">走线变长</option>
+            <option value="problem">实验版未通过</option>
+          </select>
+        </div>
+      </div>
+      <div class="summary" id="summary"></div>
+      <nav>
+        <select id="case" aria-label="当前用例"></select
+        ><button id="prev">上一题</button><button id="next">下一题</button
+        ><select id="zoom" aria-label="预览缩放">
+          <option value="0">适合画布</option>
+          <option value="8">同尺度 · 8 px/格</option>
+          <option value="18">同尺度 · 18 px/格</option>
+          <option value="36">同尺度 · 36 px/格</option>
+        </select>
+      </nav>
+      <p class="note" id="goal"></p>
+      <div class="comparison"></div>
+      <div class="list">
+        <table>
+          <thead>
+            <tr>
+              <th>用例</th>
+              <th>进深 / 接口上限</th>
+              <th>基线验收</th>
+              <th>实验验收</th>
+              <th>基线尺寸</th>
+              <th>实验尺寸</th>
+              <th>面积变化</th>
+              <th>带长变化</th>
+              <th>管长变化</th>
+              <th>总长变化</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <footer>
+        尺寸为进深 ×
+        接口边长，面积不含外部测试设施。带长与管长均包含地下跨度。取货验收以游戏内固定速率取货记录和检查结果为准。变化仅对双方均通过的用例计算。每行代表一份规格。对照组单独展示，不计入交付覆盖率。
+      </footer>
+    </div>
+  </main>
+  <script type="module">
+    const $ = (s) => document.querySelector(s),
+      make = (tag, txt = "", cls = "") => {
+        const e = document.createElement(tag);
+        e.textContent = txt;
+        e.className = cls;
+        return e;
+      };
+    function option(sel, v, t) {
+      const o = make("option", t);
+      o.value = v;
+      sel.append(o);
+    }
+    const labels = {
+      passed: "取足",
+      unsolved: "未生成",
+      invalid: "检查失败",
+      shortfall: "欠货",
+      interface: "接口不符",
+      unmeasured: "未实测",
+    };
+    const names = {
+      development: "开发集",
+      holdout: "留出集",
+      controls: "对照组",
+    };
+    const badge = (s) => make("span", labels[s.status], "status " + s.status);
+    const dims = (s) => (s.area ? s.depth + " × " + s.interface_width : "—");
+    const passed = (s) => s.status === "passed";
+    const both = (p) => passed(p.base) && passed(p.candidate);
+    const bounds = (s) => {
+      const c = s.input.constraints;
+      return (
+        (c.max_depth ?? "不限") + " / " + (c.max_interface_width ?? "不限")
+      );
+    };
+    function download(name, content) {
+      const a = make("a");
+      const u = URL.createObjectURL(
+        new Blob([content], { type: "text/plain;charset=utf-8" }),
+      );
+      a.href = u;
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(u), 5000);
+    }
+    async function start() {
+      const bytes = Uint8Array.from(atob("@@PAYLOAD@@"), (c) =>
+        c.charCodeAt(0),
+      );
+      const raw = new Blob([bytes])
+        .stream()
+        .pipeThrough(new DecompressionStream("gzip"));
+      const data = await new Response(raw).json();
+      const { drawExample } = await import("@@PREVIEW@@");
+      const name = (k) => data.labels[k] || k;
+      const suites = [...new Set(data.pairs.map((p) => p.suite))];
+      const selected = data.pairs.find(
+        (p) => p.case === decodeURIComponent(location.hash.slice(1)),
+      );
+      suites.forEach((k) => option($("#suite"), k, names[k]));
+      if (selected) $("#suite").value = selected.suite;
+      let visible = [],
+        current,
+        painting = [];
+      function refresh() {
+        for (const { frame, canvas, board } of painting) {
+          let z = Number($("#zoom").value);
+          const w = board.layout.width,
+            h = board.layout.height;
+          if (!z)
+            z = Math.min(
+              (frame.clientWidth - 32) / w,
+              (frame.clientHeight - 32) / h,
+              42,
+            );
+          z = Math.max(0.05, Math.min(z, 12000 / Math.max(w, h)));
+          const dpr = Math.min(
+            devicePixelRatio || 1,
+            2,
+            14000 / (Math.max(w, h) * z + 32),
+            Math.sqrt(18000000 / ((w * z + 32) * (h * z + 32))),
+          );
+          canvas.width = Math.round((w * z + 32) * dpr);
+          canvas.height = Math.round((h * z + 32) * dpr);
+          canvas.style.width = Math.round(w * z + 32) + "px";
+          canvas.style.height = Math.round(h * z + 32) + "px";
+          drawExample(canvas, board, name);
+        }
+      }
+      function panel(arm, title) {
+        const s = current[arm],
+          board = data.boards[s.blueprint],
+          outer = make("section", "", "panel");
+        const top = make("div", "", "line spread");
+        top.append(make("h2", title + "　" + dims(s)), badge(s));
+        outer.append(top);
+        const frame = make("div", "", "drawing");
+        outer.append(frame);
+        if (board) {
+          const canvas = make("canvas");
+          frame.append(canvas);
+          painting.push({ frame, canvas, board });
+        } else frame.append(make("p", s.error || "没有可展示的布局", "empty"));
+        const bottom = make("div"),
+          nums = make("div", "", "numbers");
+        const tile = (title, value) => {
+          const v = make("div");
+          v.append(make("span", title, "muted"), make("b", value ?? "—"));
+          nums.append(v);
+        };
+        tile("面积", s.area);
+        tile("带长", s.belt_tiles);
+        tile("管长", s.pipe_tiles);
+        tile(
+          "非运输占比",
+          s.area
+            ? ((100 * s.non_transport_tiles) / s.area).toFixed(1) + "%"
+            : null,
+        );
+        tile("直插爪 / 总爪", s.area ? s.direct + " / " + s.arms : null);
+        tile("分流器", s.splitters);
+        tile("地下带对", s.underground_pairs);
+        tile("最大空洞", s.largest_void);
+        bottom.append(nums);
+        bottom.append(
+          make(
+            "p",
+            "可行轮次 " +
+              (s.solved || 0) +
+              " / " +
+              s.attempts +
+              "　几何去重 " +
+              (s.unique || 0) +
+              "　首解轮次 " +
+              (s.first ?? "—"),
+            "note",
+          ),
+        );
+        const lines = s.delivery
+          ? [
+              ...s.delivery.errors,
+              ...s.delivery.outputs.map(
+                (o) =>
+                  name(o.item) +
+                  "　" +
+                  o.withdrawn.toLocaleString("zh-CN") +
+                  " / " +
+                  Math.round(o.target * s.input.seconds).toLocaleString(
+                    "zh-CN",
+                  ) +
+                  (o.debt ? "　欠 " + o.debt : ""),
+              ),
+            ]
+          : [];
+        bottom.append(make("p", lines.join("\n"), "result"));
+        const actions = make("div", "", "line");
+        const save = (title, ext, text) => {
+          const b = make("button", title);
+          b.onclick = () => download(current.case + "-" + arm + ext, text);
+          actions.append(b);
+        };
+        save("下载配置", ".json", JSON.stringify(s.input, null, 2));
+        if (board) save("下载蓝图", ".txt", board.blueprint);
+        bottom.append(actions);
+        outer.append(bottom);
+        return outer;
+      }
+      function show(p) {
+        current = p;
+        painting = [];
+        const view = $(".comparison");
+        view.replaceChildren();
+        for (const tr of $("tbody").rows)
+          tr.classList.toggle("current", tr.dataset.id === p?.case);
+        $("#next").disabled = !p || p === visible.at(-1);
+        $("#prev").disabled = !p || p === visible[0];
+        if (!p) {
+          $("#goal").textContent = "当前筛选下没有用例";
+          return;
+        }
+        $("#case").value = p.case;
+        location.hash = p.case;
+        const j = p.base.input,
+          goal = j.spm
+            ? "六色科技各 " + j.spm + " / min"
+            : Object.entries(j.per_min || {})
+                .map(([k, v]) => name(k) + " " + v + " / min")
+                .join("，");
+        $("#goal").textContent =
+          goal +
+          "　·　进深 / 接口上限 " +
+          bounds(p.base) +
+          "　·　种子 " +
+          j.seed +
+          "　·　预热 " +
+          j.warmup +
+          " 秒，测量 " +
+          j.seconds +
+          " 秒，验收周期 " +
+          j.period +
+          " 秒";
+        view.append(panel("base", "基线"), panel("candidate", "实验版"));
+        refresh();
+      }
+      function render(initial) {
+        const suite = $("#suite").value,
+          all = data.pairs.filter((p) => p.suite === suite),
+          mode = $("#filter").value;
+        visible = all.filter(
+          (p) =>
+            mode === "all" ||
+            (mode === "gain" && !passed(p.base) && passed(p.candidate)) ||
+            (mode === "changed" &&
+              p.base.blueprint !== p.candidate.blueprint) ||
+            (mode === "longer" &&
+              both(p) &&
+              p.candidate.routing_tiles > p.base.routing_tiles) ||
+            (mode === "problem" && !passed(p.candidate)),
+        );
+        $("#title").textContent = names[suite] + " · " + all.length + " 份规格";
+        const sum = $("#summary");
+        sum.replaceChildren();
+        function info(k, v) {
+          const e = make("span", k, "muted");
+          e.append(make("b", v));
+          sum.append(e);
+        }
+        for (const [arm, title] of [
+          ["base", "基线取足"],
+          ["candidate", "实验版取足"],
+        ])
+          info(
+            title,
+            all.filter((p) => passed(p[arm])).length + " / " + all.length,
+          );
+        info(
+          "新增通过",
+          all.filter((p) => !passed(p.base) && passed(p.candidate)).length,
+        );
+        info(
+          "失去通过",
+          all.filter((p) => passed(p.base) && !passed(p.candidate)).length,
+        );
+        const c = $("#case"),
+          body = $("tbody");
+        c.replaceChildren();
+        body.replaceChildren();
+        for (const p of visible) {
+          option(c, p.case, p.case + " · " + dims(p.candidate));
+          const tr = make("tr");
+          tr.dataset.id = p.case;
+          const button = make("button", p.case);
+          function cell(txt, cls = "") {
+            const td = make("td", "", cls);
+            td.append(txt);
+            tr.append(td);
+          }
+          cell(button);
+          cell(bounds(p.base));
+          cell(badge(p.base));
+          cell(badge(p.candidate));
+          cell(dims(p.base));
+          cell(dims(p.candidate));
+          for (const key of [
+            "area",
+            "belt_tiles",
+            "pipe_tiles",
+            "routing_tiles",
+          ]) {
+            const d = p.candidate[key] - p.base[key];
+            if (!both(p)) cell("—");
+            else
+              cell(
+                (d > 0 ? "+" : "") + d,
+                d > 0 ? "worse" : d < 0 ? "better" : "",
+              );
+          }
+          tr.onclick = () => {
+            show(p);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          };
+          body.append(tr);
+        }
+        show(
+          visible.includes(initial)
+            ? initial
+            : visible.find((p) => !passed(p.base) && passed(p.candidate)) ||
+                visible[0],
+        );
+      }
+      $("#filter").onchange = () => render(current);
+      $("#suite").onchange = () => {
+        $("#filter").value = "all";
+        render(null);
+      };
+      $("#case").onchange = (e) =>
+        show(visible.find((p) => p.case === e.target.value));
+      $("#prev").onclick = () => show(visible[visible.indexOf(current) - 1]);
+      $("#next").onclick = () => show(visible[visible.indexOf(current) + 1]);
+      $("#zoom").onchange = refresh;
+      let timer;
+      window.onresize = () => {
+        clearTimeout(timer);
+        timer = setTimeout(refresh, 120);
+      };
+      $("#app").hidden = false;
+      render(selected);
+      $("#loading").remove();
+    }
+    start().catch((error) => {
+      $("#loading").textContent =
+        "无法载入实验记录，请用近期版本的 Chrome 或 Edge 打开此文件。" +
+        error.message;
+      console.error(error);
+    });
+  </script>
+</html>

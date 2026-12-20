@@ -1,17 +1,37 @@
 """Paired public-job evaluation. No replay or private design parameters."""
+
 import argparse
 import concurrent.futures
 import hashlib
 import json
-from pathlib import Path
 import subprocess
 import time
+from fractions import Fraction
+from math import lcm
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-METRICS = """depth interface_width area used largest_void belt_tiles pipe_tiles routing_tiles
-    turns underground_pairs machines arms direct splitters beacons beacon_irregularity
-    input_belts cost_index""".split()
+METRICS = [
+    "depth",
+    "interface_width",
+    "area",
+    "used",
+    "largest_void",
+    "belt_tiles",
+    "pipe_tiles",
+    "routing_tiles",
+    "turns",
+    "underground_pairs",
+    "machines",
+    "arms",
+    "direct",
+    "splitters",
+    "beacons",
+    "beacon_irregularity",
+    "input_belts",
+    "cost_index",
+]
 
 
 def read(path):
@@ -19,12 +39,21 @@ def read(path):
 
 
 def save(path, data):
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def digest(value):
     raw = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def period(job):
+    # Solid withdrawals are indivisible. Each complete cycle must request
+    # an integer count from every outlet, including fractional per-second rates.
+    rates = [job["spm"]] if "spm" in job else list(job["per_min"].values())
+    return lcm(*[(Fraction(str(rate)) / 60).denominator for rate in rates])
 
 
 def jobs(suite):
@@ -40,7 +69,9 @@ def jobs(suite):
             if value is not None:
                 limits[key] = value
         limits.update(extras.pop("constraints", {}))
-        job.update(extras, attempts=attempts, seed=seed, keep=1, seconds=600, period=1)
+        job.update(extras, attempts=attempts, seed=seed, keep=1, seconds=600)
+        job["period"] = period(job)
+        assert job["seconds"] % job["period"] == 0
         job["warmup"] = max(600, job.get("warmup", 0))
         assert not {"floor", "design", "allocation", "effort"} & set(job)
         yield name, base, job
@@ -49,7 +80,9 @@ def jobs(suite):
 def process(cmd, log):
     start = time.perf_counter()
     with log.open("wb") as stream:
-        result = subprocess.run(cmd, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT, check=False)
+        result = subprocess.run(
+            cmd, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT, check=False
+        )
     elapsed = round((time.perf_counter() - start) * 1000)
     return result.returncode, elapsed
 
@@ -58,22 +91,34 @@ def geometry(layout):
     m = layout["metrics"]
     board = layout["layout"]
     pins = layout["ports"]
-    occupied = sum(w*h for x, y, w, h, d, name, *_ in board["entities"]
-                   if name.endswith(("transport-belt", "underground-belt", "splitter"))
-                   or name in {"pipe", "pipe-to-ground", "overflow-valve", "pump"})
+    occupied = sum(
+        w * h
+        for x, y, w, h, d, name, *_ in board["entities"]
+        if name.endswith(("transport-belt", "underground-belt", "splitter"))
+        or name in {"pipe", "pipe-to-ground", "overflow-valve", "pump"}
+    )
     row = {k: m[k] for k in METRICS}
-    row.update(non_transport_tiles=m["used"] - occupied,
-               edges=all(p["x"] == (0.5 if p["role"] == "input" else board["width"]-0.5)
-                         for p in pins),
-               blueprint=hashlib.sha256(layout["blueprint"].encode()).hexdigest(),
-               trial=layout["search"]["trial"])
+    row.update(
+        non_transport_tiles=m["used"] - occupied,
+        edges=all(
+            p["x"] == (0.5 if p["role"] == "input" else board["width"] - 0.5)
+            for p in pins
+        ),
+        blueprint=hashlib.sha256(layout["blueprint"].encode()).hexdigest(),
+        trial=layout["search"]["trial"],
+    )
     return row
 
 
 def generate(args, spec):
     name, base, job = spec
     job = dict(job)
-    row = dict(case=name, family=base, job=digest(job), attempts=job["attempts"])
+    row = {
+        "case": name,
+        "family": base,
+        "job": digest(job),
+        "attempts": job["attempts"],
+    }
     row["binary"] = args.binary
     if args.adaptive:
         job["placement"] = "adaptive"
@@ -109,8 +154,15 @@ def generate(args, spec):
         if code not in (1, 2) or "panicked" in log.read_text(encoding="utf-8"):
             raise RuntimeError(f"solver failed: {name} ({code})")
     save(dest / "score.json", row)
-    print(name, row["ms"], row.get("depth"), row.get("interface_width"),
-          row.get("routing_tiles"), row.get("solved"), flush=True)
+    print(
+        name,
+        row["ms"],
+        row.get("depth"),
+        row.get("interface_width"),
+        row.get("routing_tiles"),
+        row.get("solved"),
+        flush=True,
+    )
     return row
 
 
@@ -121,13 +173,23 @@ def validate(args, row):
     job = read(dest / "input.json")
     layout = read(dest / "layout.json")
     timing = {k: job[k] for k in ("warmup", "seconds", "period")}
-    key = digest([args.binary, timing, {k: v for k, v in layout.items() if k != "search"}])
+    key = digest(
+        [args.binary, timing, {k: v for k, v in layout.items() if k != "search"}]
+    )
     folder = args.cache / key
     file = folder / "measurement.json"
     if not file.exists():
         folder.mkdir(parents=True, exist_ok=True)
-        cmd = [args.exe, "validate", dest / "layout.json", "--native", "--job", "ab_" + key[:16],
-               "-o", folder]
+        cmd = [
+            args.exe,
+            "validate",
+            dest / "layout.json",
+            "--native",
+            "--job",
+            "ab_" + key[:16],
+            "-o",
+            folder,
+        ]
         for k, v in timing.items():
             cmd.extend(["--" + k, str(v)])
         process(cmd, folder / "validation.log")
@@ -137,11 +199,32 @@ def validate(args, row):
     assert all(d[k] == v for k, v in timing.items())
     assert read(folder / "layout.json")["blueprint"] == layout["blueprint"]
     [c] = d["cases"]
-    outputs = [dict(item=o["name"], target=o["target"], withdrawn=o["delivery"]["withdrawn"],
-                    debt=o["delivery"]["end_debt"], passed=o["passed"]) for o in c["outputs"]]
-    check = dict(key=key, version=d["version"]["base"], passed=d["passed"], blueprint=row["blueprint"],
-                 control=d["control_sha256"], errors=c["errors"], outputs=outputs)
-    print(row["case"], check["passed"], check["errors"], [o["debt"] for o in outputs], flush=True)
+    outputs = [
+        {
+            "item": o["name"],
+            "target": o["target"],
+            "withdrawn": o["delivery"]["withdrawn"],
+            "debt": o["delivery"]["end_debt"],
+            "passed": o["passed"],
+        }
+        for o in c["outputs"]
+    ]
+    check = {
+        "key": key,
+        "version": d["version"]["base"],
+        "passed": d["passed"],
+        "blueprint": row["blueprint"],
+        "control": d["control_sha256"],
+        "errors": c["errors"],
+        "outputs": outputs,
+    }
+    print(
+        row["case"],
+        check["passed"],
+        check["errors"],
+        [o["debt"] for o in outputs],
+        flush=True,
+    )
     save(dest / "delivery.json", check)
 
 
@@ -179,13 +262,21 @@ def main():
         actual.pop("placement", None)
         assert actual.pop("attempts") == row["attempts"]
         job.pop("attempts")
-        assert actual == job and list(actual.get("per_min", {})) == list(job.get("per_min", {}))
+        assert actual == job and list(actual.get("per_min", {})) == list(
+            job.get("per_min", {})
+        )
+        if not row["exit"]:
+            measured = geometry(read(path / "layout.json"))
+            assert measured["blueprint"] == row["blueprint"]
+            row.update(measured)
         if args.action == "validate":
             validate(args, row)
         if (path / "delivery.json").exists():
             row["delivery"] = read(path / "delivery.json")
             if row["delivery"].get("blueprint") != row["blueprint"]:
-                raise ValueError(f"run validate again to bind the measurement to {name}")
+                raise ValueError(
+                    f"run validate again to bind the measurement to {name}"
+                )
         rows.append(row)
     if not args.cases:
         save(args.run / "summary.json", rows)

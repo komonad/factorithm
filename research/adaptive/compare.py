@@ -1,0 +1,216 @@
+"""Summarize measured case pairs, optionally with an offline blueprint viewer."""
+
+import argparse
+import base64
+import csv
+import gzip
+import hashlib
+import json
+from pathlib import Path
+from statistics import median
+
+from bench import HERE, METRICS, ROOT, digest, geometry, jobs, read
+
+
+def status(score):
+    if score["exit"]:
+        return "unsolved"
+    if not score["edges"]:
+        return "interface"
+    if "delivery" not in score:
+        return "unmeasured"
+    check = score["delivery"]
+    if check["errors"]:
+        return "invalid"
+    if not check["passed"] or not all(o["passed"] for o in check["outputs"]):
+        return "shortfall"
+    return "passed"
+
+
+def load(folder, name, job):
+    path = folder / name
+    score = read(path / "score.json")
+    assert score["job"] == digest(job)
+    actual = read(path / "input.json")
+    public = dict(actual)
+    public.pop("placement", None)
+    assert public == job and list(actual.get("per_min", {})) == list(
+        job.get("per_min", {})
+    )
+    if not score["exit"]:
+        layout = read(path / "layout.json")
+        measured = geometry(layout)
+        score["non_transport_tiles"] = measured["non_transport_tiles"]
+        assert measured.items() <= score.items()
+        if (path / "delivery.json").is_file():
+            score["delivery"] = read(path / "delivery.json")
+            assert score["blueprint"] == score["delivery"]["blueprint"]
+        log = (path / "search.log").read_text(encoding="utf-8").splitlines()
+        samples = [
+            json.loads(line)["adaptive"]
+            for line in log
+            if line.startswith('{"step":') and '"adaptive":' in line
+        ]
+        if samples:
+            score["alternatives"] = len(samples)
+            score["feasible_alternatives"] = sum("area" in s for s in samples)
+            score["rescued"] = sum(not s["standard"] and "area" in s for s in samples)
+    else:
+        layout = None
+    score["status"] = status(score)
+    score["input"] = actual
+    return score, layout
+
+
+def flatten(score):
+    fields = [
+        "case",
+        "family",
+        "attempts",
+        "status",
+        "first",
+        "solved",
+        "unique",
+        "alternatives",
+        "feasible_alternatives",
+        "rescued",
+        *METRICS,
+        "non_transport_tiles",
+        "trial",
+        "blueprint",
+        "job",
+    ]
+    row = {k: score.get(k) for k in fields}
+    limits = score["input"]["constraints"]
+    row.update(
+        seed=score["input"]["seed"],
+        warmup=score["input"]["warmup"],
+        period=score["input"]["period"],
+        depth_cap=limits.get("max_depth"),
+        interface_cap=limits.get("max_interface_width"),
+    )
+    check = score.get("delivery", {})
+    row["withdrawn"] = "|".join(
+        f"{o['item']}={o['withdrawn']:g}" for o in check.get("outputs", [])
+    )
+    row["debt"] = "|".join(
+        f"{o['item']}={o['debt']:g}" for o in check.get("outputs", [])
+    )
+    row["errors"] = "|".join(check.get("errors", []))
+    return row
+
+
+def describe(pairs):
+    for arm in ("base", "candidate"):
+        rows = [p[arm] for p in pairs]
+        passed = [s for s in rows if s["status"] == "passed"]
+        print(
+            arm,
+            "generated",
+            sum(not s["exit"] for s in rows),
+            "passed",
+            len(passed),
+            "of",
+            len(rows),
+            "unique passed",
+            len({s["blueprint"] for s in passed}),
+        )
+    shared = [
+        (p["base"], p["candidate"])
+        for p in pairs
+        if p["base"]["status"] == p["candidate"]["status"] == "passed"
+    ]
+    print(
+        "paired delivery",
+        len(shared),
+        "changed",
+        sum(a["blueprint"] != b["blueprint"] for a, b in shared),
+    )
+    for metric in ("area", "routing_tiles", "belt_tiles", "pipe_tiles", "largest_void"):
+        delta = [b[metric] - a[metric] for a, b in shared]
+        relative = [100 * (b[metric] / a[metric] - 1) for a, b in shared if a[metric]]
+        print(
+            metric,
+            "lower/equal/higher",
+            sum(x < 0 for x in delta),
+            delta.count(0),
+            sum(x > 0 for x in delta),
+            "median %",
+            round(median(relative), 2) if relative else "-",
+        )
+    for p in pairs:
+        if p["candidate"]["status"] != p["base"]["status"]:
+            print(p["case"], p["base"]["status"], "->", p["candidate"]["status"])
+
+
+def url(source):
+    return "data:text/javascript;base64," + base64.b64encode(source.encode()).decode()
+
+
+def offline(out, pairs, boards):
+    preview = (ROOT / "web/preview.js").read_text(encoding="utf-8")
+    for module in ("materials", "tracks"):
+        body = (ROOT / "web" / (module + ".js")).read_text(encoding="utf-8")
+        preview = preview.replace(f"./{module}.js", url(body))
+    source = (HERE / "viewer.html").read_text(encoding="utf-8")
+    source = source.replace("@@PREVIEW@@", url(preview))
+    payload = {
+        "pairs": pairs,
+        "boards": boards,
+        "labels": read(ROOT / "resources/labels.json"),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    packed = base64.b64encode(gzip.compress(raw, mtime=0)).decode()
+    out.write_text(source.replace("@@PAYLOAD@@", packed), encoding="utf-8")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument(
+        "--pair",
+        nargs=3,
+        action="append",
+        required=True,
+        metavar=("SUITE", "BASE", "CANDIDATE"),
+    )
+    p.add_argument("--csv", type=Path)
+    p.add_argument("--html", type=Path)
+    args = p.parse_args()
+    boards, rows, all_pairs = {}, [], []
+    for suite, base, variant in args.pair:
+        cases = []
+        for name, family, job in jobs(suite):
+            item = {"suite": suite, "case": name, "family": family}
+            for arm, folder in (("base", base), ("candidate", variant)):
+                score, doc = load(Path(folder), name, job)
+                item[arm] = score
+                rows.append(dict(suite=suite, arm=arm, **flatten(score)))
+                if args.html and doc:
+                    bp = doc["blueprint"]
+                    assert hashlib.sha256(bp.encode()).hexdigest() == score["blueprint"]
+                    boards[score["blueprint"]] = {
+                        k: doc[k]
+                        for k in (
+                            "blueprint",
+                            "layout",
+                            "ports",
+                            "processes",
+                            "outputs_s",
+                            "inputs_s",
+                        )
+                    }
+            cases.append(item)
+        print(suite)
+        describe(cases)
+        all_pairs.extend(cases)
+    if args.csv:
+        with args.csv.open("w", encoding="utf-8", newline="") as out:
+            writer = csv.DictWriter(out, list(rows[0]), lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+    if args.html:
+        offline(args.html, all_pairs, boards)
+
+
+if __name__ == "__main__":
+    main()
