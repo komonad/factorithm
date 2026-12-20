@@ -680,6 +680,16 @@ pub(crate) fn explore(
     single
 }
 
+/// A deeper split can be smaller but must merge more independent
+/// discharges. Preserve a two-row core for a separate delivery test.
+pub(crate) fn folded_pair(job: &Job, plan: &Plan, trial: usize) -> Option<Candidate> {
+    let core = explore_rows(job, plan, trial, 2)?;
+    if core.check(job, plan).is_ok() {
+        return Some(core);
+    }
+    rewire_transposed(job, plan, &core)
+}
+
 /// A half-row core that misses the depth cap can still fit when it is read
 /// sideways: rotate it a quarter turn, then rebuild the outside connection so
 /// the result is left-in and right-out again (the spec only accepts that).

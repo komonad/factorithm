@@ -268,7 +268,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["generate", "validate", "report"])
     parser.add_argument(
-        "suite", choices=["development", "holdout", "controls", "single", "transfer"]
+        "suite",
+        choices=["development", "holdout", "controls", "single", "transfer", "bounds"],
     )
     parser.add_argument("run", type=Path)
     parser.add_argument("--exe", type=Path)

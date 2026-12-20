@@ -3,6 +3,40 @@ use serde_json::{json, Value};
 
 const BASIC: &str = r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"],"attempts":5}"#;
 
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(debug_assertions, ignore = "builds and replays stacked furnace rows")]
+fn a_four_row_split_preserves_its_transposed_two_row_alternative() {
+    let mut config: Value =
+        serde_json::from_str(include_str!("../../../examples/stone-smelting.json")).unwrap();
+    config["constraints"]["max_depth"] = json!(40);
+    config["placement"] = json!("adaptive");
+    let mut search = Search::new(&config.to_string()).unwrap();
+    search.run_serial().unwrap();
+    let compact = search.take_best().unwrap().unwrap();
+    let cross = search.take_best().unwrap().unwrap();
+    assert_eq!(
+        compact["search"]["replay"]["floor"]["row_counts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let replay = &cross["search"]["replay"];
+    assert_eq!(replay["floor"]["row_counts"].as_array().unwrap().len(), 2);
+    assert!(
+        cross["metrics"]["depth"].as_u64().unwrap() < compact["metrics"]["depth"].as_u64().unwrap()
+    );
+    config
+        .as_object_mut()
+        .unwrap()
+        .extend(replay.as_object().unwrap().clone());
+    let rebuilt: Value =
+        serde_json::from_str(&crate::generate(&config.to_string()).unwrap()).unwrap();
+    assert!(rebuilt["blueprint"] == cross["blueprint"]);
+    assert!(search.take_best().unwrap().is_none());
+}
+
 fn call(q: &mut Queue, search: &mut Search, slots: usize, answers: Vec<Value>) -> Value {
     let source = json!({"slots":slots,"answers":answers}).to_string();
     serde_json::from_str(&q.dispatch(search, &source).unwrap()).unwrap()

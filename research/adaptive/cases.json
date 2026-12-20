@@ -64,6 +64,10 @@
     ["scrap", "fulgora-scrap", 1, 7, [177], [143]],
     ["legendary", "science-legendary", 12, 49, [150], [122]]
   ],
+  "bounds": [
+    ["legendary-d128", "science-legendary", 12, 49, 128, null, {}],
+    ["legendary-box", "science-legendary", 12, 49, 150, 122, {}]
+  ],
   "controls": [
     ["impossible-area", "science-pair", 1, 49, null, null, {"constraints":{"max_area":1}}],
     ["impossible-ports", "science-legendary", 1, 49, null, 1, {}],

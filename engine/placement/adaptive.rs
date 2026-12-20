@@ -10,14 +10,20 @@ mod pose;
 pub(super) mod sequence;
 pub(crate) mod supply;
 
-pub(crate) fn enabled(job: &Job, plan: &Plan) -> bool {
+pub(crate) fn enabled(job: &Job, plan: &Plan, standard: Option<&crate::report::Candidate>) -> bool {
     job.placement == PlacementMode::Adaptive
         && job.floor.is_empty()
         && job.design.is_empty()
         && job.allocation.is_empty()
         && job.layout_search.is_empty()
         && !job.recycle_overflow
-        && plan.processes.len() >= 2
+        && (plan.processes.len() >= 2
+            || (job.max_depth.is_some()
+                && plan.inputs_s.len() == 2
+                && crate::pack::tracks::eligible(job, plan)
+                && standard
+                    .and_then(|c| c.replay["floor"]["row_counts"].as_array())
+                    .is_some_and(|r| r.len() > 2)))
         && plan.fluid_void_s.is_empty()
         && plan.recycle_s.is_empty()
         && !data().heating.contains(&plan.surface)

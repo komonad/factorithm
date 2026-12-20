@@ -118,7 +118,7 @@ pub(super) fn evaluate(
     // the strip refinement chain. Its descendants remain budget independent.
     let mut adaptive = None;
     let mut spare = None;
-    if crate::placement::adaptive::enabled(job, plan) {
+    if crate::placement::adaptive::enabled(job, plan, result.as_ref().ok()) {
         let alternative = super::adaptive(
             job,
             plan,

@@ -273,6 +273,27 @@ fn unrestricted(job: &Job) -> bool {
         && !job.constraints.contains_key("max_depth")
 }
 
+/// Use one dimension to sample the row count and both dimensions to
+/// screen the resulting placement. The routing job retains all limits.
+pub(crate) fn projected(job: &Job, demand: &Plan, trial: usize) -> Answer<Draft> {
+    let mut axis = job.clone();
+    if trial.is_multiple_of(2) {
+        axis.max_interface = None;
+        axis.constraints.remove("max_interface_width");
+    } else {
+        axis.max_depth = None;
+        axis.constraints.remove("max_depth");
+    }
+    let (mut settings, graph, placed) = draft(&axis, demand, trial)?;
+    if !screen::feasible(job, &placed) {
+        return Err("按单边上限生成的排布超出可用空间".into());
+    }
+    settings.max_depth = job.max_depth;
+    settings.max_interface = job.max_interface;
+    settings.constraints = job.constraints.clone();
+    Ok((settings, graph, placed))
+}
+
 pub(crate) fn draft(job: &Job, demand: &Plan, trial: usize) -> Answer<Draft> {
     // Wire length breaks area ties. Draw both levels of routing pressure
     // and record the choice with the floor so a replay is self-contained.

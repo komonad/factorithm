@@ -58,6 +58,13 @@ fn adaptive(
     job.inserters.scope(|| {
         job.quality.build(job.modules, || {
             let base = job.for_surface(&plan.surface);
+            if plan.processes.len() == 1 {
+                let core = crate::inserters::supply(plan, || {
+                    crate::pack::tracks::folded_pair(&base, plan, trial)
+                        .ok_or_else(|| "双排转向无法接回外部接口".into())
+                })?;
+                return validate(finalize(&base, plan, core)?);
+            }
             let proposal = crate::inserters::supply(plan, || {
                 crate::placement::adaptive::proposal(&base, &design_plan(&base, plan), trial)
             })
@@ -65,9 +72,21 @@ fn adaptive(
             .and_then(&mut validate);
             if standard.is_some()
                 || proposal.is_ok()
-                || base.max_depth.is_some() == base.max_interface.is_some()
+                || (base.max_depth.is_none() && base.max_interface.is_none())
             {
                 return proposal;
+            }
+            if base.max_depth.is_some() && base.max_interface.is_some() {
+                let demand = design_plan(&base, plan);
+                if !crate::placement::explore::large(&base, &demand) {
+                    return proposal;
+                }
+                let v = crate::inserters::supply(plan, || {
+                    let (cfg, graph, placed) =
+                        crate::placement::explore::projected(&base, &demand, trial)?;
+                    complete(&cfg, plan, trial, graph, placed, true)
+                })?;
+                return validate(finalize(&base, plan, v)?);
             }
             // Sample a fresh initial floor along the free axis. A trial-zero
             // floor changes both topology and boundary assignment with its seed.
