@@ -39,3 +39,25 @@ python research/adaptive/bench.py generate single output/strip --exe target/rele
 python research/adaptive/bench.py validate single output/strip --exe target/release/factorithm
 python research/adaptive/compare.py --pair single output/reference output/strip --html output/single.html --csv output/single.csv
 ```
+
+## 验收顺序与复现
+
+首选图通过时直接使用其验收记录。首选图失败时，`ranked.py` 用同一生成程序和相同输入重建排序，调用 `generate --verify --no-repair --native`，逐张验收到首个通过的结果或候选用尽。上限包含首选图。检查生成程序摘要、输入、首选蓝图摘要、取货结果、游戏版本和测量窗口。每张图保存自己的探针摘要。电源、带型和管路等配置会改变探针。配置中的 `placement` 控制搜索分支，`search.replay` 只用于复核已选候选。
+
+```sh
+python research/adaptive/ranked.py output/reference --exe output/bin/baseline.exe --threads 3 --limit 4
+python research/adaptive/ranked.py output/strip --exe output/bin/0ebba8a.exe --threads 3 --limit 4
+python research/adaptive/compare.py --pair single output/reference output/strip --limit 4 --html output/ranked.html --csv output/ranked.csv
+```
+
+取货端带有限缓存，按累计需求取货，允许补取。`debt` 记录各出口的期末欠量，`peak_debt` 记录中途积欠峰值，`window_filled` 表示所有出口在测量结束时已取足。`status` 还检查接口、游戏错误和配置指定的周期。需要只在期末核对总量时，指定与测量时长相同的取货周期，如 `--seconds 600 --period 600`。预热期与测量期分别计账。
+
+## 冻结结果
+
+基线为 `34e1ba0`。每个对照任务共用种子、轮数、设备和其他约束。实验版打开 `"placement": "adaptive"`。用对应提交的 release 二进制重跑，验收环境为 Factorio 2.1.25。下列数字按任务计，同一几何布局可以符合多个尺寸上限。
+
+- [开发与留出组](results-8eaa65f.csv)使用 `8eaa65f`。22 个开发任务的首选图通过数为 16 → 22，16 个留出任务为 5 → 10。供热、回收、显式排布及两种可证无解的任务另列。
+- [单边组](single-0ebba8a.csv)使用 `0ebba8a`。42 个任务中，静态解数为 27 → 42，首选图通过数为 23 → 35。[最多验收四张](single-ranked-0ebba8a.csv)时为 26 → 42，分别对应 15 张和 29 张不同蓝图。双方均通过的 26 个任务中，面积减小 5 个、增加 1 个，带管总长减少 7 个、增加 1 个。
+- [跨场景组](transfer-0ebba8a.csv)用同一冻结版本测试 20 个任务，首选图通过数为 14 → 16，[最多验收四张](transfer-ranked-0ebba8a.csv)时为 16 → 17。两项本体模式仅能规划物料，另有接口宽度 60 格的火箭物资任务未取足。供热与废料回收使用专用生成路径。
+
+单边组基线每个任务使用一个线程，实验版使用三个线程，跨场景组均使用两个线程。并行时 `first` 是第一次见到静态解时已返回的任务数，`trial` 是入选候选的零基确定性编号。线程数、竞争负载和任务返回顺序都会影响观测用时。相同轮数下实验版可能执行更多排布和布线。

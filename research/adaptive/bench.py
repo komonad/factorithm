@@ -60,7 +60,7 @@ def jobs(suite):
     table = read(HERE / "cases.json")
     seen = set()
     cases = table[suite]
-    if suite == "single":
+    if suite in {"single", "transfer"}:
         cases = [
             (
                 f"{label}-{axis}{cap}",
@@ -136,6 +136,7 @@ def generate(args, spec):
         "attempts": job["attempts"],
     }
     row["binary"] = args.binary
+    row["threads"] = args.threads
     if args.adaptive:
         job["placement"] = "adaptive"
     if args.multiplier != 1:
@@ -144,7 +145,16 @@ def generate(args, spec):
     dest = args.run / name
     dest.mkdir(parents=True, exist_ok=False)
     save(dest / "input.json", job)
-    cmd = [args.exe, "generate", dest / "input.json", "--progress", "-o", dest]
+    cmd = [
+        args.exe,
+        "generate",
+        dest / "input.json",
+        "--threads",
+        str(args.threads),
+        "--progress",
+        "-o",
+        dest,
+    ]
     log = dest / "search.log"
     code, row["ms"] = process(cmd, log)
     progress = []
@@ -214,50 +224,63 @@ def validate(args, row):
     d = read(file)
     assert all(d[k] == v for k, v in timing.items())
     assert read(folder / "layout.json")["blueprint"] == layout["blueprint"]
+    check = delivery(d, row["blueprint"])
+    check["key"] = key
+    print(
+        row["case"],
+        check["passed"],
+        check["errors"],
+        [o["debt"] for o in check["outputs"]],
+        flush=True,
+    )
+    save(dest / "delivery.json", check)
+
+
+def delivery(d, blueprint):
     [c] = d["cases"]
+    if c["blueprint_sha256"] != blueprint:
+        raise ValueError("measurement belongs to a different blueprint")
     outputs = [
         {
             "item": o["name"],
             "target": o["target"],
             "withdrawn": o["delivery"]["withdrawn"],
             "debt": o["delivery"]["end_debt"],
+            "peak_debt": o["demand"]["max_debt"],
+            "late_ticks": o["demand"]["late_ticks"],
+            "stock_change": o["delivery"]["stock_change"],
             "passed": o["passed"],
         }
         for o in c["outputs"]
     ]
-    check = {
-        "key": key,
+    return {
         "version": d["version"]["base"],
         "passed": d["passed"],
-        "blueprint": row["blueprint"],
+        "window_filled": all(row["debt"] <= 1e-6 for row in outputs),
+        "blueprint": blueprint,
         "control": d["control_sha256"],
         "errors": c["errors"],
         "outputs": outputs,
     }
-    print(
-        row["case"],
-        check["passed"],
-        check["errors"],
-        [o["debt"] for o in outputs],
-        flush=True,
-    )
-    save(dest / "delivery.json", check)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["generate", "validate", "report"])
     parser.add_argument(
-        "suite", choices=["development", "holdout", "controls", "single"]
+        "suite", choices=["development", "holdout", "controls", "single", "transfer"]
     )
     parser.add_argument("run", type=Path)
     parser.add_argument("--exe", type=Path)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--cases", nargs="+")
     parser.add_argument("--cache", type=Path, default=ROOT / "output" / "measurements")
     parser.add_argument("--adaptive", action="store_true")
     parser.add_argument("--multiplier", type=int, default=1)
     args = parser.parse_args()
+    if min(args.threads, args.workers, args.multiplier) < 1:
+        parser.error("threads, workers and multiplier must be positive")
     args.run = args.run.resolve()
     args.cache = args.cache.resolve()
     if args.action != "report":

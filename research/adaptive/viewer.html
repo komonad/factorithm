@@ -352,6 +352,7 @@
       development: "开发集",
       holdout: "留出集",
       single: "单边限制",
+      transfer: "跨场景单边限制",
       controls: "对照组",
     };
     const badge = (s) => make("span", labels[s.status], "status " + s.status);
@@ -463,7 +464,8 @@
               "　几何去重 " +
               (s.unique || 0) +
               "　首解轮次 " +
-              (s.first ?? "—"),
+              (s.first ?? "—") +
+              (s.rank ? "　取足排名 " + s.rank : ""),
             "note",
           ),
         );
@@ -479,7 +481,9 @@
                   Math.round(o.target * s.input.seconds).toLocaleString(
                     "zh-CN",
                   ) +
-                  (o.debt ? "　欠 " + o.debt : ""),
+                  (o.debt ? "　期末欠 " + o.debt : "") +
+                  (o.peak_debt ? "　峰值暂欠 " + o.peak_debt : "") +
+                  (!o.passed && !o.debt ? "　期末已补齐" : ""),
               ),
             ]
           : [];
@@ -548,7 +552,15 @@
               p.candidate.routing_tiles > p.base.routing_tiles) ||
             (mode === "problem" && !passed(p.candidate)),
         );
-        $("#title").textContent = names[suite] + " · " + all.length + " 份规格";
+        const limit = all[0].candidate.limit || 1;
+        $("#title").textContent =
+          names[suite] +
+          " · " +
+          all.length +
+          " 份规格" +
+          (limit > 1
+            ? " · 依次验收前 " + limit + " 张不同蓝图"
+            : " · 只验收首选图");
         const sum = $("#summary");
         sum.replaceChildren();
         function info(k, v) {
@@ -564,6 +576,13 @@
             title,
             all.filter((p) => passed(p[arm])).length + " / " + all.length,
           );
+        if (limit > 1) {
+          info("基线首选取足", all.filter((p) => p.base.rank === 1).length);
+          info(
+            "实验版首选取足",
+            all.filter((p) => p.candidate.rank === 1).length,
+          );
+        }
         info(
           "新增通过",
           all.filter((p) => !passed(p.base) && passed(p.candidate)).length,

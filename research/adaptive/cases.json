@@ -52,6 +52,18 @@
     ["bus","circuit-bus",12,49,[30,38,48,68],[22,25,32,40]],
     ["normal","science-normal",8,37,[150],[122]]
   ],
+  "transfer": [
+    ["base", "base", 6, 82, [34], [17]],
+    ["stacked", "iron-smelting-stacked", 6, 67, [23], [15]],
+    ["circuit", "circuit", 8, 101, [31], [18]],
+    ["duo", "duo-normal", 10, 59, [53], [31]],
+    ["metallurgy", "metallurgy", 10, 13, [35], [22]],
+    ["electronics", "circuits-normal", 10, 62, [62], [37]],
+    ["rockets", "rocket-supplies", 8, 17, [112], [60]],
+    ["heating", "cryogenic", 3, 0, [155], [69]],
+    ["scrap", "fulgora-scrap", 1, 7, [177], [143]],
+    ["legendary", "science-legendary", 12, 49, [150], [122]]
+  ],
   "controls": [
     ["impossible-area", "science-pair", 1, 49, null, null, {"constraints":{"max_area":1}}],
     ["impossible-ports", "science-legendary", 1, 49, null, 1, {}],

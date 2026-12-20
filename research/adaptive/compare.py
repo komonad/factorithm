@@ -27,7 +27,7 @@ def status(score):
     return "passed"
 
 
-def load(folder, name, job):
+def load(folder, name, job, limit=1):
     path = folder / name
     score = read(path / "score.json")
     assert score["job"] == digest(job)
@@ -59,6 +59,21 @@ def load(folder, name, job):
         layout = None
     score["status"] = status(score)
     score["input"] = actual
+    if limit > 1 and layout:
+        score["head_status"] = score["status"]
+        score["head_blueprint"] = score["blueprint"]
+        if score["status"] == "passed":
+            score["rank"] = 1
+        else:
+            from ranked import inspect
+
+            evidence = inspect(path / "ranked", score, actual, score["delivery"], limit)
+            if evidence[-1]["passed"]:
+                layout = read(path / "ranked" / "layout.json")
+                score.update(geometry(layout))
+                score["delivery"] = evidence[-1]
+                score["rank"] = len(evidence)
+                score["status"] = status(score)
     return score, layout
 
 
@@ -81,6 +96,9 @@ def flatten(score):
         "job",
     ]
     row = {k: score.get(k) for k in fields}
+    if "limit" in score:
+        for key in ("limit", "rank", "head_status", "head_blueprint"):
+            row[key] = score.get(key)
     limits = score["input"]["constraints"]
     row.update(
         seed=score["input"]["seed"],
@@ -97,6 +115,13 @@ def flatten(score):
         f"{o['item']}={o['debt']:g}" for o in check.get("outputs", [])
     )
     row["errors"] = "|".join(check.get("errors", []))
+    if "limit" in score:
+        row["window_filled"] = check.get("window_filled")
+        row["peak_debt"] = "|".join(
+            f"{o['item']}={o['peak_debt']:g}" for o in check.get("outputs", [])
+        )
+        row["control"] = check.get("control")
+        row["game"] = check.get("version")
     return row
 
 
@@ -175,14 +200,19 @@ def main():
     )
     p.add_argument("--csv", type=Path)
     p.add_argument("--html", type=Path)
+    p.add_argument("--limit", type=int, default=1)
     args = p.parse_args()
+    if args.limit < 1:
+        p.error("limit must be positive")
     boards, rows, all_pairs = {}, [], []
     for suite, base, variant in args.pair:
         cases = []
         for name, family, job in jobs(suite):
             item = {"suite": suite, "case": name, "family": family}
             for arm, folder in (("base", base), ("candidate", variant)):
-                score, doc = load(Path(folder), name, job)
+                score, doc = load(Path(folder), name, job, args.limit)
+                if args.limit > 1:
+                    score["limit"] = args.limit
                 item[arm] = score
                 rows.append(dict(suite=suite, arm=arm, **flatten(score)))
                 if args.html and doc:
