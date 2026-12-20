@@ -44,7 +44,7 @@ fn adaptive(
         proposal.floor.insert(
             "compaction".into(),
             json!({
-                "radius":if trial%2==0{2}else{4},
+                "radius":if trial.is_multiple_of(2){2}else{4},
                 "friction":if trial%4<2{4}else{8},
                 "vertical":trial%4<2, "shrink":trial%8>=4,"beacons":beacons
             }),

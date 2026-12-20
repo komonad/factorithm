@@ -154,6 +154,33 @@ pub(super) fn assign_slots(
         return Ok(());
     }
     let g = t.g;
+    // A single compact belt meter occupies one row. A vertical source
+    // needs its next tile for the elbow, including a turn on the boundary.
+    if let &[id] = t.goals.as_slice() {
+        let goal = &g.blocks[id].cell;
+        if f.free_outputs
+            && f.compact_sinks
+            && goal.inputs.len() == 1
+            && goal.board.terminals.is_empty()
+        {
+            if let Some(&(a, _)) = g.edges.iter().find(|(_, z)| z.owner == id) {
+                let start = g.source(a).pin.shift(offsets[a.owner]);
+                let exit = start.next();
+                if g.blocks[a.owner].quarter_turns != 0
+                    && start.d.is_multiple_of(2)
+                    && exit.inside(size)
+                    && exit.0 < size.0 - 3
+                    && (exit.0..size.0).all(|x| {
+                        let p = P(x, exit.1);
+                        b.get(p).is_none() && !b.reserved.contains(&p)
+                    })
+                {
+                    offsets[id] = P(size.0 - 1, exit.1);
+                    return Ok(());
+                }
+            }
+        }
+    }
     let mut ranks = Vec::new();
     let mut anchors = Vec::new();
     for (i, &id) in t.goals.iter().enumerate() {

@@ -362,23 +362,34 @@ fn mount_bus(
     Err(last)
 }
 
-fn matching(rows: &[Face], plan: &Plan, share_output: bool) -> bool {
-    if plan.outputs_s.len() != 1 || plan.inputs_s.is_empty() || plan.inputs_s.len() > 2 {
+fn matching(rows: &[Face], plan: &Plan, mask: &[bool]) -> bool {
+    if rows.is_empty()
+        || rows.len() != mask.len()
+        || plan.outputs_s.len() != 1
+        || plan.inputs_s.is_empty()
+        || plan.inputs_s.len() > 2
+    {
         return false;
     }
     let item = &rows[0].product;
     let mut feed = Rates::new();
     let mut total = 0.;
-    for f in rows {
+    let mut taps = std::collections::BTreeMap::<i32, Rates>::new();
+    let mut top = 0;
+    for (f, &mirror) in rows.iter().zip(mask) {
         if &f.product != item
             || f.rate > data().belt_rate(item) / 2. + EPS
             || f.feed.keys().ne(rows[0].feed.keys())
         {
             return false;
         }
+        let input = if mirror { top + f.height - 1 } else { top };
+        let tap = taps.entry(input).or_default();
         for (k, q) in &f.feed {
             *feed.entry(k.clone()).or_default() += q;
+            *tap.entry(k.clone()).or_default() += q;
         }
+        top += f.height - 1;
         total += f.rate;
     }
     if total > data().belt_rate(item) + EPS
@@ -397,14 +408,11 @@ fn matching(rows: &[Face], plan: &Plan, share_output: bool) -> bool {
         } else {
             data().belt_rate(k)
         };
+        // Each mixed pickup belt has its own half-belt budget. Rows
+        // facing the same belt consume that budget together.
         (q - plan.inputs_s[k]).abs() <= EPS
             && *q <= cap + EPS
-            && (feed.len() == 1
-                || if share_output {
-                    rows.iter().all(|r| r.feed[k] <= cap / 2. + EPS)
-                } else {
-                    *q <= cap / 2. + EPS
-                })
+            && (feed.len() == 1 || taps.values().all(|tap| tap[k] <= cap / 2. + EPS))
     })
 }
 
@@ -944,16 +952,7 @@ fn explore_shape(
     let step = faces[0].height - 1;
     let mut best = None;
     for mask in row_patterns(cells.len(), step) {
-        let mut outlets = std::collections::BTreeSet::new();
-        for (i, &mirror) in mask.iter().enumerate() {
-            outlets.insert(if mirror {
-                step * i as i32
-            } else {
-                step * (i as i32 + 1)
-            });
-        }
-        let share_output = outlets.len() == 1;
-        if !matching(&faces, panel, share_output) {
+        if !matching(&faces, panel, &mask) {
             continue;
         }
         let mut top = 0;

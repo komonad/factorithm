@@ -56,6 +56,22 @@ fn track(
     right: i32,
     output: bool,
 ) -> Option<()> {
+    // A belt extending beyond the last actual pickup can side-load an
+    // adjacent outlet when the receiving row is turned across the floor.
+    let contacts = block.cell.board.entities.iter().filter_map(|e| {
+        if !e.name.ends_with("inserter") {
+            return None;
+        }
+        let reach = if e.name == LONG { 2 } else { 1 };
+        let tip = e.pos.step(e.d, if output { -reach } else { reach });
+        (tip.1 == y && (left..=right).contains(&tip.0)).then_some(tip.0)
+    });
+    let left = if output {
+        contacts.clone().min()?
+    } else {
+        left
+    };
+    let right = if output { right } else { contacts.max()? };
     for x in left..=right {
         let p = P(x, y);
         block.cell.board.belt(p, E).ok()?;
