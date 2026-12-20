@@ -5,6 +5,7 @@ use crate::plan::{Answer, PlacementMode};
 use serde_json::json;
 use std::collections::BTreeMap;
 
+pub(super) mod cut;
 mod pose;
 pub(super) mod sequence;
 
@@ -141,6 +142,15 @@ pub(crate) fn proposal(base: &Job, demand: &Plan, trial: usize) -> Answer<Job> {
     if direct(&mut job, demand, trial) {
         g = decompose(&job, demand, trial)?;
     }
+    if g.blocks
+        .iter()
+        .filter(|b| !matches!(b.kind, "goal" | "fork" | "join"))
+        .count()
+        > 24
+    {
+        return Err("生产单元数量超出自由排布预算".into());
+    }
+    job.design.insert("pool_capacity".into(), json!(false));
     let border = floor_value(&job, "border");
     let width = room(base.max_depth, border);
     let height = room(base.max_interface, border);

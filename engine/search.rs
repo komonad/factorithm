@@ -23,7 +23,23 @@ fn attempt(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
         .scope(|| job.quality.build(job.modules, || build(job, plan, trial)))
 }
 
-fn adaptive(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
+fn adaptive(
+    job: &Job,
+    plan: &Plan,
+    trial: usize,
+    standard: Option<&Candidate>,
+) -> Answer<Candidate> {
+    if let Some(v) = standard.filter(|v| {
+        v.replay["design"]["shared"] == true
+            && v.replay["floor"]["crop"].is_array()
+            && v.metrics["machines"].as_u64().is_some_and(|n| n > 100)
+    }) {
+        let mut proposal = resolve(job, &v.replay)?;
+        proposal.floor.insert("compaction".into(), json!(trial % 8));
+        let result = attempt(&proposal, plan, 0)?;
+        result.check(job, plan)?;
+        return Ok(result);
+    }
     job.inserters.scope(|| {
         job.quality.build(job.modules, || {
             let base = job.for_surface(&plan.surface);

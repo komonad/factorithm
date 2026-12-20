@@ -104,7 +104,7 @@ pub(super) fn evaluate(
     // the strip refinement chain. Its descendants remain budget independent.
     let mut adaptive = None;
     if crate::placement::adaptive::enabled(job, plan) {
-        let alternative = super::adaptive(job, plan, trial / plans.len());
+        let alternative = super::adaptive(job, plan, trial / plans.len(), result.as_ref().ok());
         let mut details = match &alternative {
             Ok(v) => {
                 serde_json::json!({"depth":v.metrics["depth"],"interface_width":v.metrics["interface_width"],

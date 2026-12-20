@@ -447,6 +447,10 @@ fn mount_cells(
     t.shelves.clone_from(&frame.order);
     let (mut size, mut offsets) =
         strips::finish(&t, &f, frame.size, frame.offsets.clone(), frame.minimum)?;
+    if let Some(value) = job.floor.get("compaction") {
+        let mode = value.as_u64().ok_or("单元移动参数无效")?;
+        adaptive::cut::refine(&t, plan, &mut offsets, &mut size, mode)?;
+    }
     let mut b = Board::default();
     for &id in &t.shelves {
         append(&mut b, &g.blocks[id].cell.board, offsets[id])?;
