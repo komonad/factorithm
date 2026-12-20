@@ -1,0 +1,179 @@
+"""Paired public-job evaluation. No replay or private design parameters."""
+import argparse
+import concurrent.futures
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import time
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+METRICS = """depth interface_width area used largest_void belt_tiles pipe_tiles routing_tiles
+    turns underground_pairs machines arms direct splitters beacons beacon_irregularity
+    input_belts cost_index""".split()
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def save(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def digest(value):
+    raw = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def jobs(suite):
+    table = read(HERE / "cases.json")
+    seen = set()
+    for name, base, attempts, seed, depth, interface, extras in table[suite]:
+        assert name not in seen
+        seen.add(name)
+        job = read(ROOT / "examples" / (base + ".json"))
+        limits = job.setdefault("constraints", {})
+        for key, value in [("max_depth", depth), ("max_interface_width", interface)]:
+            limits.pop(key, None)
+            if value is not None:
+                limits[key] = value
+        limits.update(extras.pop("constraints", {}))
+        job.update(extras, attempts=attempts, seed=seed, keep=1, seconds=600, period=1)
+        job["warmup"] = max(600, job.get("warmup", 0))
+        assert not {"floor", "design", "allocation", "effort"} & set(job)
+        yield name, base, job
+
+
+def process(cmd, log):
+    start = time.perf_counter()
+    result = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            encoding="utf-8", check=False)
+    elapsed = round((time.perf_counter() - start) * 1000)
+    log.write_text(result.stdout, encoding="utf-8")
+    return result.returncode, elapsed
+
+
+def geometry(layout):
+    m = layout["metrics"]
+    board = layout["layout"]
+    pins = layout["ports"]
+    occupied = sum(w*h for x, y, w, h, d, name, *_ in board["entities"]
+                   if name.endswith(("transport-belt", "underground-belt", "splitter"))
+                   or name in {"pipe", "pipe-to-ground", "pump"})
+    row = {k: m[k] for k in METRICS}
+    row.update(non_transport_tiles=m["used"] - occupied,
+               edges=all(p["x"] == (0.5 if p["role"] == "input" else board["width"]-0.5)
+                         for p in pins),
+               blueprint=hashlib.sha256(layout["blueprint"].encode()).hexdigest(),
+               trial=layout["search"]["trial"])
+    return row
+
+
+def generate(args, spec):
+    name, base, job = spec
+    row = dict(case=name, family=base, job=digest(job), attempts=job["attempts"])
+    if args.adaptive:
+        job["placement"] = "adaptive"
+    if args.multiplier != 1:
+        job["attempts"] *= args.multiplier
+        row["attempts"] = job["attempts"]
+    dest = args.run / name
+    dest.mkdir(parents=True, exist_ok=False)
+    save(dest / "input.json", job)
+    cmd = [args.exe, "generate", dest / "input.json", "--progress", "-o", dest]
+    log = dest / "search.log"
+    code, row["ms"] = process(cmd, log)
+    progress = []
+    for line in log.read_text(encoding="utf-8").splitlines():
+        if line.startswith('{"step":'):
+            progress.append(json.loads(line))
+    if progress:
+        end = progress[-1]
+        row.update({k: end[k] for k in ("solved", "unique", "refining")})
+        row["first"] = next((p["step"] for p in progress if p["solved"]), None)
+        row["failures"] = end["failures"]
+    row["exit"] = code
+    if not code:
+        assert len(progress) == job["attempts"]
+        row.update(geometry(read(dest / "layout.json")))
+    else:
+        row["error"] = log.read_text(encoding="utf-8").splitlines()[-1][:220]
+        if code not in (1, 2) or "panicked" in log.read_text(encoding="utf-8"):
+            raise RuntimeError(f"solver failed: {name} ({code})")
+    save(dest / "score.json", row)
+    print(name, row["ms"], row.get("depth"), row.get("interface_width"),
+          row.get("routing_tiles"), row.get("solved"), flush=True)
+    return row
+
+
+def validate(args, row):
+    dest = args.run / row["case"]
+    if row["exit"]:
+        return
+    job = read(dest / "input.json")
+    layout = read(dest / "layout.json")
+    timing = {k: job[k] for k in ("warmup", "seconds", "period")}
+    key = digest([args.binary, timing, {k: v for k, v in layout.items() if k != "search"}])
+    folder = args.cache / key
+    file = folder / "measurement.json"
+    if not file.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        cmd = [args.exe, "validate", dest / "layout.json", "--native", "--job", "ab_" + key[:16],
+               "-o", folder]
+        for k, v in timing.items():
+            cmd.extend(["--" + k, str(v)])
+        process(cmd, folder / "validation.log")
+    if not file.exists():
+        raise RuntimeError(f"no measurement for {row['case']}, see {folder}")
+    d = read(file)
+    assert all(d[k] == v for k, v in timing.items())
+    assert read(folder / "layout.json")["blueprint"] == layout["blueprint"]
+    [c] = d["cases"]
+    outputs = [dict(item=o["name"], target=o["target"], withdrawn=o["delivery"]["withdrawn"],
+                    debt=o["delivery"]["end_debt"], passed=o["passed"]) for o in c["outputs"]]
+    check = dict(key=key, version=d["version"]["base"], passed=d["passed"],
+                 control=d["control_sha256"], errors=c["errors"], outputs=outputs)
+    print(row["case"], check["passed"], check["errors"], [o["debt"] for o in outputs], flush=True)
+    save(dest / "delivery.json", check)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["generate", "validate", "report"])
+    parser.add_argument("suite", choices=["development", "holdout", "controls"])
+    parser.add_argument("run", type=Path)
+    parser.add_argument("--exe", type=Path)
+    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--cases", nargs="+")
+    parser.add_argument("--cache", type=Path, default=ROOT / "output" / "measurements")
+    parser.add_argument("--adaptive", action="store_true")
+    parser.add_argument("--multiplier", type=int, default=1)
+    args = parser.parse_args()
+    args.run = args.run.resolve()
+    args.cache = args.cache.resolve()
+    if args.action != "report":
+        args.exe = args.exe.resolve()
+        args.binary = hashlib.sha256(args.exe.read_bytes()).hexdigest()
+    specs = [s for s in jobs(args.suite) if not args.cases or s[0] in args.cases]
+    assert specs and (not args.cases or len(specs) == len(args.cases))
+    if args.action == "generate":
+        args.run.mkdir(parents=True, exist_ok=True)
+        with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
+            list(pool.map(lambda s: generate(args, s), specs))
+    rows = []
+    for name, _, job in specs:
+        path = args.run / name
+        row = read(path / "score.json")
+        assert row["job"] == digest(job)
+        if args.action == "validate":
+            validate(args, row)
+        if (path / "delivery.json").exists():
+            row["delivery"] = read(path / "delivery.json")
+        rows.append(row)
+    save(args.run / "summary.json", rows)
+
+
+if __name__ == "__main__":
+    main()
