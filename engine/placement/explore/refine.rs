@@ -154,6 +154,10 @@ impl Refinement {
         }
         let replay = &candidate.replay;
         let floor = &replay["floor"];
+        if floor.get("rotations").is_some() {
+            // Block indices belong to one specific decomposition.
+            return None;
+        }
         if floor["contacts"] == true {
             return None;
         }

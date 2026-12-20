@@ -11,6 +11,7 @@ use crate::synthesis::{Endpoint, Graph};
 use serde::de::DeserializeOwned;
 use std::collections::BTreeSet;
 
+pub(crate) mod adaptive;
 mod anneal;
 mod banks;
 mod contour;

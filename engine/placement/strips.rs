@@ -58,7 +58,7 @@ struct Tall {
 pub(super) fn core(block: &crate::synthesis::Block) -> Core {
     let c = &block.cell;
     let mut top = c.origin.1;
-    if block.kind == "row" {
+    if block.kind == "row" && block.quarter_turns == 0 {
         if let Some(m) = c
             .services
             .first()

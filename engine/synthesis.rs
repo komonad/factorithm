@@ -65,6 +65,7 @@ struct Policy {
 #[derive(Clone)]
 pub(crate) struct Block {
     pub kind: &'static str,
+    pub quarter_turns: u8,
     pub cell: Cell,
     pub full: BTreeSet<usize>,
     pub details: Value,
@@ -74,6 +75,7 @@ impl Block {
     pub fn new(kind: &'static str, step: usize) -> Self {
         Self {
             kind,
+            quarter_turns: 0,
             cell: Cell {
                 board: Board::default(),
                 inputs: Vec::new(),

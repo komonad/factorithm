@@ -52,6 +52,7 @@ const DESIGN: &[&str] = &[
 const FLOOR: &[&str] = &[
     "contacts",
     "row_counts",
+    "rotations",
     "regions",
     "variant",
     "rows",
@@ -211,6 +212,14 @@ pub enum Effort {
     Continuous,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PlacementMode {
+    #[default]
+    Standard,
+    Adaptive,
+}
+
 #[derive(Clone, Debug, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Job {
@@ -261,6 +270,7 @@ pub struct Job {
     pub oil: String,
     pub discharge: String,
     pub design: Map<Value>,
+    pub placement: PlacementMode,
     pub layout_search: Map<Value>,
     pub floor: Map<Value>,
     pub beacon_passes: Vec<usize>,

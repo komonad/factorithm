@@ -19,8 +19,20 @@ mod telemetry;
 pub(crate) use parallel::Queue;
 
 fn attempt(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
-    job.inserters
-        .scope(|| job.quality.build(job.modules, || build(job, plan, trial)))
+    job.inserters.scope(|| {
+        job.quality.build(job.modules, || {
+            let ordinary = build(job, plan, trial);
+            let base = job.for_surface(&plan.surface);
+            if !crate::placement::adaptive::enabled(&base, plan) {
+                return ordinary;
+            }
+            let proposal = crate::inserters::supply(plan, || {
+                crate::placement::adaptive::proposal(&base, &design_plan(&base, plan), trial)
+            });
+            let alternative = proposal.and_then(|cfg| build(&cfg, plan, trial));
+            choose(&base, plan, ordinary, alternative)
+        })
+    })
 }
 
 fn build(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
@@ -242,6 +254,7 @@ fn compact(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
         return complete(job, plan, trial, graph, p, joint);
     }
     crate::discharge::stage(&mut graph, job, &demand)?;
+    crate::placement::adaptive::apply(job, &mut graph)?;
     if job.floor.contains_key("crop") {
         let p = crate::placement::layout(job, &demand, &mut graph, trial)?;
         return complete(job, plan, trial, graph, p, joint);

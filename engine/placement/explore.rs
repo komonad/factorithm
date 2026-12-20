@@ -333,12 +333,7 @@ pub(crate) fn guided(job: &Job, plan: &Plan, trial: usize) -> Answer<Draft> {
     Ok((cfg, graph, p))
 }
 
-fn alternate(job: &Job, demand: &Plan, trial: usize) -> Answer<Draft> {
-    if trial == 0 && (unrestricted(job) || sample::aligned(job)) {
-        if let Some(revised) = opening(job, demand) {
-            return Ok(revised);
-        }
-    }
+fn process_graph(job: &Job, demand: &Plan, trial: usize) -> Answer<(Job, Graph, Stream)> {
     let mut rng = Stream::new(job.seed, trial);
     let mut candidate = policy(job, trial, &mut rng);
     let mut graph = crate::synthesis::lower(&candidate, demand, trial)?;
@@ -346,6 +341,22 @@ fn alternate(job: &Job, demand: &Plan, trial: usize) -> Answer<Draft> {
         graph = crate::synthesis::lower(&candidate, demand, trial)?;
     }
     crate::discharge::stage(&mut graph, &candidate, demand)?;
+    Ok((candidate, graph, rng))
+}
+
+pub(super) fn seed_floor(job: &Job, demand: &Plan, trial: usize) -> Answer<(Job, Graph)> {
+    let (mut cfg, g, mut rng) = process_graph(job, demand, trial)?;
+    fit(&mut cfg, &g, trial, &mut rng);
+    Ok((cfg, g))
+}
+
+fn alternate(job: &Job, demand: &Plan, trial: usize) -> Answer<Draft> {
+    if trial == 0 && (unrestricted(job) || sample::aligned(job)) {
+        if let Some(revised) = opening(job, demand) {
+            return Ok(revised);
+        }
+    }
+    let (candidate, graph, mut rng) = process_graph(job, demand, trial)?;
     let mut winner = None;
     let mut last = String::new();
     for variant in 0..3 {
