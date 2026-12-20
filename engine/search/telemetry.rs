@@ -38,6 +38,7 @@ pub(super) struct Telemetry {
     improvements: usize,
     pub(super) last_improvement: Option<usize>,
     pub(super) winner: Option<usize>,
+    pub(super) adaptive: Option<Value>,
     failures: BTreeMap<String, usize>,
 }
 
@@ -115,7 +116,7 @@ impl Search {
     pub(super) fn summary(&self) -> Value {
         let t = &self.telemetry;
         let best = t.winner.and_then(|trial| self.score(trial));
-        json!({
+        let mut summary = json!({
             "step":self.n,"steps":self.steps,"solved":self.solved,
             "best_trial":best.map(|s|s.trial),
             "best_metrics":best.map(|s|&s.metrics),
@@ -126,7 +127,11 @@ impl Search {
             "stop_reason":self.convergence.reason(),"effort":self.job.effort,
             "window":self.convergence.window(),"recent_gain":self.convergence.primary_gain(),
             "stagnant":self.convergence.stagnant()
-        })
+        });
+        if let Some(sample) = &t.adaptive {
+            summary["adaptive"] = sample.clone();
+        }
+        summary
     }
 }
 

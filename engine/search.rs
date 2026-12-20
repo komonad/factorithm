@@ -19,18 +19,20 @@ mod telemetry;
 pub(crate) use parallel::Queue;
 
 fn attempt(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
+    job.inserters
+        .scope(|| job.quality.build(job.modules, || build(job, plan, trial)))
+}
+
+fn adaptive(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     job.inserters.scope(|| {
         job.quality.build(job.modules, || {
-            let ordinary = build(job, plan, trial);
             let base = job.for_surface(&plan.surface);
-            if !crate::placement::adaptive::enabled(&base, plan) {
-                return ordinary;
-            }
             let proposal = crate::inserters::supply(plan, || {
                 crate::placement::adaptive::proposal(&base, &design_plan(&base, plan), trial)
-            });
-            let alternative = proposal.and_then(|cfg| build(&cfg, plan, trial));
-            choose(&base, plan, ordinary, alternative)
+            })?;
+            let v = build(&proposal, plan, trial)?;
+            v.check(&base, plan)?;
+            Ok(v)
         })
     })
 }
@@ -659,6 +661,7 @@ impl Search {
             .and_then(|p| self.pending.remove(&p))
             .is_some();
         let sample = self.telemetry.record(refined, &outcome.result);
+        self.telemetry.adaptive = outcome.adaptive;
         if let Some(parent) = outcome.next {
             self.pending.insert(trial, parent);
         }

@@ -11,6 +11,8 @@ const MAX_THREADS: usize = 128;
 pub(super) struct Outcome {
     pub result: Answer<Score>,
     pub next: Option<Pending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive: Option<serde_json::Value>,
 }
 
 fn reflow(job: &Job, plan: &Plan, replay: &serde_json::Value) -> Option<Refinement> {
@@ -41,8 +43,7 @@ pub(super) fn evaluate(
 ) -> (Outcome, Option<Candidate>) {
     let plan = &plans[trial % plans.len()];
     let mut next = None;
-    let mut cached = None;
-    let mut run = || -> Answer<Score> {
+    let mut run = || -> Answer<Candidate> {
         let mut v = if let Some(p) = parent {
             let mut proposal = resolve(job, &p.replay)?;
             p.movement.apply(&mut proposal);
@@ -75,26 +76,9 @@ pub(super) fn evaluate(
             });
         }
         v.check(job, plan)?;
-        let mut metrics = v.metrics.clone();
-        if let Some(obj) = metrics.as_object_mut() {
-            obj.retain(|_, v| v.is_number());
-            obj.insert(
-                "balanced".into(),
-                serde_json::json!(crate::report::score(&v.metrics, "balanced")?),
-            );
-        }
-        let score = Score {
-            #[cfg(any(target_arch = "wasm32", test))]
-            task_id: None,
-            trial,
-            metrics,
-            fingerprint: super::telemetry::fingerprint(&v.b),
-            replay: v.replay.clone(),
-        };
-        cached = Some(v);
-        Ok(score)
+        Ok(v)
     };
-    let result = run();
+    let mut result = run();
     if let Some(p) = parent.filter(|p| {
         result
             .as_ref()
@@ -116,7 +100,54 @@ pub(super) fn evaluate(
             });
         }
     }
-    (Outcome { result, next }, cached)
+    // A new floor competes for this trial without replacing the parent of
+    // the strip refinement chain. Its descendants remain budget independent.
+    let mut adaptive = None;
+    if crate::placement::adaptive::enabled(job, plan) {
+        let alternative = super::adaptive(job, plan, trial / plans.len());
+        let mut details = match &alternative {
+            Ok(v) => {
+                serde_json::json!({"depth":v.metrics["depth"],"interface_width":v.metrics["interface_width"],
+                "area":v.metrics["area"],"wiring":v.metrics["routing_tiles"],
+                "rotated":v.replay["floor"]["rotations"].as_array().map_or(0,Vec::len),
+                "sequence":v.replay["floor"]["sequence"].is_object(),"direct":v.metrics["direct"]})
+            }
+            Err(error) => serde_json::json!({"reason":error}),
+        };
+        details["standard"] = serde_json::json!(result.is_ok());
+        result = super::choose(job, plan, result, alternative);
+        adaptive = Some(details);
+    }
+    let mut cached = None;
+    let result = result.and_then(|mut v| {
+        v.trial = trial;
+        let mut metrics = v.metrics.clone();
+        if let Some(obj) = metrics.as_object_mut() {
+            obj.retain(|_, v| v.is_number());
+            obj.insert(
+                "balanced".into(),
+                serde_json::json!(crate::report::score(&v.metrics, "balanced")?),
+            );
+        }
+        let score = Score {
+            #[cfg(any(target_arch = "wasm32", test))]
+            task_id: None,
+            trial,
+            metrics,
+            fingerprint: super::telemetry::fingerprint(&v.b),
+            replay: v.replay.clone(),
+        };
+        cached = Some(v);
+        Ok(score)
+    });
+    (
+        Outcome {
+            result,
+            next,
+            adaptive,
+        },
+        cached,
+    )
 }
 
 struct Task {

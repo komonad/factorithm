@@ -5,7 +5,7 @@ use crate::synthesis::{Block, Graph};
 
 pub(super) fn turnable(b: &Block) -> bool {
     let c = &b.cell;
-    b.kind == "row"
+    matches!(b.kind, "row" | "coupled")
         && !c.services.is_empty()
         && c.board.wires.is_empty()
         && c.board.ports.is_empty()

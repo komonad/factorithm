@@ -42,7 +42,7 @@ impl Space {
             .max(5);
         Self {
             gap,
-            margin: P(border + 1, border),
+            margin: P((border + 1).max(3), border),
             minimum,
         }
     }
@@ -287,7 +287,11 @@ impl State {
     fn mutate(&mut self, r: &mut Twister, net: &Network) {
         let n = self.angles.len();
         let a = index(r, n);
-        let b = (a + 1 + index(r, n - 1)) % n;
+        let b = if n == 1 {
+            0
+        } else {
+            (a + 1 + index(r, n - 1)) % n
+        };
         match index(r, 10) {
             0 | 1 => self.order.forward.swap(a, b),
             2 | 3 => self.order.reverse.swap(a, b),
@@ -370,7 +374,7 @@ pub(super) fn optimize(
 ) -> Answer<bool> {
     let t = Topology::new(g)?;
     let n = t.shelves.len();
-    if !(2..=LIMIT).contains(&n) {
+    if !(1..=LIMIT).contains(&n) {
         return Ok(false);
     }
     let seed = job.floor["seed"].as_u64().unwrap() as u32;
@@ -382,7 +386,7 @@ pub(super) fn optimize(
         }
     }
     let towers = job.beacons;
-    let border = if towers { 3 } else { 1 + (trial % 2) as i32 };
+    let border = if towers { 3 } else { (trial % 3) as i32 };
     let gap = if towers { 3 } else { 1 };
     let space = Space::new(&t, P(gap, gap + ((trial / 2) % 2) as i32), border);
     let net = Network::new(&t);
@@ -415,7 +419,11 @@ pub(super) fn optimize(
         .iter()
         .map(|s| f64::from(s.0) * f64::from(s.1))
         .sum::<f64>();
-    let steps = (n * 700).clamp(4000, 18000);
+    let steps = if n == 1 {
+        64
+    } else {
+        (n * 700).clamp(4000, 18000)
+    };
     for k in 0..steps {
         next.clone_from(&state);
         next.mutate(&mut rng, &net);
