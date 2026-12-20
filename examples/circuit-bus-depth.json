@@ -1,0 +1,67 @@
+{
+  "surface": "nauvis",
+  "per_min": {
+    "electronic-circuit": 4800,
+    "advanced-circuit": 1200,
+    "processing-unit": 600
+  },
+  "raw": [
+    "iron-plate",
+    "copper-plate",
+    "plastic-bar",
+    "sulfuric-acid"
+  ],
+  "quality": {
+    "machines": "normal",
+    "beacons": "normal",
+    "modules": "normal",
+    "inserters": "normal"
+  },
+  "beacons": true,
+  "machine_modules": true,
+  "inserters": [
+    "inserter",
+    "long-handed-inserter",
+    "fast-inserter",
+    "bulk-inserter",
+    "stack-inserter",
+    "burner-inserter"
+  ],
+  "power": {
+    "pole": "substation",
+    "quality": "normal"
+  },
+  "belts": {
+    "input": {
+      "stacked": true
+    },
+    "output": {
+      "stacked": true
+    }
+  },
+  "levels": {
+    "steel-plate": 0,
+    "low-density-structure": 0,
+    "processing-unit": 0,
+    "plastic-bar": 0
+  },
+  "constraints": {
+    "minimum_input_belts": true,
+    "max_depth": 38
+  },
+  "objective": "area",
+  "optimize": [
+    {
+      "area": 0.035
+    },
+    "beacon_irregularity",
+    "turns"
+  ],
+  "seed": 2,
+  "keep": 1,
+  "attempts": 5,
+  "period": 1,
+  "warmup": 600,
+  "seconds": 600,
+  "placement": "adaptive"
+}

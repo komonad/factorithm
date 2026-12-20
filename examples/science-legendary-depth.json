@@ -1,0 +1,25 @@
+{
+  "spm": 14400,
+  "power": {
+    "pole": "substation",
+    "quality": "legendary"
+  },
+  "constraints": {
+    "minimum_input_belts": true,
+    "construction": "connected",
+    "max_depth": 150
+  },
+  "objective": "area",
+  "optimize": [
+    "area",
+    "cost",
+    "wiring"
+  ],
+  "seed": 49,
+  "attempts": 12,
+  "keep": 1,
+  "warmup": 1800,
+  "seconds": 600,
+  "period": 1,
+  "placement": "adaptive"
+}

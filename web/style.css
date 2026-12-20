@@ -2374,8 +2374,34 @@ dialog footer button {
   border-color: var(--accent);
   box-shadow: 0 2px 8px #305de31a;
 }
-#presets > button.example-wide {
+#presets:not(.comparing) > button.example-wide {
   grid-column: 1 / -1;
+}
+#presets .comparison-title {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 4px 14px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  margin: 10px 0 0;
+  font-weight: 600;
+  font-size: 16px;
+}
+#presets .comparison-title:first-child {
+  margin-top: 0;
+}
+#presets .comparison-title small {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 400;
+}
+#presets.comparing canvas {
+  aspect-ratio: 1.7;
+  object-fit: contain;
+}
+#presets.comparing .example-rates,
+#presets:not(.comparing) .example-lengths {
+  display: none;
 }
 #presets canvas {
   flex-shrink: 0;
@@ -2425,6 +2451,17 @@ dialog footer button {
 #presets .example-content > .example-focus {
   color: var(--muted);
 }
+#presets .example-lengths,
+#presets .example-tested {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#presets .example-lengths > span,
+#presets .example-tested > span {
+  white-space: nowrap;
+}
 #presets .example-content > .example-tested {
   margin-top: auto;
   padding-top: 5px;
@@ -2436,6 +2473,9 @@ dialog footer button {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
     padding: 12px;
+  }
+  #presets.comparing canvas {
+    aspect-ratio: auto;
   }
   #preset-stages {
     gap: 2px;

@@ -1,0 +1,25 @@
+{
+  "per_min": {
+    "advanced-circuit": 1440,
+    "processing-unit": 720
+  },
+  "quality": {
+    "machines": "normal",
+    "beacons": "normal",
+    "modules": "normal",
+    "inserters": "normal"
+  },
+  "constraints": {
+    "minimum_input_belts": true,
+    "construction": "connected",
+    "max_depth": 62
+  },
+  "objective": "area",
+  "seed": 62,
+  "attempts": 10,
+  "keep": 1,
+  "period": 1,
+  "warmup": 960,
+  "seconds": 600,
+  "placement": "adaptive"
+}

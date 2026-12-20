@@ -1,5 +1,5 @@
 import { searchSession } from "./search.js";
-import { download, exampleLoader } from "./loading.js";
+import { download, exampleLoader, inflateAsset } from "./loading.js";
 export { threadOptions } from "./search.js";
 
 // A layout search retains its own Wasm instance across pauses and extensions.
@@ -106,7 +106,10 @@ export function initialize(index, notify) {
   ready = (async () => {
     if (!globalThis.WebAssembly || !globalThis.Worker)
       throw new Error("当前浏览器无法运行 WebAssembly 或工作线程。请用新版浏览器打开。");
-    if (!bundle && !downloaded) {
+    if (bundle?.wasmGzip && !downloaded) {
+      notify({ label: "解压离线生成器" });
+      downloaded = await inflateAsset(bundle.wasmGzip, bundle.wasmBytes);
+    } else if (!bundle && !downloaded) {
       downloaded = await download(new URL("./fbg.wasm", import.meta.url), index.wasmBytes,
         (state) => notify({ label: "下载生成器", ...state }));
     }

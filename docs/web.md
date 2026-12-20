@@ -51,6 +51,14 @@
 
 [祝融星的冶金工厂](https://factorithm.pages.dev/?example=planet-vulcanus)把钨矿分成两路，分别制造钨板和碳化钨，合成每分钟 28,800 个冶金科技包。[玄冥星的低温工厂](https://factorithm.pages.dev/?example=cryogenic)每分钟生产 28,800 个低温科技包，外供钬板、氨水、氟、锂盐水和原油。冷启动时需要给供热塔预装固体燃料，升温后工厂自行生产燃料并循环使用氟酮。
 
+## 布局对照
+
+打开 **示例库 → [布局对照](https://factorithm.pages.dev/?gallery=layouts)**。每组固定产量、设备、科技和外供原料，卡片列出实际占地、传送带和管道总长。地下段计入长度，外部供料和取货接口不计入尺寸。卡片上的种子和轮数对应已实测的蓝图，载入后可以继续修改。
+
+例如把六色工厂放进 150 × 122 格的场地。[只限进深](https://factorithm.pages.dev/?example=science-legendary-depth)时需要 126 格宽，[只限宽度](https://factorithm.pages.dev/?example=science-legendary-width)时需要 175 格深。[同时限制两边](https://factorithm.pages.dev/?example=science-legendary-box)得到 148 × 114。三份配置的生产条件、种子和 12 轮预算都相同。
+
+打开其中一张后，在“高级设置 → 布局条件”里修改边界。要按示例的预算重搜，选择“固定轮数”，填入 12。切换回“均衡”或“持续搜索”可继续探索其他布局。
+
 ## 六色科技包示例
 
 [六色传说示例](https://factorithm.pages.dev/?example=science-legendary)采用各项 10 级的增产科技。下表四份对照配置固定钢材增产 6 级、处理器和轻质框架增产各 1 级、塑料增产 0 级。每种科技包的目标均为每分钟 14,400 个。固体输入带数取下界，机器人网络保持连通。下表按接口侧可用宽度列出示例，尺寸不含两列永续接口。点击布局尺寸可打开交互预览。
@@ -146,4 +154,4 @@ cargo run --locked --release --bin factorithm-web
 
 要在本机预览项目子路径，用 `python -m http.server 8000 --bind 127.0.0.1 --directory dist` 启动服务，再打开 `http://127.0.0.1:8000/web/`。其他静态主机也可按原目录结构发布 `dist/web/` 中的文件。
 
-离线分发只需 `dist/Factorithm.html`，其中已嵌入脚本、示例和计算模块。
+离线分发只需 `dist/Factorithm.html`，其中已嵌入脚本、示例和计算模块。求解器和每份示例分别使用 gzip 压缩。浏览器通过 `DecompressionStream` 解压当前需要的内容。在线版按需下载示例，直接打开示例链接时只请求该图的预览。

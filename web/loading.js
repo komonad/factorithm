@@ -57,8 +57,26 @@ export async function download(url, size, notify, timeout = 30000) {
   }
 }
 
+export async function inflateAsset(encoded, expected) {
+  if (typeof DecompressionStream !== "function")
+    throw new Error("浏览器不支持解压离线包。请用新版浏览器打开，或使用在线版。");
+  const raw = atob(encoded);
+  const packed = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) packed[i] = raw.charCodeAt(i);
+  const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  if (bytes.length !== expected) throw new Error("离线数据长度不符，请重新下载离线包。");
+  return bytes;
+}
+
 export function exampleLoader(base, fetchBytes = download) {
   const pending = new WeakMap();
+  function read(source, task) {
+    if (source.gzip) return inflateAsset(source.gzip, source.preview.bytes);
+    const url = new URL("./examples/" + encodeURIComponent(source.id) + ".json", base);
+    url.search = new URL(base).search;
+    return fetchBytes(url, source.preview.bytes, (progress) => task.notify?.(progress));
+  }
   return function load(source, notify) {
     if (source.result) return Promise.resolve(source.result);
     if (pending.has(source)) {
@@ -66,10 +84,8 @@ export function exampleLoader(base, fetchBytes = download) {
       if (notify) task.notify = notify;
       return task.promise;
     }
-    const url = new URL("./examples/" + encodeURIComponent(source.id) + ".json", base);
-    url.search = new URL(base).search;
     const task = { notify };
-    task.promise = fetchBytes(url, source.preview.bytes, (progress) => task.notify?.(progress))
+    task.promise = read(source, task)
       .then((bytes) => {
         const value = JSON.parse(new TextDecoder().decode(bytes));
         if (!value?.blueprint || !value.layout?.entities?.length || !value.metrics)

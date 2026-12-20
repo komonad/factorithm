@@ -881,11 +881,13 @@ function editorConfig(source) {
   return normalized(source.id ? exampleDraft(source.config) : source.config);
 }
 
-function replaceExampleLink(id) {
+function replaceExampleLink(id, compare = false) {
   const url = new URL(location.href);
-  if (url.searchParams.get("example") === (id ?? null)) return;
   if (id) url.searchParams.set("example", id);
   else url.searchParams.delete("example");
+  if (compare) url.searchParams.set("gallery", "layouts");
+  else if (url.searchParams.get("gallery") === "layouts") url.searchParams.delete("gallery");
+  if (url.href === location.href) return;
   try {
     history.replaceState(history.state, "", url);
   } catch (error) {
@@ -917,7 +919,7 @@ async function openPreview(source) {
   previewRequest = task;
   const report = (state = {}) => {
     if (!task.signal.aborted) assetStatus("example-loading", {
-      label: source.evidence ? "解析归档" : "下载示例",
+      label: source.evidence ? "解析归档" : source.gzip ? "解压示例" : "下载示例",
       ...state,
     });
   };
@@ -1007,6 +1009,14 @@ function exampleRates(perMinute) {
 
 const measurements = { strict: "逐秒达标", demand: "按需交付", mean: "平均达标" };
 const thumbnails = new WeakMap();
+const layoutTab = "布局对照";
+let galleryTab = "全部";
+
+function exampleStats(kind, parts) {
+  const line = element("small", kind);
+  for (const part of parts) line.append(element("span", "", part));
+  return line;
+}
 
 function openExamples() {
   const panel = $("library");
@@ -1016,6 +1026,7 @@ function openExamples() {
   filters.replaceChildren();
   $("preset-status").hidden = true;
   const cards = [];
+  const comparisons = new Map();
   for (const source of data.examples) {
     if (source.hidden) continue;
     const { evidence, result, preview } = source;
@@ -1034,15 +1045,24 @@ function openExamples() {
       labelLine.append(element("small", "", width + " × " + height + " 格"));
     }
     if (current) labelLine.append(icon("check"));
-    text.append(labelLine, element("strong", "", title), element("small", "", exampleRates(saved.per_min)));
+    text.append(labelLine, element("strong", "", title), element("small", "example-rates", exampleRates(saved.per_min)));
+    if (source.comparison && dimensions) {
+      const { width, height, belt_tiles, pipe_tiles } = dimensions;
+      const lengths = ["占地 " + number.format(width * height) + " 格", "带长 " + number.format(belt_tiles) + " 格"];
+      if (pipe_tiles) lengths.push("管长 " + number.format(pipe_tiles) + " 格");
+      text.append(exampleStats("example-lengths", lengths));
+    }
     const focus = evidence
       ? "查看 " + evidence.copies + " 份工厂的逐秒产量和整组更新耗时。"
       : source.focus;
     if (focus) text.append(element("small", "example-focus", focus));
     if (result?.measurement || preview) {
       const { mode, window_s } = result?.measurement || preview;
-      text.append(element("small", "example-tested",
-        "种子 " + saved.seed + " · 样例搜索 " + number.format(source.config.attempts) + " 轮 · " + measurements[mode] + " " + window_s + " 秒"));
+      text.append(exampleStats("example-tested", [
+        "种子 " + saved.seed,
+        "搜索 " + number.format(source.config.attempts) + " 轮",
+        measurements[mode] + " " + window_s + " 秒",
+      ]));
     }
     if (!evidence) {
       const canvas = thumbnails.get(source) || element("canvas");
@@ -1063,22 +1083,43 @@ function openExamples() {
       panel.close();
       restore(source);
     };
-    list.append(preset);
     cards.push({ stage, preset, source });
+    if (source.comparison) {
+      const key = source.comparison;
+      if (!comparisons.has(key)) {
+        const head = element("h3", "comparison-title", key);
+        head.append(element("small", "", exampleRates(saved.per_min)));
+        comparisons.set(key, [head]);
+      }
+      comparisons.get(key).push(preset);
+    }
   }
-  for (const key of ["全部", "前期", "中期", "中后期", "后期", "传说", "论文归档"]) {
-    if (key !== "全部" && !cards.some((card) => card.stage === key)) continue;
+  function galleryLink(paired) {
+    replaceExampleLink(new URLSearchParams(location.search).get("example"), paired);
+  }
+  function selectTab(key) {
+    galleryTab = key;
+    for (const b of filters.children) b.setAttribute("aria-pressed", String(b.textContent === key));
+    const paired = key === layoutTab;
+    galleryLink(paired);
+    list.classList.toggle("comparing", paired);
+    for (const { source, stage, preset } of cards)
+      preset.hidden = paired ? !source.comparison : key !== "全部" && key !== stage;
+    const order = paired
+      ? [...comparisons.values()].flat().concat(cards.filter((c) => !c.source.comparison).map((c) => c.preset))
+      : cards.map((c) => c.preset);
+    list.replaceChildren(...order);
+    list.scrollTop = 0;
+  }
+  for (const key of ["全部", layoutTab, "前期", "中期", "中后期", "后期", "传说", "论文归档"]) {
+    if (key === layoutTab ? !comparisons.size : key !== "全部" && !cards.some((card) => card.stage === key)) continue;
     const filter = button(key, null, key);
-    filter.setAttribute("aria-pressed", String(key === "全部"));
-    filter.onclick = () => {
-      for (const b of filters.children) b.setAttribute("aria-pressed", String(b === filter));
-      for (const { stage, preset } of cards) preset.hidden = key !== "全部" && key !== stage;
-      list.scrollTop = 0;
-    };
+    filter.onclick = () => selectTab(key);
     filters.append(filter);
   }
+  selectTab(galleryTab);
   showDialog("library");
-  list.scrollTop = 0;
+  if (galleryTab === layoutTab) list.querySelector('button[aria-current="true"]:not([hidden])')?.scrollIntoView({ block: "nearest" });
   const observer = new IntersectionObserver((entries) => {
     for (const { isIntersecting, target } of entries) {
       if (!isIntersecting || !panel.open) continue;
@@ -1101,7 +1142,10 @@ function openExamples() {
   for (const { source, preset } of cards) {
     if (!source.evidence && !thumbnails.has(source)) observer.observe(preset);
   }
-  panel.addEventListener("close", () => observer.disconnect(), { once: true });
+  panel.addEventListener("close", () => {
+    observer.disconnect();
+    if (!panel.open) galleryLink(false);
+  }, { once: true });
 }
 
 function setupEditor() {
@@ -1849,7 +1893,8 @@ async function start() {
         if (matchMedia("(max-width:860px)").matches) window.scrollTo({ top: 0 });
       },
     });
-    const id = new URLSearchParams(location.search).get("example");
+    const params = new URLSearchParams(location.search);
+    const id = params.get("example");
     const selected = data.examples.find((source) => source.id === id);
     if (index) prepareEngine(index);
     let local;
@@ -1874,6 +1919,10 @@ async function start() {
     }
     editor.onsubmit = solve;
     busy(null);
+    if (params.get("gallery") === "layouts") {
+      galleryTab = layoutTab;
+      openExamples();
+    }
   } catch (error) {
     $("empty").textContent = "无法载入生成器，请刷新页面重试。";
     assetStatus("engine-loading", {

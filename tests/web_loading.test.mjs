@@ -1,8 +1,47 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { download, exampleLoader } from "../web/loading.js";
+import { gzipSync } from "node:zlib";
+import { download, exampleLoader, inflateAsset } from "../web/loading.js";
 
 const asset = new URL("https://example.org/blueprints/fbg.wasm?v=1");
+
+test("offline previews inflate on demand and share one decoded result", async () => {
+  const value = { blueprint: "0Z", layout: { entities: [[0, 1]] }, metrics: { width: 6 }, title: "绿板" };
+  const bytes = Buffer.from(JSON.stringify(value));
+  const source = { gzip: gzipSync(bytes).toString("base64"), preview: { bytes: bytes.length } };
+  const load = exampleLoader("data:text/javascript;base64,", () => assert.fail("unexpected download"));
+  const first = load(source);
+  assert.equal(load(source), first);
+  assert.deepEqual(await first, value);
+  assert.equal(await load(source), source.result);
+  await assert.rejects(inflateAsset(source.gzip, bytes.length + 1), /长度不符/);
+});
+
+test("a compressed offline engine starts without a network request", async (t) => {
+  const saved = globalThis.Worker;
+  t.after(() => {
+    delete globalThis.fbgBundle;
+    if (saved) globalThis.Worker = saved;
+    else delete globalThis.Worker;
+  });
+  const bytes = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
+  globalThis.fbgBundle = {
+    wasmGzip: gzipSync(bytes).toString("base64"), wasmBytes: bytes.length, examples: [], worker: "",
+  };
+  mockFetch(t, () => assert.fail("offline startup made an HTTP request"));
+  globalThis.Worker = class {
+    postMessage({ wasm }) {
+      assert.deepEqual([...wasm], [...bytes]);
+      this.onmessage({ data: { result: { version: "v" } } });
+    }
+    terminate() {}
+  };
+  const engine = await import("../web/engine.js?embedded-gzip");
+  const labels = [];
+  const data = await engine.initialize(null, ({ label }) => labels.push(label));
+  assert.ok(labels.includes("解压离线生成器"));
+  assert.equal(data.version, "v");
+});
 
 function mockFetch(t, fake) {
   const original = globalThis.fetch;

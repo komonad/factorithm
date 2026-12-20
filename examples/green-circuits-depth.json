@@ -1,0 +1,70 @@
+{
+  "surface": "nauvis",
+  "per_min": {
+    "electronic-circuit": 600
+  },
+  "raw": [
+    "iron-plate",
+    "copper-plate"
+  ],
+  "quality": {
+    "machines": "normal",
+    "beacons": "normal",
+    "modules": "normal",
+    "inserters": "normal"
+  },
+  "buildings": {
+    "electronic-circuit": "assembling-machine-2",
+    "copper-cable": "assembling-machine-2"
+  },
+  "beacons": false,
+  "machine_modules": true,
+  "modules": {
+    "productivity": {
+      "tier": 1
+    },
+    "speed": {
+      "tier": 1
+    },
+    "beacon": {
+      "tier": 1
+    }
+  },
+  "inserters": [
+    "inserter",
+    "long-handed-inserter",
+    "fast-inserter"
+  ],
+  "power": {
+    "pole": "medium-electric-pole"
+  },
+  "belts": {
+    "allowed": [
+      "fast"
+    ],
+    "input": {
+      "stacked": false
+    },
+    "output": {
+      "stacked": false
+    }
+  },
+  "levels": {
+    "steel-plate": 0,
+    "low-density-structure": 0,
+    "processing-unit": 0,
+    "plastic-bar": 0
+  },
+  "constraints": {
+    "minimum_input_belts": true,
+    "max_depth": 18
+  },
+  "objective": "balanced",
+  "seed": 49,
+  "keep": 1,
+  "attempts": 3,
+  "period": 1,
+  "warmup": 600,
+  "seconds": 600,
+  "placement": "adaptive"
+}

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { recyclerDrop } from "../web/preview.js";
 
 const site = "dist/web/";
@@ -58,10 +59,17 @@ assert.ok(html.includes(`href="./${manifest.offline}"`));
 assert.ok(!standalone.includes(`href="./${manifest.offline}"`));
 const data = standalone.split("<script>globalThis.fbgBundle=")[1].split("</script>")[0];
 const bundle = JSON.parse(data);
-assert.ok(Buffer.from(bundle.wasm, "base64").equals(wasm));
+assert.equal(bundle.wasmBytes, wasm.byteLength);
+assert.ok(gunzipSync(Buffer.from(bundle.wasmGzip, "base64")).equals(wasm));
 assert.deepEqual(bundle.network, JSON.parse(read("network.json")));
 const examples = JSON.parse(read("examples.json"));
-assert.deepEqual(bundle.examples, examples);
+assert.deepEqual(bundle.examples.map(({ gzip, preview, ...entry }) => {
+  if (!gzip) return entry;
+  const bytes = gunzipSync(Buffer.from(gzip, "base64"));
+  assert.equal(preview.bytes, bytes.byteLength, entry.id);
+  assert.ok(bytes.equals(readFileSync(site + "examples/" + entry.id + ".json")), entry.id);
+  return { ...entry, result: JSON.parse(bytes.toString("utf8")) };
+}), examples);
 for (const file of readdirSync("docs/examples").filter((name) => name.endsWith(".txt"))) {
   const example = examples.find((entry) => entry.id === file.slice(0, -4));
   assert.equal(example?.result?.blueprint, readFileSync("docs/examples/" + file, "utf8").trim(), file);
@@ -69,17 +77,35 @@ for (const file of readdirSync("docs/examples").filter((name) => name.endsWith("
 const idTag = '<script id="fbg-catalog" type="application/json">';
 assert.ok(!standalone.includes(idTag));
 const bootstrap = JSON.parse(html.split(idTag)[1].split("</script>")[0]);
+assert.deepEqual(bundle.examples.map(({ gzip, ...entry }) => entry), bootstrap.examples);
 assert.deepEqual(bootstrap.catalog, catalog);
 assert.equal(bootstrap.wasmBytes, wasm.byteLength);
 assert.deepEqual(bootstrap.examples, examples.map(({ result, ...entry }) => {
   if (!result) return entry;
   const bytes = readFileSync(site + "examples/" + entry.id + ".json");
   assert.deepEqual(JSON.parse(bytes.toString("utf8")), result, entry.id);
-  const { width, height } = result.metrics;
+  const { width, height, belt_tiles, pipe_tiles } = result.metrics;
   const { mode, window_s } = result.measurement;
-  return { ...entry, preview: { width, height, mode, window_s, bytes: bytes.byteLength } };
+  return { ...entry, preview: { width, height, belt_tiles, pipe_tiles, mode, window_s, bytes: bytes.byteLength } };
 }));
 assert.equal(new Set(examples.map((e) => e.id)).size, examples.length);
+const comparisons = new Map();
+for (const { comparison, config, id, result, hidden } of examples) {
+  if (!comparison) continue;
+  assert.ok(!hidden && result, id);
+  const { placement, attempts, keep, seed, constraints, ...production } = config;
+  const { max_depth, max_interface_width, ...rules } = constraints ?? {};
+  const task = { production, rules };
+  if (!comparisons.has(comparison)) comparisons.set(comparison, { task, limits: new Set(), shapes: new Set() });
+  const group = comparisons.get(comparison);
+  assert.deepEqual(group.task, task, id + " · layout comparison must preserve production constraints");
+  group.limits.add(JSON.stringify([max_depth, max_interface_width]));
+  group.shapes.add(JSON.stringify([result.metrics.depth, result.metrics.interface_width]));
+  if (max_depth) assert.ok(result.metrics.depth <= max_depth, id);
+  if (max_interface_width) assert.ok(result.metrics.interface_width <= max_interface_width, id);
+}
+for (const [key, { limits, shapes }] of comparisons)
+  assert.ok(limits.size >= 2 && shapes.size >= 2, key + " · expected distinct limits and layouts");
 function bounds(entities) {
   const box = [Infinity, Infinity, -Infinity, -Infinity];
   for (const [x, y, w, h] of entities) {

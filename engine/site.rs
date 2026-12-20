@@ -1,8 +1,10 @@
 //! Package a static site and an offline HTML document using the same engine.
 
 use data_encoding::BASE64;
+use flate2::{write::GzEncoder, Compression};
 use serde_json::{json, Value};
 use std::error::Error;
+use std::io::Write;
 use std::{fs, path::Path};
 
 #[path = "site/reference.rs"]
@@ -27,6 +29,7 @@ struct Example {
     title: String,
     stage: Option<String>,
     focus: Option<String>,
+    comparison: Option<String>,
 }
 
 fn gallery() -> Result<Vec<Example>, serde_json::Error> {
@@ -48,11 +51,13 @@ fn examples() -> Result<Value, Box<dyn Error>> {
     use sha2::{Digest, Sha256};
     let mut items = Vec::new();
     let records: Value = serde_json::from_str(include_str!("../web/measurements.json"))?;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     for item in gallery()? {
         let id = &item.id;
         let config = config(id)?;
         let mut result: Value = serde_json::from_str(
-            &fbg_core::generate(&config.to_string()).map_err(|e| format!("{id} · {e}"))?,
+            &fbg_core::generate_parallel(&config.to_string(), threads)
+                .map_err(|e| format!("{id} · {e}"))?,
         )?;
         if let Some(record) = records.get(id) {
             let hash = format!(
@@ -71,48 +76,57 @@ fn examples() -> Result<Value, Box<dyn Error>> {
         }
         items.push(json!({
             "id": id, "title": item.title, "focus": item.focus, "hidden": item.stage.is_none(),
-            "stage":item.stage, "config": config, "result": result
+            "stage":item.stage, "comparison":item.comparison, "config": config, "result": result
         }));
     }
     items.push(reference::entry()?);
     Ok(Value::Array(items))
 }
 
-// Keep the editor and its example index usable independently of the Wasm
-// download. Each preview is the same result object as in the offline bundle.
-fn online_catalog(
-    site: &Path,
-    catalog: &Value,
-    examples: &Value,
-    wasm_bytes: usize,
-) -> Result<String, Box<dyn Error>> {
+fn gzip(bytes: &[u8]) -> Result<String, std::io::Error> {
+    let mut compressed = GzEncoder::new(Vec::new(), Compression::default());
+    compressed.write_all(bytes)?;
+    Ok(BASE64.encode(&compressed.finish()?))
+}
+
+// Both editions use the same preview index. The offline edition embeds
+// independently compressed results so opening a case only inflates that case.
+fn preview_index(site: &Path, examples: &Value) -> Result<(Value, Value), Box<dyn Error>> {
     let directory = site.join("examples");
     fs::create_dir_all(&directory)?;
     let mut entries = Vec::new();
+    let mut offline = Vec::new();
     for item in examples.as_array().ok_or("expected a gallery")? {
         let id = item["id"].as_str().ok_or("missing example ID")?;
-        let mut entry = serde_json::Map::new();
-        for (key, value) in item.as_object().ok_or("expected an example")? {
-            if key == "result" {
-                let bytes = serde_json::to_vec(value)?;
-                fs::write(directory.join(format!("{id}.json")), &bytes)?;
-                entry.insert("preview".into(), json!({
-                    "width":value["metrics"]["width"], "height":value["metrics"]["height"],
-                    "mode":value["measurement"]["mode"], "window_s":value["measurement"]["window_s"],
-                    "bytes":bytes.len(),
-                }));
-            } else {
-                entry.insert(key.clone(), value.clone());
-            }
+        let mut entry = item.clone();
+        if let Some(value) = entry
+            .as_object_mut()
+            .ok_or("expected an example")?
+            .remove("result")
+        {
+            let bytes = serde_json::to_vec(&value)?;
+            fs::write(directory.join(format!("{id}.json")), &bytes)?;
+            entry["preview"] = json!({
+                "width":value["metrics"]["width"], "height":value["metrics"]["height"],
+                "belt_tiles":value["metrics"]["belt_tiles"], "pipe_tiles":value["metrics"]["pipe_tiles"],
+                "mode":value["measurement"]["mode"], "window_s":value["measurement"]["window_s"],
+                "bytes":bytes.len(),
+            });
+            entries.push(entry.clone());
+            entry["gzip"] = json!(gzip(&bytes)?);
+        } else {
+            entries.push(entry.clone());
         }
-        entries.push(entry);
+        offline.push(entry);
     }
+    Ok((Value::Array(entries), Value::Array(offline)))
+}
+
+fn online_catalog(catalog: &Value, entries: Value, wasm_bytes: usize) -> String {
     let data = json!({"catalog": catalog, "wasmBytes": wasm_bytes, "examples":entries})
         .to_string()
         .replace('<', "\\u003c");
-    Ok(format!(
-        r#"<script id="fbg-catalog" type="application/json">{data}</script>"#
-    ))
+    format!(r#"<script id="fbg-catalog" type="application/json">{data}</script>"#)
 }
 
 fn inline(
@@ -139,7 +153,7 @@ fn inline(
     }
     let mapping = json!({"imports":imports});
     let network: Value = serde_json::from_str(&read("network.json")?)?;
-    let data = json!({"worker":read("worker.js")?,"wasm":BASE64.encode(wasm),"examples":examples,"network":network})
+    let data = json!({"worker":read("worker.js")?,"wasmGzip":gzip(wasm)?,"wasmBytes":wasm.len(),"examples":examples,"network":network})
         .to_string()
         .replace('<', "\\u003c");
     let sprite = read("icons.svg")?
@@ -224,9 +238,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::write(site.join("fbg.wasm"), &wasm)?;
     fs::write(site.join("examples.json"), serde_json::to_vec(&examples)?)?;
     fs::copy("examples/network.json", site.join("network.json"))?;
-    let index_data = online_catalog(&site, &catalog, &examples, wasm.len())?;
+    let (entries, offline_examples) = preview_index(&site, &examples)?;
+    let index_data = online_catalog(&catalog, entries, wasm.len());
     let offline_index = release::page(&index, &history, game, None);
-    let doc = inline(&site, &offline_index, &modules, &wasm, examples)?;
+    let doc = inline(&site, &offline_index, &modules, &wasm, offline_examples)?;
     let filename = root.join("Factorithm.html");
     fs::write(&filename, &doc)?;
     let download = format!("Factorithm-{}.html", fbg_core::GENERATOR_VERSION);

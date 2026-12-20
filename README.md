@@ -12,6 +12,8 @@
 
 示例在[配置编辑器](docs/web.md#配置编辑器)中打开，可以直接修改。点击 **保存** 把方案留在当前浏览器，点击配置名即可切换或另存。选择 **固定轮数** 后，在右侧输入要跑的轮数。
 
+场地只有一边受限时，展开 **高级设置 → 布局条件**，把排布方式改为 **自适应（实验）**。沿进料方向的长度填在“进深”，接口所在边的长度填在“宽度”，不限的一项留空。[布局对照](https://factorithm.pages.dev/?gallery=layouts)可以查看同一条产线在不同地块上的排法。
+
 求解在浏览器本地运行。点击版本号可下载单文件离线版。已有蓝图可直接点 **预览蓝图**，粘贴交换串或打开 TXT 文件。详见[网页使用说明](docs/web.md)。
 
 示例用 [Editor Extensions](https://mods.factorio.com/mod/EditorExtensions) 的永续接口供料和取货。接入基地时，按图中标注替换接口，并接通电网。
@@ -34,13 +36,27 @@
 
 [在线查看](https://factorithm.pages.dev/?example=science-legendary) · [蓝图串](docs/examples/science-legendary.txt) · [配置](examples/science-legendary.json) · [进深限制为 222 格](https://factorithm.pages.dev/?example=science-75-legendary) · [普通变电站方案 216 × 75](https://factorithm.pages.dev/?example=science-75)
 
+### 同一座六色工厂，三种场地
+
+[![相同比例的六色工厂，依次为限进深、限接口宽度和同时限制两边](docs/examples/science-sites.png)](docs/examples/science-sites.png)
+
+三张图沿用相同的产量、设备和增产科技，种子均为 49，各搜索 12 轮。从左到右依次为以下三种布局。
+
+- [129 × 126](https://factorithm.pages.dev/?example=science-legendary-depth)　只限进深 150 格。生产区分成 11 排，三张图里传送带最短。[蓝图串](docs/examples/science-legendary-depth.txt) · [配置](examples/science-legendary-depth.json)
+- [175 × 92](https://factorithm.pages.dev/?example=science-legendary-width)　只限接口宽度 122 格。8 排机器沿物流方向展开，接口侧还剩 30 格。[蓝图串](docs/examples/science-legendary-width.txt) · [配置](examples/science-legendary-width.json)
+- [148 × 114](https://factorithm.pages.dev/?example=science-legendary-box)　前两张都放不进 150 × 122 的地块。两边一起限制，求解器改排成 10 排，管道总长降到 1,542 格。[蓝图串](docs/examples/science-legendary-box.txt) · [配置](examples/science-legendary-box.json)
+
+预热 30 分钟后，三座工厂在 10 分钟内都交足了每种 144,000 个科技包。第一张图另做了一小时试产，每种取到 864,000 个。[实验数据与复现步骤](research/adaptive/README.md#约束方向与固定地块)
+
 ### 三色电路
 
 [![绿板、红板和蓝板联产，85 × 25 格](docs/examples/circuit-bus.png)](docs/examples/circuit-bus.png)
 
 **85 × 25**　输入铁板、铜板、塑料和硫酸。绿板和红板同时供应厂内下游和外部出口，每分钟可取走 4,800 块绿板、1,200 块红板和 600 块蓝板。
 
-[在线查看](https://factorithm.pages.dev/?example=circuit-bus) · [蓝图串](docs/examples/circuit-bus.txt) · [配置](examples/circuit-bus.json)
+进深只给 38 格时，[36 × 68 的方案](https://factorithm.pages.dev/?example=circuit-bus-depth)把铜线、绿板和红板改成纵排，处理器保留横排。占地从 2,125 格增加到 2,448 格，厂内传送带从 974 格缩短到 713 格。
+
+[在线查看](https://factorithm.pages.dev/?example=circuit-bus) · [蓝图串](docs/examples/circuit-bus.txt) · [横排配置](examples/circuit-bus.json) · [横纵混排配置](examples/circuit-bus-depth.json)
 
 ### 玄冥星低温科技
 
@@ -50,7 +66,7 @@
 
 [在线查看](https://factorithm.pages.dev/?example=cryogenic) · [蓝图串](docs/examples/cryogenic.txt) · [配置](examples/cryogenic.json)
 
-[更多示例](examples/README.md) · [黄带石炉](https://factorithm.pages.dev/?example=stone-smelting) · [红绿科技](https://factorithm.pages.dev/?example=science-pair) · [火箭原料](https://factorithm.pages.dev/?example=rocket-supplies) · [废料制电磁科技包](https://factorithm.pages.dev/?example=fulgora-scrap)
+[更多示例](examples/README.md) · [双列石炉](https://factorithm.pages.dev/?example=stone-smelting-depth) · [纵排铜线直插](https://factorithm.pages.dev/?example=green-circuits-depth) · [红绿科技](https://factorithm.pages.dev/?example=science-pair) · [原油与熔融金属制电路](https://factorithm.pages.dev/?example=circuits-normal-depth) · [火箭原料](https://factorithm.pages.dev/?example=rocket-supplies) · [废料制电磁科技包](https://factorithm.pages.dev/?example=fulgora-scrap)
 
 ## 支持范围
 
@@ -61,6 +77,7 @@
 - [x] 本体和太空时代的物料规划，太空时代五颗行星和已有太空平台的实体布局
 - [x] 多产品联产、外供中间品、燃料炉、流体配方和部分副产物回收
 - [x] 传送带分车道、地下带、分流器、堆叠、机械臂直插和混料分拣
+- [x] [自适应排布](docs/configuration.md#自适应排布)可在限制进深、限制接口宽度或同时限制两边时探索不同排数、朝向和直插组合
 - [x] 独立限制[厂内带型、输入和输出带型及堆叠](docs/configuration.md#传送带与堆叠)
 - [ ] 纯本体实体布局和任意模组配方
 - [x] 新地星上的[独立铀浓缩回路](docs/production.md#净产量与启动库存)，每台离心机启动需要 40 个铀-235

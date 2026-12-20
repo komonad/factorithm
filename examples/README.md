@@ -4,6 +4,16 @@
 
 任务文件记录发布时的种子和搜索轮数。网页打开示例后可以直接编辑，默认使用均衡搜索，轮数上限留空。需要严格重复同一预算时，选择“固定轮数”并填入示例卡片上的轮数，或导入任务文件。结果中的 `search.replay` 仅用于诊断和单独重建候选。尺寸与定速取货数据见[网页说明](../docs/web.md#六色科技包示例)。
 
+## 同一产线的不同布局
+
+[打开布局对照](https://factorithm.pages.dev/?gallery=layouts)。同组使用相同的产量、原料、设备和科技。尺寸按进深 × 接口宽度排列，不含外侧测试接口。各文件保留自己的种子和轮数。
+
+- **前期 · 黄带炼铁**　[56 × 11](stone-smelting.json) 和 [13 × 60](stone-smelting-depth.json) 都用 52 台石炉和一对地下带。后者从两列石炉之间收走铁板。
+- **中期 · 铜线直插**　[38 × 12](green-circuits.json) 和 [16 × 37](green-circuits-depth.json) 都有 16 只机械臂直接传递铜线。两种朝向的铜板、铁板入口和绿板出口都能接到左右两侧。
+- **中后期 · 三色电路**　[85 × 25](circuit-bus.json) 以横排为主。[36 × 68](circuit-bus-depth.json) 把处理器留在上方，铜线、绿板和红板改用纵排。两座工厂都单独外送三种电路。
+- **后期 · 炼油与铸造**　[68 × 48](circuits-normal.json) 和 [56 × 59](circuits-normal-depth.json) 都从原油和熔融金属起步。限制进深后，带长减少 41 格，管长增加 25 格。
+- **传说 · 六色科技**　[255 × 59](science-legendary.json) 和[三种场地的配置](#在同一六色目标下比较布局)都用 10 级增产科技、传说变电站和最少固体输入带。
+
 ## 单厂生产
 
 | 配置 | 适合检查的内容 |
@@ -65,6 +75,14 @@
 ## 在同一六色目标下比较布局
 
 这些配置都把每种科技包的目标设为每分钟 14,400 个。`constraints` 规定可接受的范围，`optimize` 给出比较顺序。产量和科技保持一致时，单独改变一项约束更容易读懂结果。各字段见[配置速查](../docs/configuration.md)。
+
+[三种场地的等比例预览](../docs/examples/science-sites.png)使用传说变电站和 10 级增产科技，种子 49，各搜索 12 轮。只改变尺寸限制。
+
+- [只限进深 150 格](science-legendary-depth.json) 得到 129 × 126，11 排。[蓝图串](../docs/examples/science-legendary-depth.txt)
+- [只限宽度 122 格](science-legendary-width.json) 得到 175 × 92，8 排。[蓝图串](../docs/examples/science-legendary-width.txt)
+- [两边同时受限](science-legendary-box.json) 得到 148 × 114，10 排。[蓝图串](../docs/examples/science-legendary-box.txt)
+
+还可以改变科技、分排策略或优化目标。下表中的任务分别记录这些设置。
 
 | 配置 | 主要取舍 |
 | --- | --- |

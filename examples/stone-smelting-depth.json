@@ -1,0 +1,56 @@
+{
+  "surface": "nauvis",
+  "per_min": {
+    "iron-plate": 900
+  },
+  "raw": [
+    "iron-ore",
+    "coal"
+  ],
+  "quality": {
+    "machines": "normal",
+    "beacons": "normal",
+    "modules": "normal",
+    "inserters": "normal"
+  },
+  "buildings": {
+    "iron-plate": "stone-furnace"
+  },
+  "beacons": false,
+  "machine_modules": false,
+  "inserters": [
+    "inserter"
+  ],
+  "power": {
+    "pole": "small-electric-pole"
+  },
+  "belts": {
+    "allowed": [
+      "basic"
+    ],
+    "input": {
+      "stacked": false
+    },
+    "output": {
+      "stacked": false
+    }
+  },
+  "levels": {
+    "steel-plate": 0,
+    "low-density-structure": 0,
+    "processing-unit": 0,
+    "plastic-bar": 0
+  },
+  "constraints": {
+    "minimum_input_belts": true,
+    "max_depth": 13
+  },
+  "objective": "underground",
+  "seed": 12,
+  "keep": 1,
+  "attempts": 1,
+  "period": 1,
+  "warmup": 600,
+  "seconds": 600,
+  "placement": "adaptive"
+}
