@@ -259,19 +259,21 @@ pub(super) fn layout(
         })
         .collect::<Vec<_>>();
     supply.sort_by_key(|s| std::cmp::Reverse(s.depth));
-    let top = input.len() as i32 + 5 * supply.len() as i32 + 1;
+    let stride = if count == 1 { 2 } else { 5 };
+    let top = input.len() as i32 + stride * supply.len() as i32 + 1;
     let frame = Frame {
         length: size.1,
         top,
     };
-    let final_size = P(size.1 + 2, top + size.0 + output.len() as i32);
+    let meter = i32::from(count == 1 && output.last().is_some_and(|(x, _)| *x == size.1));
+    let final_size = P(size.1 + 2 + meter, top + size.0 + output.len() as i32);
     if i64::from(final_size.0) * i64::from(final_size.1) > BOARD_TILES {
         return Err("横向分区超过合并预算".into());
     }
     let mut b = frame.project(src)?;
     let mut taps = Vec::new();
     for (i, line) in supply.iter().enumerate() {
-        taps.extend(line.trunk(&mut b, top - 2 - 5 * i as i32, count, pitch)?);
+        taps.extend(line.trunk(&mut b, top - 2 - stride * i as i32, count, pitch)?);
     }
     for (p, k) in taps {
         connect(&mut b, &k, p.0, p.1 + 1, top, true)?;

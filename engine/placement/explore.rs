@@ -285,7 +285,15 @@ pub(crate) fn draft(job: &Job, demand: &Plan, trial: usize) -> Answer<Draft> {
         job
     };
     let env = envelope::draft(job, demand, trial);
-    let base = alternate(job, demand, trial);
+    let base = alternate(job, demand, trial).and_then(|draft| {
+        if job.placement == crate::plan::PlacementMode::Adaptive
+            && job.max_depth.is_some() != job.max_interface.is_some()
+            && !screen::feasible(job, &draft.2)
+        {
+            return Err("本轮排布的设备占地或数量已超出约束".into());
+        }
+        Ok(draft)
+    });
     match (env, base) {
         (Some(a), Ok(b)) => {
             let key = |(cfg, graph, p): &Draft| {

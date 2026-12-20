@@ -65,6 +65,81 @@ fn malformed_order_and_pose_are_rejected() {
     assert!(fbg_core::generate(&bad.to_string()).is_err());
     job["floor"]["rotations"] = json!([[99999, 1]]);
     assert!(fbg_core::generate(&job.to_string()).is_err());
+    job["floor"] = json!({"transverse":1});
+    assert!(fbg_core::generate(&job.to_string()).is_err());
+}
+
+fn strip(example: &str, limit: &str, cap: u32, attempts: usize) -> Value {
+    let mut job: Value = serde_json::from_str(example).unwrap();
+    job["placement"] = json!("adaptive");
+    job["constraints"]
+        .as_object_mut()
+        .unwrap()
+        .remove("max_depth");
+    job["constraints"]
+        .as_object_mut()
+        .unwrap()
+        .remove("max_interface_width");
+    job["constraints"][limit] = json!(cap);
+    job["seed"] = json!(49);
+    job["attempts"] = json!(attempts);
+    job
+}
+
+#[test]
+fn mixed_feed_sections_can_share_a_narrow_interface() {
+    let job = strip(
+        include_str!("../examples/stone-smelting.json"),
+        "max_interface_width",
+        8,
+        1,
+    );
+    let result = solve(&job);
+    check(&job, &result);
+    assert_eq!(result["metrics"]["input_belts"], 2);
+    assert_eq!(result["outputs_s"]["iron-plate"], 15.);
+    assert_eq!(result["ports"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "multi-process floor search")]
+fn a_shallow_strip_replays_the_secondary_seed_and_keeps_both_outputs() {
+    let job = strip(
+        include_str!("../examples/science-pair.json"),
+        "max_depth",
+        20,
+        3,
+    );
+    let result = solve(&job);
+    check(&job, &result);
+    let replay = &result["search"]["replay"];
+    assert_eq!(replay["floor"]["transverse"], true);
+    assert_ne!(replay["seed"], job["seed"]);
+    assert_eq!(
+        result["ports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["role"] == "output")
+            .count(),
+        2
+    );
+    let parallel = fbg_core::generate_parallel(&job.to_string(), 3).unwrap();
+    assert!(serde_json::from_str::<Value>(&parallel).unwrap()["blueprint"] == result["blueprint"]);
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "multi-process floor search")]
+fn narrow_interfaces_allow_uncoupled_production_rows() {
+    let job = strip(
+        include_str!("../examples/green-circuits.json"),
+        "max_interface_width",
+        9,
+        12,
+    );
+    let result = solve(&job);
+    check(&job, &result);
+    assert!(result["metrics"]["depth"].as_u64().unwrap() > 9);
 }
 
 #[test]

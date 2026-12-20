@@ -386,8 +386,20 @@ pub(super) fn optimize(
         }
     }
     let towers = job.beacons;
-    let border = if towers { 3 } else { (trial % 3) as i32 };
-    let gap = if towers { 3 } else { 1 };
+    let mut border = if towers { 3 } else { (trial % 3) as i32 };
+    let mut gap = if towers { 3 } else { 1 };
+    if let (None, Some(limit)) = (job.max_depth, job.max_interface) {
+        let tallest = t
+            .shelves
+            .iter()
+            .map(|&id| bbox(&g.blocks[id]).1 .1)
+            .max()
+            .unwrap_or(0);
+        if limit < 2 * tallest + gap {
+            border = border.min(((limit - tallest) / 2).max(0));
+            gap += (trial / 2 % 4) as i32;
+        }
+    }
     let space = Space::new(&t, P(gap, gap + ((trial / 2) % 2) as i32), border);
     let net = Network::new(&t);
     let mut work = Workspace::new(net.boxes.iter().map(|&(_, s)| s).collect());

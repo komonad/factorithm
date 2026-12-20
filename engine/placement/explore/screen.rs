@@ -210,7 +210,9 @@ pub(super) fn feasible(job: &Job, p: &Placement) -> bool {
             .and_then(serde_json::Value::as_f64)
             .is_none_or(|n| v <= n)
     };
-    job.max_arms.is_none_or(|n| arms <= n)
+    job.max_depth.is_none_or(|w| span.0 <= w)
+        && job.max_interface.is_none_or(|h| span.1 <= h)
+        && job.max_arms.is_none_or(|n| arms <= n)
         && allowed("max_arms", arms as f64)
         && allowed("max_machines", machines as f64)
         && allowed("max_aspect_ratio", aspect)

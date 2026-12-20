@@ -139,8 +139,19 @@ fn floor_value(job: &Job, key: &str) -> i32 {
 
 pub(crate) fn proposal(base: &Job, demand: &Plan, trial: usize) -> Answer<Job> {
     let (mut job, mut g) = explore::seed_floor(base, demand, trial)?;
-    if direct(&mut job, demand, trial) {
-        g = decompose(&job, demand, trial)?;
+    let mut coupled = job.clone();
+    if direct(&mut coupled, demand, trial) {
+        if let Ok(candidate) = decompose(&coupled, demand, trial) {
+            if !candidate.blocks.iter().any(|b| {
+                b.kind == "coupled"
+                    && base.max_interface.is_some_and(|h| {
+                        b.cell.size.1 > h && (b.cell.size.0 > h || !pose::turnable(b))
+                    })
+            }) {
+                job = coupled;
+                g = candidate;
+            }
+        }
     }
     if g.blocks
         .iter()

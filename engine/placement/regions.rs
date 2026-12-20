@@ -229,6 +229,61 @@ pub(crate) fn divide(plan: &Plan, count: i32) -> Plan {
     panel
 }
 
+/// Keep the commissioned internal routes. Rebuild the external bends, robot
+/// coverage and power connections in the final coordinate system.
+pub(crate) fn transverse(job: &Job, plan: &Plan, candidate: &mut Candidate) -> Answer<()> {
+    if !supported(plan) || job.platform() || job.recycle_overflow {
+        return Err("横向布置需要无回流的常温产线和固体出口".into());
+    }
+    let src = std::mem::take(&mut candidate.b);
+    let mut terminals = BTreeMap::new();
+    for (p, k, out) in &src.ports {
+        if !data().is_fluid(k) {
+            let e = src.get(*p).ok_or("缺少传送带接口")?;
+            terminals.insert(
+                (*out, p.1),
+                (e.attrs.clone(), src.feeder_load.get(p).copied()),
+            );
+        }
+    }
+    let Tile {
+        mut body,
+        size,
+        pins,
+        ..
+    } = tile(src)?;
+    if pins
+        .iter()
+        .any(|(p, _, out)| p.0 != if *out { size.0 - 1 } else { 0 })
+    {
+        return Err("横向布置需要两侧对齐的接口".into());
+    }
+    body.ports = pins;
+    let (mut b, size) = axis::layout(body, size, plan, &candidate.loads, 1, size.1)?;
+    // Bends preserve the order of repeated inputs. Each loader can carry a
+    // different demand and stacking limit even when the item names match.
+    for (p, _, out) in b.ports.iter().filter(|(_, k, _)| !data().is_fluid(k)) {
+        let ((side, _), (attrs, load)) = terminals.pop_first().ok_or("缺少原始接口")?;
+        if *out != side {
+            return Err("横向布置的传送带接口不匹配".into());
+        }
+        b.entities[b.occ[p]].attrs = attrs;
+        if let Some(q) = load {
+            b.feeder_load.insert(*p, q);
+        }
+    }
+    if !terminals.is_empty() {
+        return Err("横向布置未接通全部传送带接口".into());
+    }
+    b.open_spans()?;
+    pipeline::check(&b, pipeline::LIMIT)?;
+    power::construction(&mut b, size, job)?;
+    power::install(&mut b, size, job, &plan.surface)?;
+    candidate.metrics = report::estimate(&b, job, plan, &candidate.heating);
+    candidate.b = b;
+    Ok(())
+}
+
 pub(crate) fn build(
     job: &Job,
     plan: &Plan,

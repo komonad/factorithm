@@ -58,9 +58,32 @@ fn adaptive(
             let base = job.for_surface(&plan.surface);
             let proposal = crate::inserters::supply(plan, || {
                 crate::placement::adaptive::proposal(&base, &design_plan(&base, plan), trial)
-            })?;
-            let v = build(&proposal, plan, trial)?;
-            v.check(&base, plan)?;
+            })
+            .and_then(|proposal| build(&proposal, plan, trial))
+            .and_then(|v| {
+                v.check(&base, plan)?;
+                Ok(v)
+            });
+            if standard.is_some()
+                || proposal.is_ok()
+                || base.max_depth.is_some() == base.max_interface.is_some()
+            {
+                return proposal;
+            }
+            // Sample a fresh initial floor along the free axis. A trial-zero
+            // floor changes both topology and boundary assignment with its seed.
+            let mut strip = base.into_owned();
+            strip.seed = trial as u32;
+            if strip.max_depth.is_some() {
+                strip.floor.insert("transverse".into(), json!(true));
+            }
+            let mut v = build(&strip, plan, 0)?;
+            v.check(job, plan)?;
+            if v.replay.is_null() {
+                v.replay =
+                    json!({"floor":strip.floor,"design":{},"allocation":{},"attempts":1,"keep":1});
+            }
+            v.replay["seed"] = json!(strip.seed);
             Ok(v)
         })
     })
@@ -70,6 +93,22 @@ fn build(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     let job = &*job.for_surface(&plan.surface);
     check_grid_bound(std::slice::from_ref(plan))?;
     let mut result = crate::inserters::supply(plan, || {
+        if job.floor.get("transverse").is_some_and(|v| v == true) {
+            let mut local = job.clone();
+            let cap = local.max_depth.take().ok_or("横向布置需要进深上限")?;
+            local.constraints.remove("max_depth");
+            local.floor.remove("transverse");
+            local.max_interface = Some(cap);
+            local
+                .constraints
+                .insert("max_interface_width".into(), json!(cap));
+            let mut v = assemble(&local, plan, trial)?;
+            crate::placement::regions::transverse(job, plan, &mut v)?;
+            if v.replay.is_object() {
+                v.replay["floor"]["transverse"] = json!(true);
+            }
+            return Ok(v);
+        }
         if matches!(plan.processes.as_slice(), [op] if op.recipe==crate::catalyst::RECIPE) {
             return crate::catalyst::build(job, plan, variant(job, trial)?);
         }
@@ -533,6 +572,9 @@ struct Pending {
 
 fn resolve(base: &Job, replay: &Value) -> Answer<Job> {
     let mut job = base.clone();
+    if let Some(seed) = replay.get("seed") {
+        job.seed = serde_json::from_value(seed.clone()).map_err(|e| e.to_string())?;
+    }
     job.design = serde_json::from_value(replay["design"].clone()).map_err(|e| e.to_string())?;
     job.floor = serde_json::from_value(replay["floor"].clone()).map_err(|e| e.to_string())?;
     job.allocation =

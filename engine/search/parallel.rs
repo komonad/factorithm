@@ -110,7 +110,9 @@ pub(super) fn evaluate(
                 serde_json::json!({"depth":v.metrics["depth"],"interface_width":v.metrics["interface_width"],
                 "area":v.metrics["area"],"wiring":v.metrics["routing_tiles"],
                 "rotated":v.replay["floor"]["rotations"].as_array().map_or(0,Vec::len),
-                "sequence":v.replay["floor"]["sequence"].is_object(),"direct":v.metrics["direct"]})
+                "sequence":v.replay["floor"]["sequence"].is_object(),"direct":v.metrics["direct"],
+                "transverse":v.replay["floor"]["transverse"] == true,
+                "seed":v.replay.get("seed").cloned().unwrap_or_else(||serde_json::json!(job.seed))})
             }
             Err(error) => serde_json::json!({"reason":error}),
         };
