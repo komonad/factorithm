@@ -58,6 +58,24 @@ factorithm validate output/iron --native --warmup 10800 --seconds 3600 --period 
 
 地面蓝图始终检查电杆覆盖和联网。若内部没有合适的 2 × 2 空位，验收脚本在边界外的供电范围内放置测试电源，并核对接入位置与电网。接入基地时需自行提供电力。太空平台使用平台配电。
 
+### 钢炉折返对照
+
+[进深限制为 44 格](../examples/iron-smelting-depth.json)的单层绿带任务，原料、设备和目标与直排相同。下表使用 0.2.0-beta.14、Factorio 2.1.25，单份蓝图、逐秒取货。两种目标均为 96 台钢炉，左侧铁矿和煤各一个入口，右侧一个铁板出口。走线按传送带占格计，含地下隐藏段。
+
+| 优先目标 | 主体 | 走线 | 预热 / 测量（秒） | 每秒到带 | 取走总数 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 面积 | 28 × 32 | 268 | 1,800 / 600 | 60 | 36,000 |
+| 面积，同一蓝图迟测 | 28 × 32 | 268 | 10,800 / 3,600 | 60 | 216,000 |
+| 走线 | 29 × 32 | 266 | 1,800 / 600 | 60 | 36,000 |
+
+```sh
+factorithm generate examples/iron-smelting-depth.json -o output/folded
+factorithm validate output/folded --native --warmup 1800 --seconds 600 --period 1 -o output/folded-test
+factorithm validate output/folded --native --warmup 10800 --seconds 3600 --period 1 -o output/folded-late
+```
+
+要复现走线优先的对照，先把任务中的 `objective` 改为 `wiring`。这些数值针对上述配置和指定蓝图，不是任意转弯、臂速或供料条件下的带宽保证。
+
 ## 产量指标
 
 一个**出口秒**是一份蓝图的一个出口在连续 60 个游戏 tick 内交付的物料数量。32 份六色蓝图连续测 120 秒，共有 32 × 6 × 120 = 23,040 个出口秒。它们用于定位缺口，不能当作 23,040 次独立的计时试验。

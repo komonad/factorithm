@@ -164,3 +164,141 @@ fn three_tile_machines_use_the_same_reach_constraints() {
     cfg["floor"]["row_counts"] = json!([1]);
     assert!(generate(&cfg.to_string()).is_err());
 }
+
+fn depth_case() -> Value {
+    serde_json::from_str(include_str!("../examples/iron-smelting-depth.json")).unwrap()
+}
+
+fn assert_paired_interface(config: &Value, result: &Value) {
+    let m = &result["metrics"];
+    assert!(m["depth"].as_f64().unwrap() <= config["constraints"]["max_depth"].as_f64().unwrap());
+    assert_eq!(m["input_belts"], 2);
+    assert_eq!(m["splitters"], 2);
+    assert_eq!(m["lane_filters"], 0);
+    let doc = exchange::decode(result["blueprint"].as_str().unwrap()).unwrap();
+    let loaders = doc["blueprint"]["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["name"] == "ee-infinity-loader")
+        .collect::<Vec<_>>();
+    assert_eq!(loaders.len(), 3);
+    let mut raw = BTreeSet::new();
+    for e in loaders {
+        assert_eq!(e["direction"], 4);
+        let x = e["position"]["x"].as_f64().unwrap();
+        if e["type"] == "output" {
+            assert_eq!(x, 0.5);
+            assert_eq!(e["belt_stack_size_override"], 1);
+            let name = &e["filters"][0]["name"];
+            assert_eq!(*name, e["filters"][1]["name"]);
+            raw.insert(name.as_str().unwrap());
+        } else {
+            assert_eq!(x, result["layout"]["width"].as_f64().unwrap() - 0.5);
+        }
+    }
+    assert!(raw.into_iter().eq(result["inputs_s"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>()));
+    let mut replay = config.clone();
+    replay
+        .as_object_mut()
+        .unwrap()
+        .extend(result["search"]["replay"].as_object().unwrap().clone());
+    let copy = layout(&replay);
+    assert!(copy["blueprint"] == result["blueprint"]);
+    assert_eq!(copy["metrics"], *m);
+}
+
+#[test]
+fn paired_runs_adapt_to_depth_and_replay_from_the_public_job() {
+    let mut config = depth_case();
+    config["attempts"] = json!(1);
+    for (depth, runs) in [(44., 2), (28.5, 2), (22., 3), (20., 4), (15., 5)] {
+        config["constraints"]["max_depth"] = json!(depth);
+        let result = layout(&config);
+        assert_paired_interface(&config, &result);
+        assert_eq!(result["search"]["replay"]["floor"]["contacts"], true);
+        assert_eq!(result["metrics"]["height"], 16 * runs);
+    }
+}
+
+#[test]
+fn the_collector_can_trade_one_column_for_shorter_belts() {
+    let mut config = depth_case();
+    config["floor"] = json!({"contacts":true});
+    config["attempts"] = json!(2);
+    let area = layout(&config);
+    assert_eq!(area["metrics"]["machines"], 96);
+    assert_eq!(area["metrics"]["depth"], 28);
+    config["objective"] = json!("wiring");
+    let shorter = layout(&config);
+    assert_paired_interface(&config, &shorter);
+    assert!(
+        shorter["metrics"]["routing_tiles"].as_u64() < area["metrics"]["routing_tiles"].as_u64()
+    );
+    assert!(shorter["metrics"]["depth"].as_u64() > area["metrics"]["depth"].as_u64());
+}
+
+#[test]
+fn paired_runs_use_the_recipe_and_allowed_belt_speed() {
+    let mut config = depth_case();
+    config["per_min"] = json!({"copper-plate":1800});
+    config["raw"] = json!(["copper-ore", "coal"]);
+    config["equipment"] = json!({"copper-plate":{"steel-furnace":[0]}});
+    config["belts"]["allowed"] = json!(["fast"]);
+    config["constraints"]["max_depth"] = json!(20);
+    config["attempts"] = json!(1);
+    config["floor"] = json!({"contacts":true});
+    let result = layout(&config);
+    assert_paired_interface(&config, &result);
+    assert_eq!(result["metrics"]["machines"], 48);
+    assert_eq!(result["metrics"]["counts"]["fast-splitter"], 2);
+    assert_eq!(result["outputs_s"]["copper-plate"], 30.);
+}
+
+#[test]
+fn straight_strips_remain_available_before_folding() {
+    let mut config = depth_case();
+    config["floor"] = json!({"contacts":true});
+    config["attempts"] = json!(1);
+    config["belts"]["input"]["stacked"] = json!(true);
+    config["constraints"]["max_depth"] = json!(52);
+    let split = layout(&config);
+    assert_eq!(split["metrics"]["height"], 16);
+    assert_eq!(split["metrics"]["depth"], 52);
+    config["floor"]["row_counts"] = json!([12]);
+    let folded = layout(&config);
+    assert_eq!(folded["metrics"]["height"], 32);
+    assert_paired_interface(&config, &folded);
+    config["floor"] = json!({"contacts":true});
+    config["per_min"]["iron-plate"] = json!(180);
+    config["constraints"] = json!({"max_depth":7,"max_interface_width":8});
+    assert_eq!(layout(&config)["metrics"]["area"], 56);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "requires Factorio and Editor Extensions"]
+fn folded_example_delivers_a_full_belt_every_second() {
+    let config = depth_case();
+    let result = layout(&config);
+    assert_paired_interface(&config, &result);
+    let report = fbg_core::validation::validate(
+        &result,
+        &json!({
+            "job":format!("folded-{}",std::process::id()), "native":true,
+            "warmup":config["warmup"],"seconds":config["seconds"],"period":1
+        }),
+    )
+    .unwrap();
+    assert_eq!(report["passed"], true);
+    assert_eq!(report["strict_passed"], true);
+    assert_eq!(
+        report["cases"][0]["outputs"][0]["delivery"]["minimum_cycle_s"],
+        60.
+    );
+}

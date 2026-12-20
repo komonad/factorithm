@@ -1,0 +1,35 @@
+{
+  "surface": "nauvis",
+  "per_min": {"iron-plate": 3600},
+  "raw": ["iron-ore", "coal"],
+  "quality": {
+    "machines": "normal",
+    "beacons": "normal",
+    "modules": "normal",
+    "inserters": "normal"
+  },
+  "equipment": {"iron-plate": {"steel-furnace": [0]}},
+  "beacons": false,
+  "machine_modules": false,
+  "inserters": [
+    "inserter",
+    "fast-inserter",
+    "bulk-inserter",
+    "long-handed-inserter",
+    "burner-inserter"
+  ],
+  "power": {"pole": "medium-electric-pole"},
+  "belts": {
+    "input": {"stacked": false},
+    "output": {"stacked": false}
+  },
+  "constraints": {"minimum_input_belts": true, "max_depth": 44},
+  "objective": "area",
+  "utilization": 0.87,
+  "seed": 12,
+  "keep": 1,
+  "attempts": 12,
+  "period": 1,
+  "warmup": 1800,
+  "seconds": 600
+}

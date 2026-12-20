@@ -68,12 +68,18 @@ pub(crate) fn throughput(arm: &str, mode: &str) -> f64 {
 /// Service rate of a hand at a belt. Stack inserter discharges have their
 /// own calibrated plateaus at multiples of four.
 pub(crate) fn belt_service(name: &str, item: &str, feed: bool, batch: usize) -> f64 {
+    belt_service_at(name, stacked(item), feed, batch)
+}
+
+/// A particular inlet can be set to a single layer even when the job
+/// permits stacking. Use the service curve for the actual belt contents.
+pub(crate) fn belt_service_at(name: &str, stacked: bool, feed: bool, batch: usize) -> f64 {
     if !feed && name == STACK {
         return extract_capacity(batch);
     }
     let mode = if !feed {
         "extract"
-    } else if stacked(item) {
+    } else if stacked {
         "feed"
     } else {
         "feed-running-single"

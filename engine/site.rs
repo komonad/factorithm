@@ -329,6 +329,7 @@ mod tests {
             "science-compact",
             "science-narrow",
             "science-61",
+            "iron-smelting-depth",
             "rocket-supplies",
             "planet-vulcanus",
         ] {

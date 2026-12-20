@@ -447,8 +447,9 @@ impl Board {
             .map(|(p, k)| (p.rotate_cw(), k))
             .collect();
         for (p, d, _) in &mut self.faces {
-            *p = p.rotate_cw();
-            *d = (*d + 1) % 4;
+            let pin = Pin::new(*p, *d).rotate_cw();
+            *p = pin.p;
+            *d = pin.d;
         }
         for t in &mut self.tunnels {
             t.a = t.a.rotate_cw();

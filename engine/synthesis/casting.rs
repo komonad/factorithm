@@ -149,7 +149,7 @@ pub(super) fn stone_sinks(job: &Job, plan: &Plan, trial: usize) -> Answer<Vec<Bl
                 plan,
                 step,
                 op.runs_s / count as f64,
-                if trial % 2 == 0 { E } else { W },
+                if trial.is_multiple_of(2) { E } else { W },
             )?;
             blocks.extend(std::iter::repeat_n(unit, count));
         }

@@ -8,6 +8,7 @@ use serde_json::json;
 use std::cmp::Reverse;
 
 mod branch;
+pub(crate) mod paired;
 #[cfg(test)]
 mod tests;
 

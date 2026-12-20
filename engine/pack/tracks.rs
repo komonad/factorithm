@@ -563,7 +563,13 @@ fn merge_tile_outputs(mut d: Draft) -> Answer<Draft> {
     Ok(d)
 }
 
-pub(crate) fn explore(job: &Job, plan: &Plan, cells: &[Cell], trial: usize) -> Option<Candidate> {
+pub(crate) fn explore(
+    job: &Job,
+    plan: &Plan,
+    cells: &[Cell],
+    trial: usize,
+    area_limit: Option<u64>,
+) -> Option<Candidate> {
     if plan.processes.len() != 1
         || data().heating.contains(&plan.surface)
         || !plan.recycle_s.is_empty()
@@ -579,6 +585,18 @@ pub(crate) fn explore(job: &Job, plan: &Plan, cells: &[Cell], trial: usize) -> O
         return None;
     }
     let single = explore_groups(job, plan, cells, trial, n);
+    // A straight Face needs s machine rows, two hand rows and at least
+    // one belt row even when neighbours share tracks. Each machine thus
+    // costs at least s*(s+3) tiles in the split fallback. The ordinary
+    // floor and contacts are still compared by the caller.
+    let op = &plan.processes[0];
+    if let Some(area) = area_limit.filter(|_| !op.beacons) {
+        let s = data().machines[&op.machine].size;
+        let lower = (op.runs_s - EPS) / op.capacity(0) * f64::from(s * (s + 3));
+        if (area as f64) < lower {
+            return single;
+        }
+    }
     // A single belt group leaves one long row when a size cap asks for a
     // squarer factory. Split the flow over progressively more tiles or rows;
     // return the first candidate that passes every constraint.
@@ -596,7 +614,6 @@ pub(crate) fn explore(job: &Job, plan: &Plan, cells: &[Cell], trial: usize) -> O
         // until one fits. It stops only when a row would hold under one
         // furnace (runs_s / capacity).
         let start = ((width / cap).ceil() as usize).max(3);
-        let op = &plan.processes[0];
         let max_rows = ((op.runs_s / op.capacity(0)).floor() as usize).clamp(3, 32);
         let mut best = single;
         if let Some(winner) = prefer(

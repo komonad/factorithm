@@ -156,6 +156,28 @@
       }
     ]
   },
+  "iron-smelting-depth": {
+    "blueprint_sha256": "6114996b0c86f8c73182b2681822a869a18ba97a2c3b50be68c8504e0da03de6",
+    "levels": {
+      "low-density-structure": 1,
+      "plastic-bar": 0,
+      "processing-unit": 1,
+      "steel-plate": 6
+    },
+    "game": "2.1.25",
+    "mode": "demand",
+    "warmup_s": 1800,
+    "window_s": 600,
+    "products": [
+      {
+        "product": "iron-plate",
+        "target": 60,
+        "minimum": 60,
+        "total": 36000,
+        "withdrawn": 36000
+      }
+    ]
+  },
   "iron-smelting-stacked": {
     "blueprint_sha256": "8c6cd78246fa7ad205f942b202b6735a3e553a52429b3cc478efb5d9255218af",
     "levels": {

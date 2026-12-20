@@ -107,16 +107,28 @@ fn assemble(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
         return crate::circulation::synthesize(job, plan, trial);
     }
     if crate::pack::tracks::contacts::enabled(job, plan) {
-        return choose(
-            job,
-            plan,
-            independent(job, plan, trial),
-            crate::pack::tracks::contacts::solve(job, plan, trial),
-        );
+        let contacts = crate::pack::tracks::contacts::solve(job, plan, trial);
+        // Prune only against a feasible incumbent under a strict area-first
+        // objective. Belt adapters may still expand the interface later.
+        let primary = plan.belts.allowed.primary().key;
+        let area = if job.max_depth.is_some()
+            && plan.belts.input.tier == primary
+            && plan.belts.output.tier == primary
+            && ranking(job)?.first() == Some(&("area", 0.))
+        {
+            contacts
+                .as_ref()
+                .ok()
+                .filter(|c| c.check(job, plan).is_ok())
+                .and_then(|c| c.metrics["area"].as_u64())
+        } else {
+            None
+        };
+        return choose(job, plan, independent(job, plan, trial, area), contacts);
     }
     let shared = job.design.get("shared").and_then(Value::as_bool);
     if shared.is_none() && crate::synthesis::can_contact(job, plan, trial) {
-        let cells = independent(job, plan, trial);
+        let cells = independent(job, plan, trial, None);
         let contact = compact(job, plan, trial);
         return choose(job, plan, cells, contact);
     }
@@ -131,7 +143,7 @@ fn assemble(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
             return result;
         }
     }
-    independent(job, plan, trial)
+    independent(job, plan, trial, None)
 }
 
 pub(crate) fn choose(
@@ -155,10 +167,10 @@ pub(crate) fn choose(
     }
 }
 
-fn independent(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
+fn independent(job: &Job, plan: &Plan, trial: usize, area_limit: Option<u64>) -> Answer<Candidate> {
     let mut cells = cell::build(job, plan, trial)?;
     crate::switching::coalesce(job, plan, &mut cells, trial)?;
-    let fused = crate::pack::tracks::explore(job, plan, &cells, trial);
+    let fused = crate::pack::tracks::explore(job, plan, &cells, trial, area_limit);
     if job.floor.contains_key("row_counts") {
         return fused.ok_or_else(|| "指定的生产排未能接通带道和电网".to_owned());
     }

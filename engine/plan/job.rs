@@ -933,8 +933,10 @@ impl Job {
             ("max_interface_width", &mut self.max_interface),
             ("max_depth", &mut self.max_depth),
         ] {
-            if let Some(value) = self.constraints.get(key).and_then(Value::as_i64) {
-                let width = i32::try_from(value).map_err(|_| "布局尺寸无效")?;
+            // The metric check accepts JSON floats. Search the same integer
+            // grid for e.g. 44, 44.0 and 44.5 tiles of available depth.
+            if let Some(value) = self.constraints.get(key).and_then(Value::as_f64) {
+                let width = i32::try_from(value.floor() as i64).map_err(|_| "布局尺寸无效")?;
                 *v = Some(v.map_or(width, |n| n.min(width)));
             }
         }

@@ -13,8 +13,11 @@ use crate::report::Candidate;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+mod fold;
+
 pub(crate) fn enabled(job: &Job, plan: &Plan) -> bool {
-    (job.objective == "area"
+    (job.max_depth.is_some()
+        || job.objective == "area"
         || job
             .optimize
             .iter()
@@ -227,19 +230,28 @@ pub(crate) fn solve(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
         scaled = crate::placement::regions::divide(plan, n as i32);
         &scaled
     };
-    let (cell, unit, count) = place(job, panel, trial)?;
-    let draft = super::tile(plan, panel, unit, n, trial)?;
-    let mut result = crate::search::finish(job, plan, trial, vec![cell; n], draft, false)?;
+    let unit = place(job, panel, trial, n == 1)?;
+    let draft = super::tile(plan, panel, unit.draft, n, trial)?;
+    let mut result = crate::search::finish(job, plan, trial, vec![unit.cell; n], draft, false)?;
+    if unit.folded {
+        // Poles and final shortening can move underground mouths. Check the
+        // delivered geometry, not the material tags on the draft.
+        crate::fabric::lanes::paired::check(&result.b, &plan.inputs_s)?;
+    }
     let mut fixed = job.clone();
     fixed.floor.insert("contacts".into(), json!(true));
-    fixed.floor.insert("row_counts".into(), json!([count]));
+    fixed.floor.insert("row_counts".into(), json!([unit.count]));
     result.replay = crate::search::replay_settings(&fixed, plan, trial, false)?;
     Ok(result)
 }
 
 // Each lane must sustain its own row. The faster short arm cannot use its
 // spare swings to fill a machine serviced by the opposite long arm.
-fn hand_load(flows: &Rates, feed: bool, limit: Option<usize>) -> f64 {
+fn hand_load(
+    flows: &Rates,
+    limit: Option<usize>,
+    service: impl Fn(&str, &str, usize) -> f64,
+) -> f64 {
     [inserters::pickup(), LONG]
         .into_iter()
         .map(|name| {
@@ -248,15 +260,20 @@ fn hand_load(flows: &Rates, feed: bool, limit: Option<usize>) -> f64 {
                 .min(inserters::hand_capacity(name));
             flows
                 .iter()
-                .map(|(k, q)| {
-                    q / inserters::belt_service(name, k, feed, batch.min(data().stack(k)))
-                })
+                .map(|(k, q)| q / service(name, k, batch.min(data().stack(k))))
                 .sum::<f64>()
         })
         .fold(0., f64::max)
 }
 
-fn place(job: &Job, plan: &Plan, trial: usize) -> Answer<(Cell, Draft, usize)> {
+struct Panel {
+    cell: Cell,
+    draft: Draft,
+    count: usize,
+    folded: bool,
+}
+
+fn place(job: &Job, plan: &Plan, trial: usize, single: bool) -> Answer<Panel> {
     let [op] = plan.processes.as_slice() else {
         return Err("接触布局需要单一工序".into());
     };
@@ -293,24 +310,52 @@ fn place(job: &Job, plan: &Plan, trial: usize) -> Answer<(Cell, Draft, usize)> {
         let layers = side.layers(data(), k);
         let need = (q * plan.inputs_s.len() as f64 / side.speed(data()) - EPS).ceil() as usize;
         bands = bands.max(need.div_ceil(layers));
-        stacks.insert(k, need.max(1));
+        stacks.insert(k.as_str(), need.max(1));
     }
     let out = plan.belts.output.speed(data());
     bands = bands.max((rate / out - EPS).ceil() as usize);
     if bands > 2 {
         return Err("接触布局需要更多并行生产带".into());
     }
-    let nominal = (op.runs_s / op.capacity(0))
-        .max(hand_load(&plan.inputs_s, true, None))
-        .max(hand_load(&plan.outputs_s, false, None));
+    let layers = |k: &str, bands| {
+        let inlet = (plan.inputs_s[k] / plan.belts.input.speed(data()) - EPS).ceil() as usize;
+        stacks[k].div_ceil(bands).max(inlet)
+    };
+    let feed_load = |bands, limit| {
+        hand_load(&plan.inputs_s, limit, |name, k, batch| {
+            inserters::belt_service_at(name, layers(k, bands) > 1, true, batch)
+        })
+    };
+    let load =
+        (op.runs_s / op.capacity(0)).max(hand_load(&plan.outputs_s, None, |name, k, batch| {
+            inserters::belt_service(name, k, false, batch)
+        }));
+    let nominal = |bands| load.max(feed_load(bands, None));
     let available = job
         .floor
         .get("row_counts")
         .map_or(64, |a| a[0].as_u64().unwrap()) as f64;
-    if bands == 1 && (nominal > 2. * available + EPS || (trial % 8 >= 4 && nominal > 2.)) {
+    if bands == 1 && (nominal(1) > 2. * available + EPS || (trial % 8 >= 4 && nominal(1) > 2.)) {
         bands = 2;
     }
-    let per_row = nominal / (2 * bands) as f64;
+    // One paired feed needs only the side-load column. If that would be
+    // too deep, try splitting the inputs before folding either branch.
+    if single && bands == 1 && plan.inputs_s.len() == 2 {
+        let adapter = i32::from(plan.belts.input.tier != plan.belts.allowed.primary().key);
+        let width = (nominal(1) / 2. - EPS).ceil() * f64::from(s) + f64::from(1 + adapter);
+        if job.max_depth.is_some_and(|d| width > f64::from(d)) {
+            bands = 2;
+        }
+    }
+    // A band is a supply, not a straight row. Split each raw before the
+    // two side loads; each lane only has to carry half the total demand.
+    let shape = if single && bands == 2 {
+        fold::proposal(job, plan, s, nominal(2), trial)
+    } else {
+        None
+    };
+    let runs = shape.map_or(1, |v| v.runs);
+    let per_row = nominal(bands) / (2 * bands * runs) as f64;
     let count = job
         .floor
         .get("row_counts")
@@ -320,32 +365,45 @@ fn place(job: &Job, plan: &Plan, trial: usize) -> Answer<(Cell, Draft, usize)> {
     if !(1..=64).contains(&count) || count as f64 + EPS < per_row {
         return Err("接触布局的设备数量不足或超出上限".into());
     }
-    let (selected, phase) = select(s, bands, count, rate <= out + EPS, trial)?;
-    let height = selected[0].height * bands as i32;
-    let flows = |items: &Rates| {
+    let (selected, phase) = if let Some(shape) = shape {
+        (fold::select(s, shape)?, shape.cycle)
+    } else {
+        select(s, bands, count, rate <= out + EPS, trial)?
+    };
+    let height = selected[0].height * selected.len() as i32;
+    let flows = |items: &Rates, groups: usize| {
         items
             .iter()
-            .map(|(k, q)| (k.clone(), q / bands as f64))
+            .map(|(k, q)| (k.clone(), q / groups as f64))
             .collect::<Rates>()
     };
-    let feed = flows(&plan.inputs_s);
-    let output = flows(&plan.outputs_s);
+    let feed = flows(&plan.inputs_s, bands);
+    let output = flows(&plan.outputs_s, selected.len());
     let offsets = selected
         .iter()
         .enumerate()
         .map(|(i, sec)| (sec, i as i32 * sec.height));
-    let feeds = offsets
+    let tracks = offsets
         .clone()
-        .map(|(sec, y)| (y + sec.input, feed.clone()))
+        .map(|(sec, y)| [y + sec.input, y + sec.output])
+        .collect::<Vec<_>>();
+    let feeds = tracks
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| shape.is_none_or(|v| v.heads.contains(i)))
+        .map(|(_, track)| (track[0], feed.clone()))
         .collect::<BTreeMap<_, _>>();
     let mut b = Board::default();
-    let left = if bands == 2 && feed.len() == 2 && (phase / 3) % 5 < 4 {
+    let left = if shape.is_some() {
+        inlet::cross(&mut b, &feeds, height, phase)?
+    } else if bands == 2 && feed.len() == 2 && (phase / 3) % 5 < 4 {
         inlet::cross(&mut b, &feeds, height, phase / 3)?
     } else if bands == 2 {
         inlet::pair(&mut b, &feeds, phase / 15, 2)?
     } else {
         inlet::connect(&mut b, &feeds, height, phase)?
-    } + 1;
+    } + 1
+        + shape.map_or(0, |v| v.left_gap());
     let end = left + count as i32 * s;
     // Vary pickup batches independently of lane geometry. Opposing hands
     // compete for the same arriving items even at equal average demand.
@@ -356,16 +414,14 @@ fn place(job: &Job, plan: &Plan, trial: usize) -> Answer<(Cell, Draft, usize)> {
     };
     let batches = batches
         .into_iter()
-        .filter(|&n| hand_load(&feed, true, n) <= (2 * count) as f64 + EPS)
+        .filter(|&n| feed_load(bands, n) <= (2 * count * runs * bands) as f64 + EPS)
         .collect::<Vec<_>>();
     let slot = if bands == 2 { phase / 15 } else { trial / 8 };
     let batch = *batches
         .get(slot % batches.len().max(1))
         .ok_or("进料臂吞吐不足")?;
     let mut centers = Vec::new();
-    let mut rows = Vec::new();
     for (section, y) in offsets {
-        rows.push(y + section.output);
         let mut first = end;
         let mut last = left;
         for i in 0..count {
@@ -376,7 +432,13 @@ fn place(job: &Job, plan: &Plan, trial: usize) -> Answer<(Cell, Draft, usize)> {
                 centers.push(p);
             }
             for (j, c) in section.hands.iter().enumerate() {
-                let dx = if i % 2 == 0 { c.pos.0 } else { s - 1 - c.pos.0 };
+                // Leave alternate non-contact tiles available for pole crossings
+                // along the returning belt as well as the outbound one.
+                let dx = if runs > 1 || i % 2 == 0 {
+                    c.pos.0
+                } else {
+                    s - 1 - c.pos.0
+                };
                 let p = P(x + dx, y + c.pos.1);
                 if j % 2 == 0 {
                     last = last.max(p.0)
@@ -389,26 +451,31 @@ fn place(job: &Job, plan: &Plan, trial: usize) -> Answer<(Cell, Draft, usize)> {
                 b.add(c.arm, p, c.d, attrs)?;
             }
         }
-        link(&mut b, P(left, y + section.input), last, &feed)?;
-        link(&mut b, P(first, y + section.output), end - 1, &output)?;
+        if runs == 1 {
+            link(&mut b, P(left, y + section.input), last, &feed)?;
+        }
+        link(
+            &mut b,
+            P(first, y + section.output),
+            end - i32::from(runs == 1),
+            &output,
+        )?;
     }
-    let width = merge(&mut b, end, &rows, product, rate <= out + EPS, phase)?;
+    let width = if let Some(shape) = shape {
+        fold::route(&mut b, shape, &tracks, left..end, &feed, product)?
+    } else {
+        let rows = tracks.iter().map(|t| t[1]).collect::<Vec<_>>();
+        merge(&mut b, end, &rows, product, rate <= out + EPS, phase)?
+    };
     for (p, k, is_out) in b.ports.clone() {
         if !is_out {
             let id = b.occ[&p];
             crate::cell::limit_inventory(&mut b, id, &k, plan.inputs_s[&k], &[]);
-            let inlet = (plan.inputs_s[&k] / plan.belts.input.speed(data()) - EPS).ceil() as usize;
-            b.entities[id].attrs["belt_stack_size_override"] =
-                json!(stacks[&k].div_ceil(bands).max(inlet));
+            b.entities[id].attrs["belt_stack_size_override"] = json!(layers(&k, bands));
         }
     }
     let size = P(width, height);
     crate::fabric::check_grid(size)?;
-    let tracks = feeds
-        .keys()
-        .zip(&rows)
-        .map(|(&a, &z)| [a, z])
-        .collect::<Vec<_>>();
     crate::power::guard::cover_tracks(&mut b, job, left..end, &tracks)?;
     let required = op.runs_s;
     let cell = Cell {
@@ -432,5 +499,10 @@ fn place(job: &Job, plan: &Plan, trial: usize) -> Answer<(Cell, Draft, usize)> {
         links: Vec::new(),
         offsets: vec![P(0, 0)],
     };
-    Ok((cell, draft, count))
+    Ok(Panel {
+        cell,
+        draft,
+        count,
+        folded: shape.is_some(),
+    })
 }
