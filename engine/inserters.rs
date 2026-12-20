@@ -13,6 +13,7 @@ pub(crate) use spacing::{before_power, space};
 mod supply;
 pub(crate) use allowed::{allowed, Allowed};
 pub(crate) use commission::fit;
+pub(crate) use commission::stagger;
 pub(crate) use long::shorten;
 pub(crate) use supply::{belt, hand_capacity, output, pickup, speed, stacked, supply, tiers};
 

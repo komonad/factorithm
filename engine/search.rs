@@ -177,6 +177,19 @@ fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> 
         plan.belts.install(&mut result.b, plan)?;
         result.metrics = report::estimate(&result.b, job, plan, &result.heating);
     }
+    if job.placement == plan::PlacementMode::Adaptive
+        && job.discharge == "adaptive"
+        && !job.recycle_overflow
+        && plan.recycle_s.is_empty()
+        && plan.fluid_void_s.is_empty()
+        && !data().heating.contains(&plan.surface)
+        && !job.platform()
+    {
+        let count = crate::inserters::stagger(&mut result.b, plan);
+        if count != 0 {
+            result.metrics["staggered_discharges"] = json!(count);
+        }
+    }
     result.b.check_belt_spans()?;
     crate::pipeline::check(&result.b, crate::pipeline::LIMIT)?;
     Ok(result)

@@ -1,8 +1,8 @@
 //! Recompute each discharge after beacon placement. Machines in one row
 //! can have unequal speeds even when they share a common service target.
-use super::{discharge, extract_capacity};
+use super::{discharge, extract_capacity, LONG};
 use crate::{
-    board::{Board, STACK},
+    board::{Board, STACK, TURBO},
     catalog::data,
     plan::{Plan, EPS},
     towers,
@@ -67,11 +67,150 @@ pub(crate) fn fit(b: &mut Board, plan: &Plan) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Drop {
+    arm: usize,
+    process: usize,
+    direction: u8,
+    batch: usize,
+    peak: f64,
+}
+
+/// A slow producer at the head of a shared lane can set the release
+/// cadence of the whole row. A smaller full-stack batch leaves more
+/// frequent gaps for downstream hands without capping the head's peak.
+pub(crate) fn stagger(b: &mut Board, plan: &Plan) -> usize {
+    let mut machines = BTreeMap::<usize, Vec<usize>>::new();
+    for (i, arm) in b.entities.iter().enumerate() {
+        if !arm.name.ends_with("inserter") {
+            continue;
+        }
+        let reach = if arm.name == LONG { 2 } else { 1 };
+        if let Some(&src) = b.occ.get(&arm.pos.step(arm.d, reach)) {
+            if !b.entities[src].recipe.is_empty() {
+                machines.entry(src).or_default().push(i);
+            }
+        }
+    }
+    let mut drops = BTreeMap::new();
+    for (id, arms) in machines {
+        let [i] = arms.as_slice() else { continue };
+        let arm = &b.entities[*i];
+        if arm.name != STACK || arm.attrs.get("control_behavior").is_some() {
+            continue;
+        }
+        let tile = arm.pos.step(arm.d, -1);
+        let Some(belt) = b
+            .get(tile)
+            .filter(|e| e.name == TURBO && e.d % 2 != arm.d % 2)
+        else {
+            continue;
+        };
+        let machine = &b.entities[id];
+        let Some((process, op)) = plan
+            .processes
+            .iter()
+            .enumerate()
+            .find(|(_, op)| op.recipe == machine.recipe)
+        else {
+            continue;
+        };
+        let Some((item, qty)) = op.solid_output().filter(|_| op.outputs.len() == 1) else {
+            continue;
+        };
+        let batch = (arm.attrs["override_stack_size"].as_u64().unwrap_or(16) as usize)
+            .min(data().stack(item));
+        let peak = op.capacity(towers::coverage_at(b, machine.pos, machine.size.0)) * qty;
+        drops.insert(
+            (tile, arm.d),
+            Drop {
+                arm: *i,
+                process,
+                direction: belt.d,
+                batch,
+                peak,
+            },
+        );
+    }
+    let mut edits = Vec::new();
+    for (&(p, side), &head) in &drops {
+        if !matches!(head.batch, 8 | 12 | 16) || head.peak > extract_capacity(head.batch - 4) + EPS
+        {
+            continue;
+        }
+        let neighbors = |step| {
+            (1..)
+                .map(move |dist| p.step(head.direction, dist * step))
+                .take_while(|&q| {
+                    b.get(q)
+                        .is_some_and(|e| e.name == TURBO && e.d == head.direction)
+                })
+                .filter_map(|q| drops.get(&(q, side)))
+        };
+        if neighbors(-1).next().is_some() {
+            continue;
+        }
+        let mut faster = false;
+        let aligned = neighbors(1).all(|peer| {
+            faster |= peer.peak > extract_capacity(head.batch - 4) + EPS;
+            peer.process == head.process && peer.batch == head.batch && peer.peak + EPS >= head.peak
+        });
+        if aligned && faster {
+            edits.push((head.arm, head.batch - 4));
+        }
+    }
+    for &(i, n) in &edits {
+        b.entities[i].attrs["override_stack_size"] = json!(n);
+    }
+    edits.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::board::{E, N, P};
     use crate::plan::{self, Job};
+    #[test]
+    fn only_the_slow_head_of_a_shared_lane_can_reduce_its_batch() {
+        let job = Job::parse(&json!({
+            "per_min":{"electronic-circuit":4200},"raw":["iron-plate","copper-cable"],
+            "buildings":{"electronic-circuit":"electromagnetic-plant"},
+            "quality":{"machines":"normal","modules":"normal","inserters":"normal","beacons":"normal"}
+        }).to_string()).unwrap();
+        let plan = plan::for_layout(&job).unwrap();
+        let op = &plan.processes[0];
+        let mut b = Board::default();
+        let mut arms = Vec::new();
+        for x in [0, 4, 8] {
+            b.machine(op, P(x, 0), N).unwrap();
+            arms.push(b.add(STACK, P(x, 2), N, json!({})).unwrap());
+        }
+        for x in [-5, -2, 1, 4, 7] {
+            b.beacon(P(x, -4)).unwrap();
+            if x != -2 {
+                b.beacon(P(x, 5)).unwrap();
+            }
+        }
+        let belt = (0..=8)
+            .map(|x| b.belt(P(x, 3), E).unwrap())
+            .collect::<Vec<_>>();
+        job.quality.build(job.modules, || {
+            assert_eq!(stagger(&mut b, &plan), 0);
+            for &id in &belt {
+                b.entities[id].d = crate::board::W;
+            }
+            let head = arms[2];
+            b.entities[head].attrs["control_behavior"] = json!({});
+            assert_eq!(stagger(&mut b, &plan), 0);
+            b.entities[head].attrs = json!({});
+            assert_eq!(stagger(&mut b, &plan), 1);
+            assert_eq!(b.entities[head].attrs["override_stack_size"], 12);
+            assert!(arms[..2]
+                .iter()
+                .all(|&i| b.entities[i].attrs["override_stack_size"].is_null()));
+            assert_eq!(stagger(&mut b, &plan), 0);
+        });
+    }
     #[test]
     fn each_machine_uses_its_own_coverage() {
         let job=Job::parse(&json!({
