@@ -1,13 +1,5 @@
 # 功能更新
 
-## 0.2.0-beta.13 · 2026-12-20
-
-### 进深约束
-
-- `iron-smelting` 3600/min 的 `max_depth=44` 现在由 lane 级的确定性 manifold 生成：8×12=96 台，ore 与 coal 各自独立的 1→2→4→8 splitter 树（不共用、不混 lane），band6 的 ore 水平直入 underground 以保留两条 lane。结果 **41×48 / routing 728 / 96 台 / 单出口**，native validate passed（96 working、60/s、无 full_output）。
-- 新增 lane contract 测试：带 60/s、lane 30/s、splitter 左右 lane 独立、8×12 流量派生；multi-tile early-depth 现在先试小 clearance，并支持 k 到 64。
-- 候选顺序/准入改为 demand-derived：`candidate_lane_plans` 从 96 台、8×12、lane 30/s 推导叶数与顺序（d44→leaves=8），不再写死 `n==8` 的 k 排序；新增 `tools/lane_geometry.py`（OR-Tools CP-SAT 的 shared splitter-tree lane-flow 模型 + `check`）和 `lane_contract` 断言。普通 `generate` 仍给出 41×48 validated 解（同样满足 max_depth51）。
-
 ## 0.2.0-beta.12 · 2026-12-19
 
 ### 进深约束
