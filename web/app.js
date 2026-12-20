@@ -1366,6 +1366,12 @@ function renderDetails({ layout, metrics: m, surface, search, heating, belts }) 
     ["机械臂", m.arms, "个"],
     ["相邻同向机械臂", m.arm_pairs, "对"],
     ["直插机械臂", m.direct, "个"],
+    ["共享带出货批量调整", m.staggered_discharges, "处"],
+    ...(m.metered_pickups || []).map(({ recipe, pickup, batch }) => [
+      label(recipe) + " · 混带限流",
+      "(" + pickup.join(", ") + ") 每次最多 " + batch + " 件",
+    ]),
+    ["分支供料上限估计", m.connected_supply < 1 - 1e-7 ? 100 * m.connected_supply : null, "%"],
     ["走线总长", m.routing_tiles, "格"],
     ["传送带总长", m.belt_tiles, "格"],
     ["入口传送带", m.input_belts, "条"],
