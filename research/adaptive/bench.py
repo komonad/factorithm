@@ -73,6 +73,7 @@ def geometry(layout):
 
 def generate(args, spec):
     name, base, job = spec
+    job = dict(job)
     row = dict(case=name, family=base, job=digest(job), attempts=job["attempts"])
     if args.adaptive:
         job["placement"] = "adaptive"
@@ -172,7 +173,8 @@ def main():
         if (path / "delivery.json").exists():
             row["delivery"] = read(path / "delivery.json")
         rows.append(row)
-    save(args.run / "summary.json", rows)
+    if not args.cases:
+        save(args.run / "summary.json", rows)
 
 
 if __name__ == "__main__":
