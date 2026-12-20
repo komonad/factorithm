@@ -179,15 +179,20 @@ fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> 
     }
     if job.placement == plan::PlacementMode::Adaptive
         && job.discharge == "adaptive"
+        && job.layout_search.is_empty()
         && !job.recycle_overflow
         && plan.recycle_s.is_empty()
         && plan.fluid_void_s.is_empty()
         && !data().heating.contains(&plan.surface)
+        && !data().lightning.contains_key(&plan.surface)
         && !job.platform()
     {
         let count = crate::inserters::stagger(&mut result.b, plan);
         if count != 0 {
             result.metrics["staggered_discharges"] = json!(count);
+        }
+        if let Some(fraction) = crate::placement::adaptive::supply::fraction(&result.b, plan) {
+            result.metrics["connected_supply"] = json!(fraction);
         }
     }
     result.b.check_belt_spans()?;
@@ -1007,6 +1012,19 @@ fn select_metrics(job: &Job, metrics: &[&Value]) -> Answer<Option<usize>> {
         return Ok(None);
     }
     let mut eligible: Vec<usize> = (0..metrics.len()).collect();
+    // A disconnected surplus cannot serve another lane. Keep a deficient
+    // candidate available for finite-window validation if no stronger
+    // candidate survives or the stronger one misses in the game.
+    if job.placement == plan::PlacementMode::Adaptive {
+        let viable = |m: &Value| {
+            m["connected_supply"]
+                .as_f64()
+                .is_none_or(|n| n >= 1. - plan::EPS)
+        };
+        if metrics.iter().any(|m| viable(m)) {
+            eligible.retain(|&i| viable(metrics[i]));
+        }
+    }
     let keys = ranking(job)?;
     for (name, tol) in keys {
         if name == "occupancy" || name == "used_fraction" {
@@ -1100,6 +1118,37 @@ pub(crate) fn repair(config: &str, layout: &Value, feedback: &Value) -> Answer<O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connected_capacity_preserves_the_winner_of_a_streaming_search() {
+        let mut job = Job::parse(
+            r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"],"objective":"area"}"#,
+        )
+        .unwrap();
+        let base = attempt(&job, &plan::for_layout(&job).unwrap(), 0).unwrap();
+        let metric = |area, supply: Option<f64>| {
+            let mut values = base.metrics.clone();
+            values["area"] = json!(area);
+            if let Some(fraction) = supply {
+                values["connected_supply"] = json!(fraction);
+            }
+            values
+        };
+        let small = metric(12, Some(0.9));
+        let unknown = metric(15, None);
+        let full = metric(20, Some(1. - plan::EPS / 2.));
+        let deficient = metric(13, Some(0.95));
+        let candidates = [&small, &unknown, &full];
+        assert_eq!(select_metrics(&job, &candidates).unwrap(), Some(0));
+        job.placement = plan::PlacementMode::Adaptive;
+        assert_eq!(select_metrics(&job, &candidates).unwrap(), Some(1));
+        assert_eq!(select_metrics(&job, &candidates[..2]).unwrap(), Some(1));
+        assert_eq!(select_metrics(&job, &[&small, &full]).unwrap(), Some(1));
+        assert_eq!(
+            select_metrics(&job, &[&small, &deficient]).unwrap(),
+            Some(0)
+        );
+    }
 
     #[test]
     fn length_objectives_rank_complete_paths_including_buried_segments() {

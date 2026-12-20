@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 pub(super) mod cut;
 mod pose;
 pub(super) mod sequence;
+pub(crate) mod supply;
 
 pub(crate) fn enabled(job: &Job, plan: &Plan) -> bool {
     job.placement == PlacementMode::Adaptive

@@ -1,0 +1,309 @@
+//! Steady-state relaxation of a routed factory. A machine shares its
+//! crafting time across its inputs and outputs. Within each connected
+//! transport component items may move without loss, delay or contention.
+use crate::board::{BeltTier, Board, Entity, LOAD};
+use crate::catalog::data;
+use crate::plan::Plan;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone)]
+struct Components(Vec<usize>);
+
+impl Components {
+    fn new(n: usize) -> Self {
+        Self((0..n).collect())
+    }
+
+    fn root(&mut self, mut i: usize) -> usize {
+        while self.0[i] != i {
+            self.0[i] = self.0[self.0[i]];
+            i = self.0[i];
+        }
+        i
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let x = self.root(a);
+        let y = self.root(b);
+        self.0[x] = y;
+    }
+
+    fn merge(&mut self, members: &[usize]) {
+        if let Some((&head, tail)) = members.split_first() {
+            for &i in tail {
+                self.join(i, head);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Contacts {
+    feed: Vec<usize>,
+    drop: Vec<usize>,
+}
+
+fn carrier(e: &Entity) -> bool {
+    e.name == LOAD || e.name.ends_with("-chest") || BeltTier::component(&e.name).is_some()
+}
+
+fn contacts(b: &Board) -> Option<(Components, BTreeMap<usize, Contacts>)> {
+    let mut lines = Components::new(b.entities.len());
+    let mut machines = BTreeMap::<usize, Contacts>::new();
+    for bore in b.tunnels.iter().filter(|t| t.layer != 3) {
+        lines.join(*b.occ.get(&bore.a)?, *b.occ.get(&bore.b)?);
+    }
+    for (id, e) in b.entities.iter().enumerate() {
+        if e.attrs["control_behavior"]["set_recipe"] == true || e.name == "recycler" {
+            return None;
+        }
+        if e.name.ends_with("inserter") {
+            let n = if e.name == crate::inserters::LONG {
+                2
+            } else {
+                1
+            };
+            for sign in [1, -1] {
+                let endpoint = *b.occ.get(&e.pos.step(e.d, n * sign))?;
+                let host = &b.entities[endpoint];
+                if carrier(host) {
+                    lines.join(id, endpoint);
+                } else if !host.recipe.is_empty() {
+                    let c = machines.entry(endpoint).or_default();
+                    if sign == 1 {
+                        c.drop.push(id);
+                    } else {
+                        c.feed.push(id);
+                    }
+                } else {
+                    return None;
+                }
+            }
+        } else if e.name == LOAD || BeltTier::component(&e.name).is_some() {
+            if e.attrs["type"] == "input" {
+                continue;
+            }
+            for at in e.tiles() {
+                if let Some(&j) = b.occ.get(&at.step(e.d, 1)) {
+                    let dest = &b.entities[j];
+                    if dest.name == LOAD || BeltTier::component(&dest.name).is_some() {
+                        lines.join(id, j);
+                    }
+                }
+            }
+        }
+    }
+    Some((lines, machines))
+}
+
+// The signature pairs each solid role with its local balance equation.
+// Identical signatures can share one variable bounded by total craft speed.
+#[derive(Default)]
+struct Material {
+    raw: Vec<usize>,
+    sinks: Vec<usize>,
+    feed: Vec<usize>,
+    drop: Vec<usize>,
+}
+
+type Signature = Vec<(usize, u64)>;
+
+struct Machine {
+    op: usize,
+    capacity: f64,
+    contacts: Contacts,
+    signature: Signature,
+}
+
+/// Return the fraction of requested solid output supported by this
+/// relaxation, clipped at one. Unknown hardware and oversized models
+/// stay unscored. Finite buffers may supply an individual short window.
+pub(crate) fn fraction(b: &Board, plan: &Plan) -> Option<f64> {
+    if plan.processes.len() < 2 || plan.outputs_s.keys().any(|k| data().is_fluid(k)) {
+        return None;
+    }
+    let (lines, mut links) = contacts(b)?;
+    let mut commodities = BTreeMap::<&str, Material>::new();
+    for (p, name, out) in &b.ports {
+        if !data().is_fluid(name) {
+            let entry = commodities.entry(name).or_default();
+            let role = if *out {
+                &mut entry.sinks
+            } else {
+                &mut entry.raw
+            };
+            role.push(*b.occ.get(p)?);
+        }
+    }
+    let mut machines = Vec::new();
+    for (id, e) in b
+        .entities
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !e.recipe.is_empty())
+    {
+        let index = plan
+            .processes
+            .iter()
+            .position(|op| op.recipe == e.recipe && op.machine == e.name)?;
+        let op = &plan.processes[index];
+        let mut solid = false;
+        for name in op.inputs.keys().filter(|k| !data().is_fluid(k)) {
+            commodities
+                .entry(name)
+                .or_default()
+                .feed
+                .push(machines.len());
+            solid = true;
+        }
+        for name in op.outputs.keys().filter(|k| !data().is_fluid(k)) {
+            commodities
+                .entry(name)
+                .or_default()
+                .drop
+                .push(machines.len());
+            solid = true;
+        }
+        if solid {
+            let count = crate::towers::coverage_at(b, e.pos, e.size.0);
+            machines.push(Machine {
+                op: index,
+                capacity: op.capacity(count),
+                contacts: links.remove(&id)?,
+                signature: Vec::new(),
+            });
+        }
+    }
+    if machines.is_empty()
+        || plan.outputs_s.keys().any(|k| {
+            commodities
+                .get(k.as_str())
+                .is_none_or(|c| c.sinks.is_empty())
+        })
+    {
+        return None;
+    }
+    let mut demand = Vec::new();
+    for (item, ports) in commodities {
+        let mut c = lines.clone();
+        c.merge(&ports.sinks);
+        for &i in &ports.feed {
+            c.merge(&machines[i].contacts.feed);
+        }
+        for &i in &ports.drop {
+            c.merge(&machines[i].contacts.drop);
+        }
+        let raw = ports
+            .raw
+            .iter()
+            .map(|&id| c.root(id))
+            .collect::<BTreeSet<_>>();
+        let mut rows = BTreeMap::new();
+        let mut row = |root| {
+            *rows.entry(root).or_insert_with(|| {
+                demand.push(0.);
+                demand.len() - 1
+            })
+        };
+        for (ids, output) in [(&ports.feed, false), (&ports.drop, true)] {
+            for &i in ids {
+                let m = &mut machines[i];
+                let op = &plan.processes[m.op];
+                let (hands, amount) = if output {
+                    (&m.contacts.drop, -op.outputs[item])
+                } else {
+                    (&m.contacts.feed, op.inputs[item])
+                };
+                let net = c.root(*hands.first()?);
+                if !raw.contains(&net) {
+                    let eq = row(net);
+                    m.signature.push((eq, amount.to_bits()));
+                }
+            }
+        }
+        if let Some(&sink) = ports.sinks.first() {
+            let net = c.root(sink);
+            if !raw.contains(&net) {
+                let eq = row(net);
+                demand[eq] = *plan.outputs_s.get(item)?;
+            }
+        }
+    }
+    let mut groups = BTreeMap::new();
+    for m in machines {
+        *groups.entry((m.op, m.signature)).or_insert(0.) += m.capacity;
+    }
+    if groups.len() > 256 || demand.len() > 512 {
+        return None;
+    }
+    let mut rows = vec![vec![0.; groups.len() + 1]; demand.len()];
+    let mut capacities = Vec::new();
+    for (i, ((_, signature), rate)) in groups.into_iter().enumerate() {
+        for (eq, amount) in signature {
+            rows[eq][i + 1] += f64::from_bits(amount);
+        }
+        capacities.push(rate);
+    }
+    fit(rows, demand, capacities)
+}
+
+fn fit(mut rows: Vec<Vec<f64>>, demand: Vec<f64>, capacities: Vec<f64>) -> Option<f64> {
+    let n = capacities.len() + 1;
+    for (r, need) in rows.iter_mut().zip(demand) {
+        r[0] = need;
+    }
+    let mut limits = rows.into_iter().map(|r| (r, 0.)).collect::<Vec<_>>();
+    for (i, cap) in std::iter::once(1.).chain(capacities).enumerate() {
+        let mut terms = vec![0.; n];
+        terms[i] = 1.;
+        limits.push((terms, cap));
+    }
+    let mut objective = vec![0.; n];
+    objective[0] = -1.;
+    crate::linear::minimum(&objective, limits)
+        .ok()
+        .map(|x| x[0].clamp(0., 1.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::{E, N, P, S, W};
+    use crate::plan::{self, Job};
+    use serde_json::json;
+
+    #[test]
+    fn a_stranded_producer_changes_the_bound_without_changing_capacity() {
+        let job = Job::parse(&json!({
+            "per_min":{"electronic-circuit":120},
+            "raw":["iron-plate","copper-plate"],
+            "quality":{"machines":"normal"},
+            "buildings":{"electronic-circuit":"assembling-machine-2","copper-cable":"assembling-machine-2"},
+            "beacons":false,"machine_modules":false
+        }).to_string()).unwrap();
+        let plan = plan::for_layout(&job).unwrap();
+        let op = |k: &str| plan.processes.iter().find(|op| op.recipe == k).unwrap();
+        let mut b = Board::default();
+        for y in [2, 8] {
+            b.machine(op("copper-cable"), P(3, y), N).unwrap();
+            b.machine(op("electronic-circuit"), P(7, y), N).unwrap();
+            b.port(P(0, y), "copper-plate", false).unwrap();
+            b.port(P(7, y - 3), "iron-plate", false).unwrap();
+            b.add("inserter", P(1, y), W, json!({})).unwrap();
+            b.add("inserter", P(7, y - 2), N, json!({})).unwrap();
+            b.add("inserter", P(9, y), W, json!({})).unwrap();
+        }
+        for y in 2..=8 {
+            b.belt(P(10, y), if y == 8 { E } else { S }).unwrap();
+        }
+        b.port(P(11, 8), "electronic-circuit", true).unwrap();
+        b.add("inserter", P(5, 2), W, json!({})).unwrap();
+        b.add("inserter", P(3, 10), N, json!({})).unwrap();
+        b.belt(P(3, 11), E).unwrap();
+        assert!((fraction(&b, &plan).unwrap() - 0.5).abs() < 1e-7);
+        b.add("inserter", P(5, 8), W, json!({})).unwrap();
+        assert_eq!(fraction(&b, &plan), Some(1.));
+        b.entities[0].attrs["control_behavior"] = json!({"set_recipe":true});
+        assert_eq!(fraction(&b, &plan), None);
+    }
+}
