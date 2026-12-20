@@ -279,8 +279,12 @@
       <div class="line spread">
         <h1 id="title"></h1>
         <div class="controls">
-          <select id="suite" aria-label="用例集"></select
-          ><select id="filter" aria-label="筛选">
+          <select id="suite" aria-label="用例集"></select>
+          <select id="stage" aria-label="候选范围">
+            <option value="verified">依次试产</option>
+            <option value="head">仅看首选图</option>
+          </select>
+          <select id="filter" aria-label="筛选">
             <option value="all">全部用例</option>
             <option value="gain">新增通过</option>
             <option value="changed">布局变化</option>
@@ -301,6 +305,7 @@
         </select>
       </nav>
       <p class="note" id="goal"></p>
+      <p class="note" id="method"></p>
       <div class="comparison"></div>
       <div class="list">
         <table>
@@ -547,8 +552,18 @@
       }
       function render(initial) {
         const suite = $("#suite").value,
-          all = data.pairs.filter((p) => p.suite === suite),
           mode = $("#filter").value;
+        const available = data.pairs.filter((p) => p.suite === suite);
+        const budget = available[0].candidate.limit || 1;
+        $("#stage").hidden = budget === 1;
+        const headOnly = budget === 1 || $("#stage").value === "head";
+        const all = headOnly
+          ? available.map((p) => ({
+              ...p,
+              base: p.base.head || p.base,
+              candidate: p.candidate.head || p.candidate,
+            }))
+          : available;
         visible = all.filter(
           (p) =>
             mode === "all" ||
@@ -560,15 +575,18 @@
               p.candidate.routing_tiles > p.base.routing_tiles) ||
             (mode === "problem" && !passed(p.candidate)),
         );
-        const limit = all[0].candidate.limit || 1;
+        const limit = headOnly ? 1 : budget;
+        $("#method").textContent = headOnly
+          ? "首选图按生成器的静态排名选出。实测欠货的图也会保留。"
+          : "首选图未通过时继续试产，显示首张通过的图。网页生成器只返回首选图。命令行复现时加上 --verify --native --no-repair --candidates " +
+            limit +
+            "。";
         $("#title").textContent =
           names[suite] +
           " · " +
           all.length +
           " 份规格" +
-          (limit > 1
-            ? " · 依次验收前 " + limit + " 张不同蓝图"
-            : " · 只验收首选图");
+          (limit > 1 ? " · 每份最多试产 " + limit + " 张" : " · 只验收首选图");
         const sum = $("#summary");
         sum.replaceChildren();
         function info(k, v) {
@@ -582,15 +600,22 @@
         ]) {
           const count = (pred) =>
             all.filter((p) => pred(p[arm])).length + " / " + all.length;
-          if (limit > 1) {
+          if (budget > 1) {
             info(
               title + "首选期末取足",
-              count((s) => s.head_window_filled),
+              count(
+                (s) =>
+                  s.head_window_filled ??
+                  (s.delivery?.window_filled &&
+                    !s.delivery.errors.length &&
+                    s.edges),
+              ),
             );
-            info(
-              title + "首选逐期通过",
-              count((s) => s.rank === 1),
-            );
+            if (!headOnly)
+              info(
+                title + "首选逐期通过",
+                count((s) => s.rank === 1),
+              );
           }
           info(title + "逐期通过", count(passed));
         }
@@ -643,12 +668,12 @@
           body.append(tr);
         }
         show(
-          visible.includes(initial)
-            ? initial
-            : visible.find((p) => !passed(p.base) && passed(p.candidate)) ||
-                visible[0],
+          visible.find((p) => p.case === initial?.case) ||
+            visible.find((p) => !passed(p.base) && passed(p.candidate)) ||
+            visible[0],
         );
       }
+      $("#stage").onchange = () => render(current);
       $("#filter").onchange = () => render(current);
       $("#suite").onchange = () => {
         $("#filter").value = "all";

@@ -207,6 +207,15 @@ def offline(out, pairs, boards):
     out.write_text(source.replace("@@PAYLOAD@@", packed), encoding="utf-8")
 
 
+def include(boards, score, doc):
+    bp = doc["blueprint"]
+    assert hashlib.sha256(bp.encode()).hexdigest() == score["blueprint"]
+    boards[score["blueprint"]] = {
+        k: doc[k]
+        for k in ("blueprint", "layout", "ports", "processes", "outputs_s", "inputs_s")
+    }
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
@@ -234,19 +243,12 @@ def main():
                 item[arm] = score
                 rows.append(dict(suite=suite, arm=arm, **flatten(score)))
                 if args.html and doc:
-                    bp = doc["blueprint"]
-                    assert hashlib.sha256(bp.encode()).hexdigest() == score["blueprint"]
-                    boards[score["blueprint"]] = {
-                        k: doc[k]
-                        for k in (
-                            "blueprint",
-                            "layout",
-                            "ports",
-                            "processes",
-                            "outputs_s",
-                            "inputs_s",
-                        )
-                    }
+                    include(boards, score, doc)
+                    if (score.get("rank") or 1) > 1:
+                        head, original = load(Path(folder), name, job)
+                        assert head["blueprint"] == score["head_blueprint"]
+                        include(boards, head, original)
+                        score["head"] = head
             cases.append(item)
         print(suite)
         describe(cases)
