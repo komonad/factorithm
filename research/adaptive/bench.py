@@ -48,10 +48,9 @@ def jobs(suite):
 
 def process(cmd, log):
     start = time.perf_counter()
-    result = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            encoding="utf-8", check=False)
+    with log.open("wb") as stream:
+        result = subprocess.run(cmd, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT, check=False)
     elapsed = round((time.perf_counter() - start) * 1000)
-    log.write_text(result.stdout, encoding="utf-8")
     return result.returncode, elapsed
 
 
@@ -61,7 +60,7 @@ def geometry(layout):
     pins = layout["ports"]
     occupied = sum(w*h for x, y, w, h, d, name, *_ in board["entities"]
                    if name.endswith(("transport-belt", "underground-belt", "splitter"))
-                   or name in {"pipe", "pipe-to-ground", "pump"})
+                   or name in {"pipe", "pipe-to-ground", "overflow-valve", "pump"})
     row = {k: m[k] for k in METRICS}
     row.update(non_transport_tiles=m["used"] - occupied,
                edges=all(p["x"] == (0.5 if p["role"] == "input" else board["width"]-0.5)
@@ -75,6 +74,7 @@ def generate(args, spec):
     name, base, job = spec
     job = dict(job)
     row = dict(case=name, family=base, job=digest(job), attempts=job["attempts"])
+    row["binary"] = args.binary
     if args.adaptive:
         job["placement"] = "adaptive"
     if args.multiplier != 1:
@@ -95,6 +95,11 @@ def generate(args, spec):
         row.update({k: end[k] for k in ("solved", "unique", "refining")})
         row["first"] = next((p["step"] for p in progress if p["solved"]), None)
         row["failures"] = end["failures"]
+        trials = [p["adaptive"] for p in progress if "adaptive" in p]
+        if trials:
+            row["alternatives"] = len(trials)
+            row["feasible_alternatives"] = sum("area" in t for t in trials)
+            row["rescued"] = sum("area" in t and not t["standard"] for t in trials)
     row["exit"] = code
     if not code:
         assert len(progress) == job["attempts"]
@@ -134,7 +139,7 @@ def validate(args, row):
     [c] = d["cases"]
     outputs = [dict(item=o["name"], target=o["target"], withdrawn=o["delivery"]["withdrawn"],
                     debt=o["delivery"]["end_debt"], passed=o["passed"]) for o in c["outputs"]]
-    check = dict(key=key, version=d["version"]["base"], passed=d["passed"],
+    check = dict(key=key, version=d["version"]["base"], passed=d["passed"], blueprint=row["blueprint"],
                  control=d["control_sha256"], errors=c["errors"], outputs=outputs)
     print(row["case"], check["passed"], check["errors"], [o["debt"] for o in outputs], flush=True)
     save(dest / "delivery.json", check)
@@ -155,6 +160,8 @@ def main():
     args.run = args.run.resolve()
     args.cache = args.cache.resolve()
     if args.action != "report":
+        if not args.exe:
+            parser.error("--exe is required for generation and validation")
         args.exe = args.exe.resolve()
         args.binary = hashlib.sha256(args.exe.read_bytes()).hexdigest()
     specs = [s for s in jobs(args.suite) if not args.cases or s[0] in args.cases]
@@ -168,10 +175,17 @@ def main():
         path = args.run / name
         row = read(path / "score.json")
         assert row["job"] == digest(job)
+        actual = read(path / "input.json")
+        actual.pop("placement", None)
+        assert actual.pop("attempts") == row["attempts"]
+        job.pop("attempts")
+        assert actual == job and list(actual.get("per_min", {})) == list(job.get("per_min", {}))
         if args.action == "validate":
             validate(args, row)
         if (path / "delivery.json").exists():
             row["delivery"] = read(path / "delivery.json")
+            if row["delivery"].get("blueprint") != row["blueprint"]:
+                raise ValueError(f"run validate again to bind the measurement to {name}")
         rows.append(row)
     if not args.cases:
         save(args.run / "summary.json", rows)
