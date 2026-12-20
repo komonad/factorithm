@@ -53,6 +53,7 @@ const FLOOR: &[&str] = &[
     "contacts",
     "row_counts",
     "rotations",
+    "sequence",
     "regions",
     "variant",
     "rows",

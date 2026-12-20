@@ -286,6 +286,9 @@ pub(crate) struct Outline {
 impl Outline {
     pub(crate) fn prepare(job: &Job, plan: &Plan, g: &mut Graph, trial: usize) -> Answer<Self> {
         let f = Settings::new(job, plan, g, trial)?;
+        if let Some(value) = job.floor.get("sequence") {
+            return adaptive::sequence::frame(g, &f, value);
+        }
         Self::frame(job, plan, g, &f)
     }
 

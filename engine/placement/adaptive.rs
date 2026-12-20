@@ -6,6 +6,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 mod pose;
+pub(super) mod sequence;
 
 pub(crate) fn enabled(job: &Job, plan: &Plan) -> bool {
     job.placement == PlacementMode::Adaptive
@@ -121,6 +122,9 @@ pub(crate) fn proposal(base: &Job, demand: &Plan, trial: usize) -> Answer<Job> {
                 rotations.push((i, if trial % 4 == 3 { 3 } else { 1 }));
             }
         }
+    }
+    if sequence::optimize(&mut job, &g, trial, &rotations)? {
+        return Ok(job);
     }
     if !rotations.is_empty() {
         job.floor.insert("rotations".into(), json!(rotations));
