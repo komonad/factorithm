@@ -15,6 +15,8 @@ mod schedule;
 mod study;
 pub(crate) use schedule::branch_index;
 mod telemetry;
+#[cfg(not(target_arch = "wasm32"))]
+mod verification;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use parallel::Queue;
 
@@ -708,6 +710,8 @@ pub struct Search {
     passes: Vec<Score>,
     #[cfg(not(target_arch = "wasm32"))]
     alternatives: BTreeMap<usize, Score>,
+    #[cfg(not(target_arch = "wasm32"))]
+    tested: BTreeMap<verification::Family, std::collections::BTreeSet<u64>>,
     pending: BTreeMap<usize, Pending>,
     dependent: Vec<bool>,
     cached: Option<Candidate>,
@@ -739,6 +743,8 @@ impl Search {
             passes: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             alternatives: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            tested: BTreeMap::new(),
             pending: BTreeMap::new(),
             dependent,
             cached: None,
@@ -940,11 +946,18 @@ impl Search {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn take_best(&mut self) -> Answer<Option<Value>> {
-        let Some(ix) = self.best_index()? else {
+        let Some(ix) = self.verification_index()? else {
             return Ok(None);
         };
         let layout = self.layout(ix)?;
         let trial = self.passes[ix].trial;
+        if self.job.placement == plan::PlacementMode::Adaptive {
+            let key = self.verification_family(ix);
+            self.tested
+                .entry(key)
+                .or_default()
+                .insert(self.passes[ix].fingerprint);
+        }
         // An alternate has the same trial number but its own resolved
         // geometry. Replace the score only when verification consumes the head.
         if let Some(other) = self.alternatives.remove(&trial) {
@@ -1006,6 +1019,12 @@ fn ranking(job: &Job) -> Answer<Vec<(&str, f64)>> {
     Ok(keys)
 }
 
+fn supply_deficit(m: &Value) -> bool {
+    m["connected_supply"]
+        .as_f64()
+        .is_some_and(|n| n < 1. - plan::EPS)
+}
+
 // Apply the same tolerances and Pareto filter to alternatives within a trial.
 fn select_metrics(job: &Job, metrics: &[&Value]) -> Answer<Option<usize>> {
     if metrics.is_empty() {
@@ -1015,15 +1034,9 @@ fn select_metrics(job: &Job, metrics: &[&Value]) -> Answer<Option<usize>> {
     // A disconnected surplus cannot serve another lane. Keep a deficient
     // candidate available for finite-window validation if no stronger
     // candidate survives or the stronger one misses in the game.
-    if job.placement == plan::PlacementMode::Adaptive {
-        let viable = |m: &Value| {
-            m["connected_supply"]
-                .as_f64()
-                .is_none_or(|n| n >= 1. - plan::EPS)
-        };
-        if metrics.iter().any(|m| viable(m)) {
-            eligible.retain(|&i| viable(metrics[i]));
-        }
+    if job.placement == plan::PlacementMode::Adaptive && metrics.iter().any(|m| !supply_deficit(m))
+    {
+        eligible.retain(|&i| !supply_deficit(metrics[i]));
     }
     let keys = ranking(job)?;
     for (name, tol) in keys {
