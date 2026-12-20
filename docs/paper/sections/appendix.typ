@@ -16,6 +16,8 @@
 
 `paper-search-jobs.json` 按任务名保存#section(<sec:release>)的完整输入。取出一个对象作为任务文件，使用#link("https://github.com/komonad/factorithm/tree/d329ca25cbc1effb7aa11b37a1d48d40b9ec0bdc")[版本 0.2.0-beta.2 的生成器]执行 `fbg generate`。交换串去除首尾空白后计算 SHA-256。`paper-search.csv` 中的 `trial` 从零计数。`paper-search-ports.csv` 按出口记录测量时长、到货和实取。`science-75` 的分排搜索使用 39,560 次退火迭代，保留的边界与转弯代价参数均在任务文件中。
 
+`paper-adaptive.json` 保存#section(<sec:adaptive>)的三份任务、蓝图摘要和六次取货记录。`factorithm generate` 的输入为各任务的 `config`。取料对照只改动进深受限方案中位于 $(47.5, 14.5)$ 的集装机械臂。
+
 `paper-feedback.csv` 给出#section(<sec:paired>)的逐种子结果。`independent` 关闭轮间反馈，`matched` 追加独立构造，`feedback` 使用默认反馈。`builds` 计搜索阶段的候选构造次数。按交换串摘要连接 `paper-feedback-delivery.csv`，同一蓝图的不同种子共用一份交付观测。
 
 == 整厂任务与独立试验 <sec:tasks-data>

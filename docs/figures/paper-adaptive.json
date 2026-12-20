@@ -1,0 +1,509 @@
+{
+  "solver": "8fa1a24f74a5a9236fc9dde123a5187e4a78c23f",
+  "jobs": {
+    "depth": {
+      "config": {
+        "spm": 14400,
+        "power": {
+          "pole": "substation",
+          "quality": "legendary"
+        },
+        "constraints": {
+          "minimum_input_belts": true,
+          "construction": "connected",
+          "max_depth": 150
+        },
+        "objective": "area",
+        "optimize": [
+          "area",
+          "cost",
+          "wiring"
+        ],
+        "seed": 49,
+        "attempts": 12,
+        "keep": 1,
+        "warmup": 1800,
+        "seconds": 600,
+        "period": 1,
+        "placement": "adaptive"
+      },
+      "trial": 4,
+      "rows": 11,
+      "depth": 129,
+      "interface_width": 126,
+      "belt_tiles": 7058,
+      "pipe_tiles": 1723,
+      "blueprint_sha256": "55457444bfbd07d9da1b981df306544ff709232af665236a801a48a5ef0db93d"
+    },
+    "width": {
+      "config": {
+        "spm": 14400,
+        "power": {
+          "pole": "substation",
+          "quality": "legendary"
+        },
+        "constraints": {
+          "minimum_input_belts": true,
+          "construction": "connected",
+          "max_interface_width": 122
+        },
+        "objective": "area",
+        "optimize": [
+          "area",
+          "cost",
+          "wiring"
+        ],
+        "seed": 49,
+        "attempts": 12,
+        "keep": 1,
+        "warmup": 1800,
+        "seconds": 600,
+        "period": 1,
+        "placement": "adaptive"
+      },
+      "trial": 3,
+      "rows": 8,
+      "depth": 175,
+      "interface_width": 92,
+      "belt_tiles": 7624,
+      "pipe_tiles": 1662,
+      "blueprint_sha256": "98a26c17c54f95bc3f232442aa67d9cb845331ed0347ca61d51f32ff68bb91f2"
+    },
+    "box": {
+      "config": {
+        "spm": 14400,
+        "power": {
+          "pole": "substation",
+          "quality": "legendary"
+        },
+        "constraints": {
+          "minimum_input_belts": true,
+          "construction": "connected",
+          "max_depth": 150,
+          "max_interface_width": 122
+        },
+        "objective": "area",
+        "optimize": [
+          "area",
+          "cost",
+          "wiring"
+        ],
+        "seed": 49,
+        "attempts": 12,
+        "keep": 1,
+        "warmup": 1800,
+        "seconds": 600,
+        "period": 1,
+        "placement": "adaptive"
+      },
+      "trial": 10,
+      "rows": 10,
+      "depth": 148,
+      "interface_width": 114,
+      "belt_tiles": 7231,
+      "pipe_tiles": 1542,
+      "blueprint_sha256": "9c82e999763ad8e0171167554e53bd543a35baf9eb15098e2a0a329c97921a6e"
+    }
+  },
+  "runs": [
+    {
+      "site": "depth",
+      "blueprint_sha256": "55457444bfbd07d9da1b981df306544ff709232af665236a801a48a5ef0db93d",
+      "game": "2.1.25",
+      "levels": {
+        "asteroid": 10,
+        "low-density-structure": 10,
+        "plastic-bar": 10,
+        "processing-unit": 10,
+        "rocket-fuel": 10,
+        "rocket-part": 10,
+        "scrap-recycling": 10,
+        "steel-plate": 10
+      },
+      "control_sha256": "50a54caf36404e63e1229937d9fcd7d29355adea54dfa876468b4063c4af0b7f",
+      "warmup": 1800,
+      "seconds": 600,
+      "period": 1,
+      "passed": true,
+      "pickup_limit": 1,
+      "outlets": {
+        "automation-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "chemical-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "logistic-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "military-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "production-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "utility-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        }
+      }
+    },
+    {
+      "site": "width",
+      "blueprint_sha256": "98a26c17c54f95bc3f232442aa67d9cb845331ed0347ca61d51f32ff68bb91f2",
+      "game": "2.1.25",
+      "levels": {
+        "asteroid": 10,
+        "low-density-structure": 10,
+        "plastic-bar": 10,
+        "processing-unit": 10,
+        "rocket-fuel": 10,
+        "rocket-part": 10,
+        "scrap-recycling": 10,
+        "steel-plate": 10
+      },
+      "control_sha256": "50a54caf36404e63e1229937d9fcd7d29355adea54dfa876468b4063c4af0b7f",
+      "warmup": 1800,
+      "seconds": 600,
+      "period": 1,
+      "passed": true,
+      "outlets": {
+        "automation-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "chemical-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "logistic-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "military-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "production-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "utility-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        }
+      }
+    },
+    {
+      "site": "box",
+      "blueprint_sha256": "9c82e999763ad8e0171167554e53bd543a35baf9eb15098e2a0a329c97921a6e",
+      "game": "2.1.25",
+      "levels": {
+        "asteroid": 10,
+        "low-density-structure": 10,
+        "plastic-bar": 10,
+        "processing-unit": 10,
+        "rocket-fuel": 10,
+        "rocket-part": 10,
+        "scrap-recycling": 10,
+        "steel-plate": 10
+      },
+      "control_sha256": "50a54caf36404e63e1229937d9fcd7d29355adea54dfa876468b4063c4af0b7f",
+      "warmup": 1800,
+      "seconds": 600,
+      "period": 1,
+      "passed": true,
+      "outlets": {
+        "automation-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "chemical-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "logistic-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "military-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "production-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "utility-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        }
+      }
+    },
+    {
+      "site": "depth",
+      "blueprint_sha256": "6f9b1dc22cce3c87af8377ebf1953b0de632be51a5badc3b89effad0d310ab40",
+      "game": "2.1.25",
+      "levels": {
+        "asteroid": 10,
+        "low-density-structure": 10,
+        "plastic-bar": 10,
+        "processing-unit": 10,
+        "rocket-fuel": 10,
+        "rocket-part": 10,
+        "scrap-recycling": 10,
+        "steel-plate": 10
+      },
+      "control_sha256": "50a54caf36404e63e1229937d9fcd7d29355adea54dfa876468b4063c4af0b7f",
+      "warmup": 1800,
+      "seconds": 600,
+      "period": 1,
+      "passed": false,
+      "pickup_limit": "default",
+      "outlets": {
+        "automation-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "chemical-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "logistic-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "military-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "production-science-pack": {
+          "target_s": 240,
+          "withdrawn": 138736.0,
+          "stock_change": 0.0,
+          "end_debt": 5264.0,
+          "passed": false
+        },
+        "utility-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        }
+      }
+    },
+    {
+      "site": "depth",
+      "blueprint_sha256": "b32241e88e18b89ea5bb9692191fe9140daf1cb5b85aec51d2161d1c52bb8e78",
+      "game": "2.1.25",
+      "levels": {
+        "asteroid": 10,
+        "low-density-structure": 10,
+        "plastic-bar": 10,
+        "processing-unit": 10,
+        "rocket-fuel": 10,
+        "rocket-part": 10,
+        "scrap-recycling": 10,
+        "steel-plate": 10
+      },
+      "control_sha256": "50a54caf36404e63e1229937d9fcd7d29355adea54dfa876468b4063c4af0b7f",
+      "warmup": 1800,
+      "seconds": 600,
+      "period": 1,
+      "passed": false,
+      "pickup_limit": 2,
+      "outlets": {
+        "automation-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "chemical-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "logistic-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "military-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "production-science-pack": {
+          "target_s": 240,
+          "withdrawn": 141564.0,
+          "stock_change": 0.0,
+          "end_debt": 2436.0,
+          "passed": false
+        },
+        "utility-science-pack": {
+          "target_s": 240,
+          "withdrawn": 144000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        }
+      }
+    },
+    {
+      "site": "depth",
+      "blueprint_sha256": "55457444bfbd07d9da1b981df306544ff709232af665236a801a48a5ef0db93d",
+      "game": "2.1.25",
+      "levels": {
+        "asteroid": 10,
+        "low-density-structure": 10,
+        "plastic-bar": 10,
+        "processing-unit": 10,
+        "rocket-fuel": 10,
+        "rocket-part": 10,
+        "scrap-recycling": 10,
+        "steel-plate": 10
+      },
+      "control_sha256": "50a54caf36404e63e1229937d9fcd7d29355adea54dfa876468b4063c4af0b7f",
+      "warmup": 1800,
+      "seconds": 3600,
+      "period": 600,
+      "passed": true,
+      "pickup_limit": 1,
+      "outlets": {
+        "automation-science-pack": {
+          "target_s": 240,
+          "withdrawn": 864000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "chemical-science-pack": {
+          "target_s": 240,
+          "withdrawn": 864000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "logistic-science-pack": {
+          "target_s": 240,
+          "withdrawn": 864000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "military-science-pack": {
+          "target_s": 240,
+          "withdrawn": 864000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "production-science-pack": {
+          "target_s": 240,
+          "withdrawn": 864000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        },
+        "utility-science-pack": {
+          "target_s": 240,
+          "withdrawn": 864000.0,
+          "stock_change": 0.0,
+          "end_debt": 0.0,
+          "passed": true
+        }
+      }
+    }
+  ],
+  "meter": {
+    "pickup": [
+      47,
+      14
+    ],
+    "recipe": "advanced-circuit",
+    "batch": 1,
+    "belt_crafts_s": 45.0,
+    "downstream_min_s": 17.443536931818272,
+    "upstream_peak_s": 26.69375
+  }
+}

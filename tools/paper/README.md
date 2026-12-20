@@ -22,6 +22,8 @@ python tools/paper/build.py --lang both
 - 英文正文按 Palatino Linotype、TeX Gyre Pagella、Book Antiqua 的顺序选字。两种语言都可回退到 Libertinus Serif。等宽字体为 DejaVu Sans Mono，数学字体为本地的 [Libertinus Math](../../docs/paper/fonts/LibertinusMath-Regular.otf)。数学字体来自 [CTAN 的 Libertinus 7.051 发行包](https://ctan.org/pkg/libertinus-fonts)，按 [SIL Open Font License 1.1](../../docs/paper/fonts/OFL.txt) 分发。图内文字使用无衬线字体，英文版需要 Arial、Liberation Sans 或 Noto Sans 之一。
 - `SOURCE_DATE_EPOCH` 控制生成时间，默认为 0。复现分页还需要相同的字体文件、Typst 版本和图表。
 
+[场地限制与混带取料实验](../../docs/figures/paper-adaptive.json)中的 `jobs` 保存三种尺寸约束、公开配置和蓝图摘要，`runs` 保存按出口统计的交付、缓存净变化和期末欠量。在 0.3.0 中使用 `factorithm generate` 运行 `config`，对去掉首尾空白的交换串计算 SHA-256。单爪对照和一小时试产的复现命令见[自适应排布实验](../../research/adaptive/README.md#混带取料与支路竞争)。
+
 也可以用 Typst 0.15 系列命令行程序直接编译。下面的中文命令假定系统已安装 Noto Serif SC，有其他中文字体时相应修改 `serif` 的值。命令行编译跳过 Python 脚本的数据和版式检查。
 
 ```sh

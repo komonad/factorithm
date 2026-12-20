@@ -14,6 +14,8 @@ The three designs in #ref(<tab:narrow>) are `science-narrow.txt`, `science-61.tx
 
 `paper-search-jobs.json` contains the inputs to #section(<sec:release>), keyed by task. Save one object as the job file for `fbg generate` in #link("https://github.com/komonad/factorithm/tree/d329ca25cbc1effb7aa11b37a1d48d40b9ec0bdc")[version 0.2.0-beta.2]. Compare the SHA-256 digest of the trimmed exchange string with `paper-search.csv`. The winning trial index starts at zero. The `science-75` job specifies 39,560 annealing iterations, edge settings and the bend penalty. The outlet records in `paper-search-ports.csv` distinguish arrivals from withdrawals.
 
+The three jobs, blueprint digests and six runs in #section(<sec:adaptive>) appear in `paper-adaptive.json`. Pass the `config` field of each job to `factorithm generate`. The pickup experiment varies only the bulk inserter at $(47.5, 14.5)$ in the depth-limited layout.
+
 In `paper-feedback.csv`, `independent` disables feedback between trials, `matched` adds independent builds and `feedback` uses the default feedback mechanism. The field `builds` counts candidate builds during search. Join these rows with `paper-feedback-delivery.csv` by exchange string digest. Seeds that produce the same blueprint share a delivery observation.
 
 == Whole-factory tasks and independent trials <sec:tasks-data>

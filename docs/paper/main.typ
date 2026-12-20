@@ -36,6 +36,7 @@
   ("paper-search-jobs.json", "19 份固定轮数任务的完整配置"),
   ("paper-search.csv", "任务、种子、胜出轮次、几何指标与蓝图摘要"),
   ("paper-search-ports.csv", "63 个出口的预热、到货、取货与欠货"),
+  ("paper-adaptive.json", "三种场地的排布、单臂取料对照与一小时取货记录"),
   ("paper-feedback.csv", "电路板的 64 组配对搜索与构造次数"),
   ("paper-recycler-pairs.csv", "144 组双机回收单元的取料、完工与积存读数"),
   ("paper-feedback-delivery.csv", "43 张不同电路板蓝图的游戏取货结果"),

@@ -24,6 +24,23 @@ factorithm validate output/science-75 --native --warmup 1800 --seconds 600 --per
 
 表中前三项预热 960 秒，后三项预热 1,800 秒。每张图单厂测量 600 秒，六口各取足 144,000 件，逐刻无欠货。更换任务文件时按其中的 `warmup`、`seconds` 和 `period` 设置测量条件。见[配置存档](figures/paper-search-jobs.json)、[布局与交换串摘要](figures/paper-search.csv)和[逐口取货记录](figures/paper-search-ports.csv)。
 
+### 混带取料与场地限制
+
+0.3.0 的三份传说六色任务使用四项 10 级增产科技、传说变电站、种子 49 和 12 轮搜索。预热 1,800 秒后按每口每秒 240 件取货 600 秒，三张首选图的六个出口均取足。尺寸不计外部接口，带长和管长都计入地下跨度。
+
+| 尺寸上限 | 进深 × 接口边长 | 排数 | 带长 | 管长 |
+| --- | --- | ---: | ---: | ---: |
+| [进深 150](../examples/science-legendary-depth.json) | 129 × 126 | 11 | 7,058 | 1,723 |
+| [接口 122](../examples/science-legendary-width.json) | 175 × 92 | 8 | 7,624 | 1,662 |
+| [进深 150、接口 122](../examples/science-legendary-box.json) | 148 × 114 | 10 | 7,231 | 1,542 |
+
+在第一张图中，五台生产集成电路的机器共用一条混带。最后两台供给电炉支路。只改动上游一只集装机械臂，保持默认抓取量、限制为两件和限制为一件时，生产科技包分别取到 138,736、141,564 和 144,000 个。其他五种均满足目标。限为一件的方案另测一小时，每 600 秒核对一次，六个出口各取足 864,000 个，取货缓存净变化为零。[逐口结果](figures/paper-adaptive.json)记录配置、蓝图摘要与各次测量参数。[取料对照](../research/adaptive/README.md#混带取料与支路竞争)说明如何复现干预。
+
+```sh
+factorithm generate examples/science-legendary-depth.json --threads 4 -o output/adaptive-depth
+factorithm validate output/adaptive-depth --native --warmup 1800 --seconds 3600 --period 600 -o output/adaptive-hour
+```
+
 ### 不同预热时间的影响
 
 论文的接口边长实验使用三份独立存档，主体分别为 [235 × 70](figures/science-narrow.txt)、[282 × 61](figures/science-61.txt) 与 [275 × 59](figures/science-compact.txt)。即使尺寸相同，设备和路线也可能不同。请按[实验清单](figures/paper-narrow.csv)核对蓝图文件名和实体数量。

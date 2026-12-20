@@ -25,6 +25,7 @@
     [Heat and interface limits], [Factorithm], [Two heat networks, three width limits], [Thaw time, fuel and routing area],
     [Routing feedback], [64 paired seeds], [Circuit line, matched build counts], [Area, belt length, turns, transfers, withdrawals],
     [Reproduction], [Native and browser builds], [19 fixed budgets, 63 outlets], [Blueprint digests, withdrawals, late ticks],
+    [Site bounds], [Adaptive placement], [Three sites, three pickup limits], [Dimensions, branch load and withdrawals],
     [Steel routes], [Material planning], [20/s, research level 6], [Molten iron and equipment cost],
     [Single steps], [Prototype, then Factorithm], [Matched recipe, surface and target rates], [Means, minima and machine states],
   ),

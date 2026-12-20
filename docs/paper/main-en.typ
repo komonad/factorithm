@@ -33,6 +33,7 @@
   ("paper-search-jobs.json", "Full configurations for the 19 fixed-budget jobs"),
   ("paper-search.csv", "Jobs, seeds, winning trials, geometry and blueprint digests"),
   ("paper-search-ports.csv", "Warm-up, arrivals, withdrawals and backlog at 63 outlets"),
+  ("paper-adaptive.json", "Site bounds, pickup limits and one-hour withdrawals"),
   ("paper-feedback.csv", "Paired electronic circuit searches and build counts for 64 seeds"),
   ("paper-recycler-pairs.csv", "Intake, completions and stocks for 144 recycler pairs"),
   ("paper-feedback-delivery.csv", "In-game withdrawals from 43 distinct circuit layouts"),
