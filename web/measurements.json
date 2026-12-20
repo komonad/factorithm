@@ -113,7 +113,7 @@
     ]
   },
   "green-circuits": {
-    "blueprint_sha256": "5e5943bf1457d1c935d127739ecd6267fdf7ff3f32fbe74a6bc23532c974a3e8",
+    "blueprint_sha256": "57f01b82ce3eccfd623bbb95bf303b1218ccea90bd7377f12ef38d4d6886dd6b",
     "levels": {
       "low-density-structure": 0,
       "plastic-bar": 0,

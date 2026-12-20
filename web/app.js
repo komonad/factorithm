@@ -264,6 +264,8 @@ function readBound(cfg, { key, legacy }) {
 }
 
 function optionError(cfg) {
+  if (cfg.placement !== undefined && !["standard", "adaptive"].includes(cfg.placement))
+    return "排布方式应为 standard 或 adaptive。";
   for (const name of ["constraints", "power"]) {
     if (cfg[name] != null && (typeof cfg[name] !== "object" || Array.isArray(cfg[name])))
       return name + " 应为 JSON 对象。";
@@ -297,6 +299,8 @@ function modifyOption(group, key, value) {
 
 function summarizeOptions() {
   const values = [];
+  if (draft.placement === "adaptive") values.push("自适应");
+  $("placement-hint").hidden = draft.placement !== "adaptive";
   for (const field of bounds) {
     const value = readBound(draft, field);
     if (value == null) continue;
@@ -335,6 +339,7 @@ function renderInfrastructure(surface) {
 
 function renderOptions() {
   renderLayoutSearch(draft.layout_search);
+  $("placement").value = draft.placement ?? "standard";
   renderBelts(draft);
   renderEffort();
   $("construction").value = draft.constraints?.construction ?? "";
@@ -353,6 +358,11 @@ function renderOptions() {
 }
 
 function setupOptions() {
+  $("placement").onchange = () => {
+    modifyOption(null, "placement", $("placement").value === "adaptive" ? "adaptive" : undefined);
+    summarizeOptions();
+    changed();
+  };
   setupLayoutSearch((value) => {
     modifyOption(null, "layout_search", value);
     changed();
@@ -455,12 +465,15 @@ function indicate() {
       : result.sample
         ? "sample"
         : "generated";
-  badge.textContent = stale ? "待重新生成" : labels[origin] || (result.sample ? "示例" : "静态通过");
+  const limited = result.value.metrics?.connected_supply < 1 - 1e-7;
+  badge.textContent = stale ? "待重新生成" : labels[origin] || (result.sample ? "示例" : limited ? "供料风险" : "静态通过");
   $("download-layout").hidden = Boolean(labels[origin]);
   badge.title = stale
     ? $("stale").textContent
     : badge.dataset.state === "generated"
-      ? "网页已检查布局和理论产能，实际交付需在游戏中测试。"
+      ? limited
+        ? "分开计算各条供料线路后，估算产能低于目标。"
+        : "网页已检查布局和理论产能，实际交付需在游戏中测试。"
       : "";
 }
 

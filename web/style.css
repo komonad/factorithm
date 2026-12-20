@@ -1297,7 +1297,8 @@ h1 svg.icon {
 #belts .belt-count select {
   width: calc(50% - 6px);
 }
-#layout-search p {
+#layout-search p,
+#options p {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.6;

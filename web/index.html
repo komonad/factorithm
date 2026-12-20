@@ -249,6 +249,7 @@
             </details>
             <details id="options">
               <summary>布局条件 <small id="option-count"></small><i data-icon="angle"></i></summary>
+              <p id="size-hint">进深是从左到右的距离，宽度是接口边的长度。只限制一个方向时，另一项留空。</p>
               <div class="limits">
                 <div>
                   <label for="max_interface_width">最大宽度</label>
@@ -259,6 +260,7 @@
                       step="1"
                       inputmode="numeric"
                       id="max_interface_width"
+                      aria-describedby="size-hint"
                       placeholder="不限"
                     /><small>格</small>
                   </div>
@@ -272,6 +274,7 @@
                       step="1"
                       inputmode="numeric"
                       id="max_depth"
+                      aria-describedby="size-hint"
                       placeholder="不限"
                     /><small>格</small>
                   </div>
@@ -312,6 +315,13 @@
                     <option value="connected">生成并联网</option>
                   </select>
                 </div>
+                <div>
+                  <label for="placement">排布方式</label>
+                  <select class="field" id="placement" aria-describedby="placement-hint">
+                    <option value="standard">标准</option>
+                    <option value="adaptive">自适应（实验）</option>
+                  </select>
+                </div>
                 <div id="heat-network-field" hidden>
                   <label for="heat_network">热网</label>
                   <select class="field" id="heat_network">
@@ -321,6 +331,7 @@
                   </select>
                 </div>
               </div>
+              <p id="placement-hint" hidden>自适应会尝试拆排、转向和共享出货带，单轮耗时可能更长。分排参数优先，供热和回收仍使用专用排布。</p>
             </details>
             <details id="layout-search">
               <summary>分排搜索 <small id="layout-count"></small><i data-icon="angle"></i></summary>

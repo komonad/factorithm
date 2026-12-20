@@ -5,6 +5,16 @@ import { plannedMachines, elapsedTime, searchStatus } from "../web/controls.js";
 import { bestCurve, bestMetric, recordBest } from "../web/progress.js";
 import { budgetError, exampleDraft, normalizeEffort, nextEffort, selectEffort, effortHint, stopMessage } from "../web/effort.js";
 
+test("one-sided misses and connected supply are distinct from a delivered result", () => {
+  const miss = { depth: 61, interface_width: 12, excess: 2 };
+  const state = { completed: 3, trial: null, near_miss: miss, reason: "走线失败" };
+  assert.match(searchStatus(state, "搜索中").note, /61×12.*超出上限 2 格/);
+  state.trial = 2;
+  assert.equal(searchStatus(state, "搜索中").note, "");
+  state.best_metrics = { connected_supply: 0.94 };
+  assert.match(searchStatus(state, "搜索中").note, /94%/);
+});
+
 test("search effort uses the active plan and counts whole seconds", () => {
   const summary = { minimum_machines: 159 };
   assert.equal(plannedMachines({ summary }), 159);

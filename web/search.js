@@ -39,6 +39,7 @@ export function searchSession(config, coordinator, requested) {
   let trial = null;
   let solved = 0;
   let reason = "";
+  let near_miss = null;
   let unique = 0;
   let improvements = 0;
   let last_improvement = null;
@@ -59,6 +60,7 @@ export function searchSession(config, coordinator, requested) {
     trial,
     solved,
     reason,
+    near_miss,
     paused,
     threads: Math.max(threads, active.size),
     fallback,
@@ -187,6 +189,7 @@ export function searchSession(config, coordinator, requested) {
     recentGain = stats.recent_gain ?? null;
     windowSize = stats.window ?? 0;
     reason = summary.reason || "";
+    near_miss = stats.near_miss ?? null;
     trial = winner;
     report({ layout });
   }

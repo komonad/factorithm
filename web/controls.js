@@ -30,7 +30,13 @@ export function searchStatus(state, phase) {
   const total = limit == null ? "" : " / " + number.format(limit);
   const notes = [];
   if (fallback) notes.push("部分线程不可用，已自动调低并发数");
-  if (trial == null && reason) notes.push(reason);
+  if (trial == null && state.near_miss) {
+    const { depth, interface_width, excess } = state.near_miss;
+    notes.push("最接近的已布线候选为 " + depth + "×" + interface_width + "，超出上限 " + excess + " 格");
+  } else if (trial == null && reason) notes.push(reason);
+  const fraction = state.best_metrics?.connected_supply;
+  if (trial != null && Number.isFinite(fraction) && fraction < 1 - 1e-7)
+    notes.push("按已连通的供料线路估算，持续产量最多达到目标的 " + number.format(fraction * 100) + "%");
   return {
     title: phase === "搜索中" && label ? label : phase,
     rounds: count + total,
