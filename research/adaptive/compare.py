@@ -27,6 +27,13 @@ def status(score):
     return "passed"
 
 
+def window_filled(score):
+    if score["status"] not in ("shortfall", "passed"):
+        return False
+    outputs = score["delivery"]["outputs"]
+    return bool(outputs) and all(o["debt"] <= 1e-6 for o in outputs)
+
+
 def load(folder, name, job, limit=1):
     path = folder / name
     score = read(path / "score.json")
@@ -62,6 +69,7 @@ def load(folder, name, job, limit=1):
     if limit > 1 and layout:
         score["head_status"] = score["status"]
         score["head_blueprint"] = score["blueprint"]
+        score["head_window_filled"] = window_filled(score)
         if score["status"] == "passed":
             score["rank"] = 1
         else:
@@ -97,7 +105,13 @@ def flatten(score):
     ]
     row = {k: score.get(k) for k in fields}
     if "limit" in score:
-        for key in ("limit", "rank", "head_status", "head_blueprint"):
+        for key in (
+            "limit",
+            "rank",
+            "head_status",
+            "head_blueprint",
+            "head_window_filled",
+        ):
             row[key] = score.get(key)
     limits = score["input"]["constraints"]
     row.update(
@@ -116,7 +130,7 @@ def flatten(score):
     )
     row["errors"] = "|".join(check.get("errors", []))
     if "limit" in score:
-        row["window_filled"] = check.get("window_filled")
+        row["window_filled"] = window_filled(score) if check else None
         row["peak_debt"] = "|".join(
             f"{o['item']}={o['peak_debt']:g}" for o in check.get("outputs", [])
         )
@@ -139,6 +153,10 @@ def describe(pairs):
             len(rows),
             "unique passed",
             len({s["blueprint"] for s in passed}),
+            "first window filled",
+            sum(s.get("head_window_filled", window_filled(s)) for s in rows),
+            "first period checks passed",
+            sum(s.get("head_status", s["status"]) == "passed" for s in rows),
         )
     shared = [
         (p["base"], p["candidate"])

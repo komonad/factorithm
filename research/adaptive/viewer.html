@@ -323,7 +323,7 @@
       </div>
       <footer>
         尺寸为进深 ×
-        接口边长，面积不含外部测试设施。带长与管长均包含地下跨度。取货验收以游戏内固定速率取货记录和检查结果为准。变化仅对双方均通过的用例计算。每行代表一份规格。对照组单独展示，不计入交付覆盖率。
+        接口边长，面积不含外部测试设施。带长与管长均包含地下跨度。取货端按固定速率累计需求。期末取足允许中途补货，逐期通过要求每个验收周期结束时都已取足。变化仅对双方均逐期通过的用例计算。每行代表一份规格。对照组单独展示。
       </footer>
     </div>
   </main>
@@ -341,7 +341,7 @@
       sel.append(o);
     }
     const labels = {
-      passed: "取足",
+      passed: "逐期通过",
       unsolved: "未生成",
       invalid: "检查失败",
       shortfall: "欠货",
@@ -355,7 +355,14 @@
       transfer: "跨场景单边限制",
       controls: "对照组",
     };
-    const badge = (s) => make("span", labels[s.status], "status " + s.status);
+    const badge = (s) =>
+      make(
+        "span",
+        s.status === "shortfall" && s.delivery?.window_filled
+          ? "期末已补齐"
+          : labels[s.status],
+        "status " + s.status,
+      );
     const dims = (s) => (s.area ? s.depth + " × " + s.interface_width : "—");
     const passed = (s) => s.status === "passed";
     const both = (p) => passed(p.base) && passed(p.candidate);
@@ -463,9 +470,9 @@
               s.attempts +
               "　几何去重 " +
               (s.unique || 0) +
-              "　首解轮次 " +
+              "　首解时已完成 " +
               (s.first ?? "—") +
-              (s.rank ? "　取足排名 " + s.rank : ""),
+              (s.rank ? "　逐期通过排名 " + s.rank : ""),
             "note",
           ),
         );
@@ -569,19 +576,22 @@
           sum.append(e);
         }
         for (const [arm, title] of [
-          ["base", "基线取足"],
-          ["candidate", "实验版取足"],
-        ])
-          info(
-            title,
-            all.filter((p) => passed(p[arm])).length + " / " + all.length,
-          );
-        if (limit > 1) {
-          info("基线首选取足", all.filter((p) => p.base.rank === 1).length);
-          info(
-            "实验版首选取足",
-            all.filter((p) => p.candidate.rank === 1).length,
-          );
+          ["base", "基线"],
+          ["candidate", "实验版"],
+        ]) {
+          const count = (pred) =>
+            all.filter((p) => pred(p[arm])).length + " / " + all.length;
+          if (limit > 1) {
+            info(
+              title + "首选期末取足",
+              count((s) => s.head_window_filled),
+            );
+            info(
+              title + "首选逐期通过",
+              count((s) => s.rank === 1),
+            );
+          }
+          info(title + "逐期通过", count(passed));
         }
         info(
           "新增通过",
