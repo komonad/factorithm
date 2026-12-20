@@ -59,7 +59,23 @@ def period(job):
 def jobs(suite):
     table = read(HERE / "cases.json")
     seen = set()
-    for name, base, attempts, seed, depth, interface, extras in table[suite]:
+    cases = table[suite]
+    if suite == "single":
+        cases = [
+            (
+                f"{label}-{axis}{cap}",
+                base,
+                attempts,
+                seed,
+                cap if axis == "d" else None,
+                cap if axis == "h" else None,
+                {},
+            )
+            for label, base, attempts, seed, depths, heights in cases
+            for axis, values in (("d", depths), ("h", heights))
+            for cap in values
+        ]
+    for name, base, attempts, seed, depth, interface, extras in cases:
         assert name not in seen
         seen.add(name)
         job = read(ROOT / "examples" / (base + ".json"))
@@ -231,7 +247,9 @@ def validate(args, row):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["generate", "validate", "report"])
-    parser.add_argument("suite", choices=["development", "holdout", "controls"])
+    parser.add_argument(
+        "suite", choices=["development", "holdout", "controls", "single"]
+    )
     parser.add_argument("run", type=Path)
     parser.add_argument("--exe", type=Path)
     parser.add_argument("--workers", type=int, default=1)

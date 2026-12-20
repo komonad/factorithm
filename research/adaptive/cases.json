@@ -44,6 +44,14 @@
     ["six-180", "science-legendary", 16, 73, 180, null, {}],
     ["six-compact", "science-compact", 6, 49, null, 59, {}]
   ],
+  "single": [
+    ["stone","stone-smelting",4,12,[13,19,27,40],[9,11,16,21]],
+    ["steel","iron-smelting",4,12,[9,13,20,33],[9,11,13,16]],
+    ["green","green-circuits",12,49,[14,18,24,32],[9,11,12,18]],
+    ["pair","science-pair",16,49,[20,30,48,96],[18,22,26,36]],
+    ["bus","circuit-bus",12,49,[30,38,48,68],[22,25,32,40]],
+    ["normal","science-normal",8,37,[150],[122]]
+  ],
   "controls": [
     ["impossible-area", "science-pair", 1, 49, null, null, {"constraints":{"max_area":1}}],
     ["impossible-ports", "science-legendary", 1, 49, null, 1, {}],

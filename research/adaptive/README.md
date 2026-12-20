@@ -29,3 +29,13 @@ python research/adaptive/bench.py validate development output/base --exe target/
 ```
 
 每个结果目录包含原始输入、日志、排名第一的布局、评分和可选的交付数据。验收按验证器二进制、测量参数和布局内容缓存于 `output/measurements`。更换游戏版本、模组或环境时指定新的 `--cache`。使用 `--cases` 可指定部分任务。对已完整生成的任务组执行 `report` 可重新合并全部结果。
+
+## 单边约束
+
+`single` 组把每个生产任务展开成两个独立的尺寸序列。`d` 限制左进右出方向的进深，`h` 限制与进料边平行的接口边长。另一个方向无尺寸上限。两组都保留原任务的优化顺序和产量要求。上限允许留余量。每个系列固定种子和轮数，以便发现较紧的上限能出图、放宽后反而无解的情况。
+
+```sh
+python research/adaptive/bench.py generate single output/strip --exe target/release/factorithm --workers 4 --adaptive
+python research/adaptive/bench.py validate single output/strip --exe target/release/factorithm
+python research/adaptive/compare.py --pair single output/reference output/strip --html output/single.html --csv output/single.csv
+```
