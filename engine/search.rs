@@ -512,7 +512,12 @@ pub(crate) fn finish(
                 .is_some_and(|k| matches!(k, "beacon_run_score" | "row_score" | "alignment"))
         })
         || (job.objective == "balanced" && job.optimize.is_empty() && trial % 3 == 1);
-    let extra = if prefer_runs && joint && job.beacons && !data().heating.contains(&plan.surface) {
+    let extra = if prefer_runs
+        && joint
+        && job.beacons
+        && !job.allocation.get("regular").is_some_and(|v| v == true)
+        && !data().heating.contains(&plan.surface)
+    {
         let mut settings = job.clone();
         settings.allocation.insert("regular".into(), json!(true));
         Some(route(&settings, draft.clone()))

@@ -79,6 +79,12 @@ fn draw(job: &Job, plan: &Plan, index: usize, base: Option<&Candidate>) -> Answe
         cfg.floor.insert("variant".into(), json!(index));
         cfg
     };
+    // The long collector competes with nearby supply groups for beacon pads.
+    // Preserve a resolved allocation policy across topology changes.
+    candidate
+        .allocation
+        .entry("regular".into())
+        .or_insert(json!(true));
     let trial = super::variant(&candidate, index)?;
     let options = synthesis::line_groups(&candidate, &demand, trial)?;
     if options.is_empty() {
@@ -168,6 +174,7 @@ mod tests {
         };
         let result = solve(&config);
         let replay = &result["search"]["replay"];
+        assert_eq!(replay["allocation"]["regular"], true);
         assert_eq!(
             replay["design"]["choices"],
             json!([["logistic-science-pack", "duplex", true]])
