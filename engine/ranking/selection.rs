@@ -148,6 +148,11 @@ pub(super) fn priorities(
                 | "used_fraction"
                 | "direct"
                 | "beacon_joins"
+                | "beacon_run_score"
+                | "machine_run_score"
+                | "arm_run_score"
+                | "row_score"
+                | "alignment"
                 | "shared_rows"
                 | "across_rows"
         ) {

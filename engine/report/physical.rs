@@ -228,6 +228,9 @@ fn beacons(b: &Board, m: &mut Value) {
             + (sites.len() - reflected.len()) as i64
     );
     m["beacon_joins"] = json!(joins);
+    m["beacons_in_rows"] = m["regularity"]["in_run"].clone();
+    m["beacon_run_score"] = m["regularity"]["run_score"].clone();
+    m["longest_beacon_run"] = m["regularity"]["longest_run"].clone();
     m["beacon_touching"] = json!(touching);
     m["beacon_stagger"] = json!(stagger);
     m["parallel_columns"] = json!(parallel(&sites));

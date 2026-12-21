@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { orderSummary, readOrder, writeOrder } from "../web/objectives.js";
 
+test("alignment and each equipment family retain their order and tolerances", () => {
+  const keys = [{ alignment: 0.05 }, "row_score", "machine_run_score", "arm_run_score", "beacon_run_score"];
+  assert.deepEqual(writeOrder(readOrder(keys)), keys);
+  assert.equal(orderSummary(["row_score", "beacon_run_score"]), "成排总分 › 塔排平方分");
+});
+
 test("ordered criteria keep the original precision and aliases when moved", () => {
   const order = [{ width: 0.012345678901234567 }, "underground_pairs", { occupancy: 0.07 }];
   const rows = readOrder(order);

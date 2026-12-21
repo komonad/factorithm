@@ -168,7 +168,7 @@ fn build_variants(
     finalize(job, plan, result)
 }
 
-fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> {
+fn align_rows(job: &Job, plan: &Plan, result: &mut Candidate) {
     if result.metrics["beacon_stagger"].as_u64().unwrap_or(0) > 0 {
         // Routing and trimming can release sites that were blocked during placement.
         let mut aligned = result.b.clone();
@@ -176,6 +176,7 @@ fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> 
             let metrics = report::estimate(&aligned, job, plan, &result.heating);
             let before = &result.metrics;
             if metrics["beacon_stagger"].as_u64() < before["beacon_stagger"].as_u64()
+                && metrics["beacon_run_score"].as_u64() >= before["beacon_run_score"].as_u64()
                 && metrics["beacon_irregularity"].as_i64() <= before["beacon_irregularity"].as_i64()
                 && metrics["beacon_joins"].as_u64() >= before["beacon_joins"].as_u64()
                 && metrics["across_rows"].as_u64() >= before["across_rows"].as_u64()
@@ -185,6 +186,9 @@ fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> 
             }
         }
     }
+}
+fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> {
+    align_rows(job, plan, &mut result);
     if !job.beacon_passes.is_empty() {
         for &radius in &job.beacon_passes {
             crate::normalize::align(&mut result.b, radius, job.platform());
@@ -565,26 +569,28 @@ fn routed(
         }
         fabric::access::shorten(b, size, &job.build_prices);
     }
-    let (capacity, machines) = crate::towers::capacity(b, plan, cells, &draft.offsets)?;
-    cell::limit_routed_inventory(b, plan, &machines);
-    if let Some(op) = plan
-        .processes
-        .iter()
-        .find(|op| capacity.get(&op.recipe).copied().unwrap_or_default() + plan::EPS < op.runs_s)
-    {
-        return Err(format!("{} 的实际塔覆盖不足", op.recipe));
-    }
-    let loads: Vec<Value> = plan
-        .processes
-        .iter()
-        .map(|op| {
-            let limit = capacity[&op.recipe];
-            json!({
-                "recipe": op.recipe, "machines": machines[&op.recipe],
-                "capacity_s": limit, "runs_s": op.runs_s, "fraction": op.runs_s / limit
+    let capacities = |b: &crate::board::Board| -> Answer<(Value, crate::catalog::Map<usize>)> {
+        let (capacity, machines) = crate::towers::capacity(b, plan, cells, &draft.offsets)?;
+        if let Some(op) = plan.processes.iter().find(|op| {
+            capacity.get(&op.recipe).copied().unwrap_or_default() + plan::EPS < op.runs_s
+        }) {
+            return Err(format!("{} 的实际塔覆盖不足", op.recipe));
+        }
+        let loads: Vec<Value> = plan
+            .processes
+            .iter()
+            .map(|op| {
+                let limit = capacity[&op.recipe];
+                json!({
+                    "recipe": op.recipe, "machines": machines[&op.recipe],
+                    "capacity_s": limit, "runs_s": op.runs_s, "fraction": op.runs_s / limit
+                })
             })
-        })
-        .collect();
+            .collect();
+        Ok((Value::Array(loads), machines))
+    };
+    let (loads, machines) = capacities(b)?;
+    cell::limit_routed_inventory(b, plan, &machines);
     for e in &b.entities {
         if !data().allowed(&e.name, &plan.surface) {
             return Err(format!(
@@ -611,19 +617,40 @@ fn routed(
             trial,
             rounds,
             heating: heating.clone(),
-            loads: Value::Array(loads.clone()),
+            loads: loads.clone(),
             replay: Value::Null,
         }
     };
-    let short = finalize(draft.b);
-    let Some(long) = alternative else {
-        return Ok(short);
-    };
-    let long = finalize(long);
-    if long.metrics["cost_index"].as_f64() > short.metrics["cost_index"].as_f64() {
-        return Ok(short);
+    let mut result = finalize(draft.b);
+    if let Some(long) = alternative {
+        let long = finalize(long);
+        if long.metrics["cost_index"].as_f64() <= result.metrics["cost_index"].as_f64() {
+            result = choose(job, plan, Ok(result), Ok(long))?;
+        }
     }
-    choose(job, plan, Ok(short), Ok(long))
+    if job.beacons
+        && !cold
+        && !data().lightning.contains_key(&plan.surface)
+        && result.metrics["beacons"].as_u64().unwrap_or(0) >= 2
+    {
+        align_rows(job, plan, &mut result);
+        let mut aligned = result.b.clone();
+        if crate::towers::straighten(&mut aligned, cells, &draft.offsets, plan, job) != 0 {
+            if let Ok((loads, _)) = capacities(&aligned) {
+                let proposal = Candidate {
+                    metrics: report::estimate(&aligned, job, plan, &heating),
+                    b: aligned,
+                    loads,
+                    trial,
+                    rounds,
+                    heating,
+                    replay: Value::Null,
+                };
+                result = choose(job, plan, Ok(proposal), Ok(result))?;
+            }
+        }
+    }
+    Ok(result)
 }
 
 // Keep scalar scores for selection under relative tolerances. A later trial
@@ -1028,6 +1055,9 @@ fn ranking(job: &Job) -> Answer<Vec<(&str, f64)>> {
     }
     if keys.is_empty() {
         keys.push((job.objective.as_str(), 0.));
+        if matches!(job.objective.as_str(), "balanced" | "area" | "compact") {
+            keys.push(("alignment", 0.));
+        }
         if job.objective == "area" {
             keys.push(("unpaired_output_arms", 0.));
         } else if job.objective == "compact" {
@@ -1191,6 +1221,27 @@ mod tests {
             select_metrics(&job, &[&small, &deficient]).unwrap(),
             Some(0)
         );
+    }
+
+    #[test]
+    fn balanced_prices_alignment_and_preserves_explicit_priorities() {
+        let mut job =
+            Job::parse(r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"]}"#).unwrap();
+        let base = attempt(&job, &plan::for_layout(&job).unwrap(), 0).unwrap();
+        let mut a = base.metrics.clone();
+        a["area"] = json!(1000);
+        a["alignment"] = json!(3);
+        let mut b = a.clone();
+        b["area"] = json!(1010);
+        b["alignment"] = json!(7);
+        let mut c = b.clone();
+        c["area"] = json!(2000);
+        c["alignment"] = json!(150);
+        assert_eq!(select_metrics(&job, &[&a, &b, &c]).unwrap(), Some(1));
+        job.objective = "area".into();
+        assert_eq!(select_metrics(&job, &[&a, &b, &c]).unwrap(), Some(0));
+        job.optimize = vec![json!("alignment"), json!("area")];
+        assert_eq!(select_metrics(&job, &[&a, &b, &c]).unwrap(), Some(2));
     }
 
     #[test]

@@ -13,6 +13,8 @@ mod balance;
 mod compact;
 pub(crate) use balance::{balance, reflections};
 mod feeds;
+mod lines;
+pub(crate) use lines::align as straighten;
 mod replay;
 mod routing;
 mod transfer;

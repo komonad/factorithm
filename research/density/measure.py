@@ -4,6 +4,8 @@ import argparse
 import csv
 import hashlib
 import json
+from collections import defaultdict
+from itertools import combinations
 from pathlib import Path
 
 FIELDS = (
@@ -34,9 +36,113 @@ def sha(bp):
     return hashlib.sha256(bp.strip().encode()).hexdigest()
 
 
+MACHINES = set(read(Path(__file__).parents[2] / "resources" / "rules.json")["machines"])
+
+
+def equipment(doc):
+    # Count pairs of physical entity IDs once across all shared baselines.
+    pairs = set()
+    columns = defaultdict(list)
+    hands = set()
+    for idx, (x, y, w, h, d, kind, recipe, *_) in enumerate(doc["layout"]["entities"]):
+        if kind.endswith("inserter"):
+            hands.add((x, y, d))
+        if kind in MACHINES or recipe:
+            for axis, u, v, a, b in [(0, x, y, w, h), (1, y, x, h, w)]:
+                for edge in (-1, 0, 1):
+                    columns[axis, edge, v + edge * b / 2].append(
+                        (u - a / 2, u + a / 2, v - b / 2, v + b / 2, idx)
+                    )
+    bridges = defaultdict(list)
+    arm_score = long_arm = 0
+    for x, y, w, h, d, kind, *_ in doc["layout"]["entities"]:
+        if not kind.endswith("inserter"):
+            continue
+        u, v = (x, y) if d % 8 else (y, x)
+        extent = 1.5 if kind == "long-handed-inserter" else 0.5
+        bridges[int(not d % 8), u - extent, u + extent].append(v)
+        dx, dy = (0, 1) if d % 8 else (1, 0)
+        if (x - dx, y - dy, d) not in hands:
+            n = 1
+            while (x + dx * n, y + dy * n, d) in hands:
+                n += 1
+            long_arm = max(long_arm, n)
+            arm_score += n * n
+    longest = 0
+    for (axis, _, _), group in columns.items():
+        seq = []
+        end = lo = hi = 0
+        for left, right, top, bottom, idx in sorted(group):
+            if (
+                seq
+                and left != end
+                and not any(
+                    max(top, lo) < y < min(bottom, hi)
+                    for y in bridges.get((axis, end, left), ())
+                )
+            ):
+                pairs.update(combinations(seq, 2))
+                seq = []
+            end, lo, hi = right, top, bottom
+            seq.append(idx)
+            longest = max(longest, len(seq))
+        pairs.update(combinations(seq, 2))
+    return {
+        "machine_run_score": doc["metrics"]["machines"] + 2 * len(pairs),
+        "arm_run_score": arm_score,
+        "longest_machine_run": longest,
+        "longest_arm_run": long_arm,
+    }
+
+
+def rows(doc):
+    sites = {
+        (x, y) for x, y, _, _, _, k, *_ in doc["layout"]["entities"] if k == "beacon"
+    }
+    score = len(sites)
+    longest = int(bool(sites))
+    members = set()
+    lengths = []
+    for x, y in sites:
+        for dx, dy in ((3, 0), (0, 3)):
+            if (x - dx, y - dy) in sites:
+                continue
+            group = []
+            a, b = x, y
+            while (a, b) in sites:
+                group.append((a, b))
+                a, b = a + dx, b + dy
+            n = len(group)
+            if n > 1:
+                lengths.append(n)
+            if n >= 3:
+                members.update(group)
+            longest = max(longest, n)
+            score += n * (n - 1)
+    return {
+        "beacons_in_rows": len(members),
+        "beacon_run_score": score,
+        "longest_beacon_run": longest,
+        "long_runs": sum(n >= 8 for n in lengths),
+    }
+
+
 def metrics(doc):
     m = doc["metrics"]
     v = {k: m[k] for k in FIELDS}
+    geometry = {**rows(doc), **equipment(doc)}
+    v.update(geometry)
+    fields = [
+        ("beacons", "beacon_run_score"),
+        ("machines", "machine_run_score"),
+        ("arms", "arm_run_score"),
+    ]
+    v["row_score"] = sum(v[k] for _, k in fields)
+    v["alignment"] = sum((v[k] - v[n]) / v[n] for n, k in fields if v[n]) - 2 * v[
+        "beacon_stagger"
+    ] / max(v["beacons"], 1)
+    if "alignment" in m and abs(v["alignment"] - m["alignment"]) > 1e-7:
+        raise ValueError("alignment differs from geometry")
     body = 0
     transfer = 0
     machine = 0
@@ -58,7 +164,7 @@ def metrics(doc):
                 "heat-pipe",
             }:
                 transfer += w * h
-            if recipe:
+            if recipe or name in MACHINES:
                 machine += w * h
     if body + belt + pipe != m["used"]:
         raise ValueError("body area mismatch")
@@ -81,7 +187,13 @@ def metrics(doc):
         compact=m["area"] + transfer + belt + pipe,
         sha256=sha(doc["blueprint"]),
     )
-    for k in ["compact", "logistics_tiles", "non_routing_tiles"]:
+    for k in [
+        "compact",
+        "logistics_tiles",
+        "non_routing_tiles",
+        "row_score",
+        *geometry,
+    ]:
         if k in m and v[k] != m[k]:
             raise ValueError(f"{k} disagrees with geometry")
     return v

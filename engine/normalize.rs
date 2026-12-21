@@ -174,7 +174,7 @@ fn choices(b: &Board, radius: i32, platform: bool) -> Vec<Beacon> {
 }
 
 // Each obstructed belt span still needs a surface occupant after a joint move.
-fn spans(b: &Board) -> Vec<BTreeSet<P>> {
+pub(crate) fn spans(b: &Board) -> Vec<BTreeSet<P>> {
     b.tunnels
         .iter()
         .filter(|t| t.layer != 3)
@@ -194,6 +194,7 @@ fn spans(b: &Board) -> Vec<BTreeSet<P>> {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Score {
+    run_score: i64,
     pub joins: i32,
     pub touching: i32,
     pub stagger: i32,
@@ -213,8 +214,12 @@ impl Score {
             }
         }
     }
-    fn value(self) -> i64 {
-        1000 * i64::from(2 * self.joins + self.touching - self.stagger) - i64::from(self.distance)
+    fn value(self) -> (i64, i64) {
+        (
+            self.run_score,
+            1000 * i64::from(2 * self.joins + self.touching - self.stagger)
+                - i64::from(self.distance),
+        )
     }
     fn update(&mut self, a: Self) {
         self.joins += a.joins;
@@ -249,11 +254,7 @@ impl Exchange<'_> {
             {
                 return;
             }
-            self.fixed.extend(self.current.iter().copied());
             let ok = report::physical::parallel(&self.fixed) <= self.parallel;
-            for p in &self.current {
-                self.fixed.remove(p);
-            }
             if ok {
                 self.best = score;
                 self.result.clone_from(&self.current);
@@ -271,7 +272,10 @@ impl Exchange<'_> {
                 next.pair(p, q, 1);
             }
             self.current.push(p);
+            next.run_score += crate::regularity::join_gain(&self.fixed, p);
+            self.fixed.insert(p);
             self.search(next);
+            self.fixed.remove(&p);
             self.current.pop();
         }
     }
@@ -287,7 +291,10 @@ fn optimize(b: &Board, beacons: &[Beacon]) -> Vec<P> {
     if active.is_empty() || sites.len() < 2 {
         return sites;
     }
-    let mut score = Score::default();
+    let mut score = Score {
+        run_score: crate::regularity::run_score(&sites.iter().copied().collect(), 3).0,
+        ..Score::default()
+    };
     for (i, &p) in sites.iter().enumerate() {
         for &q in sites[i + 1..].iter().take_while(|q| q.0 <= p.0 + 5) {
             score.pair(p, q, 1);
@@ -331,6 +338,7 @@ fn optimize(b: &Board, beacons: &[Beacon]) -> Vec<P> {
             let spans = tunnels.iter().filter(|s| s.is_disjoint(&fixed)).collect();
             let mut options = Vec::new();
             let mut base = score;
+            base.run_score = crate::regularity::run_score(&fixed, 3).0;
             for (i, &idx) in group.iter().enumerate() {
                 let old = sites[idx];
                 base.distance -= old.distance(beacons[idx].old);
@@ -386,6 +394,7 @@ fn optimize(b: &Board, beacons: &[Beacon]) -> Vec<P> {
 
 fn shape(m: &Value) -> Value {
     json!({
+        "beacon_run_score":m["beacon_run_score"],
         "beacon_joins":m["beacon_joins"],
         "beacon_touching":m["beacon_touching"],
         "beacon_stagger":m["beacon_stagger"],

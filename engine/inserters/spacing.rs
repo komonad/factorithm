@@ -1,5 +1,5 @@
-//! Ordered assignment of inserters to an exposed belt. The state records
-//! whether the preceding hand is still available to form a disjoint pair.
+//! Ordered assignment of inserters to an exposed belt. Extending a run
+//! of n hands adds 2n + 1 points and forms a pair when n is odd.
 use super::LONG;
 use crate::board::{rect, BeltTier, Board, Entity, P};
 use crate::catalog::data;
@@ -24,6 +24,7 @@ impl Pad {
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Score {
     saved: i32,
+    squares: i64,
     pairs: usize,
     balance: i64,
     movement: Reverse<i32>,
@@ -32,7 +33,7 @@ struct Score {
 struct Step {
     score: Score,
     predecessor: usize,
-    free: bool,
+    run: i64,
     pad: Pad,
 }
 
@@ -44,6 +45,7 @@ fn assign(row: &[(usize, Vec<Pad>)]) -> Vec<Pad> {
         for &pad in options {
             let base = Score {
                 saved: pad.saving(),
+                squares: 1,
                 pairs: 0,
                 balance: 0,
                 movement: Reverse(pad.at.distance(options[0].at)),
@@ -52,19 +54,26 @@ fn assign(row: &[(usize, Vec<Pad>)]) -> Vec<Pad> {
                 next.push(Step {
                     score: base,
                     predecessor: 0,
-                    free: true,
+                    run: 1,
                     pad,
                 });
                 continue;
             };
-            let mut best: [Option<Step>; 2] = [None, None];
+            let mut best = BTreeMap::<i64, Step>::new();
             for (index, step) in prev.iter().enumerate() {
                 if step.pad.at >= pad.at {
                     continue;
                 }
-                let pair = step.free && step.pad.at.distance(pad.at) == 1;
+                let previous = if step.pad.at.distance(pad.at) == 1 {
+                    step.run
+                } else {
+                    0
+                };
+                let pair = previous % 2 == 1;
+                let run = previous + 1;
                 let score = Score {
                     saved: step.score.saved + base.saved,
+                    squares: step.score.squares + 2 * previous + 1,
                     pairs: step.score.pairs + usize::from(pair),
                     balance: step.score.balance
                         + if pair {
@@ -74,17 +83,19 @@ fn assign(row: &[(usize, Vec<Pad>)]) -> Vec<Pad> {
                         },
                     movement: Reverse(step.score.movement.0 + base.movement.0),
                 };
-                let slot = &mut best[usize::from(pair)];
-                if slot.as_ref().is_none_or(|s| s.score < score) {
-                    *slot = Some(Step {
-                        score,
-                        predecessor: index,
-                        free: !pair,
-                        pad,
-                    });
+                if best.get(&run).is_none_or(|s| s.score < score) {
+                    best.insert(
+                        run,
+                        Step {
+                            score,
+                            predecessor: index,
+                            run,
+                            pad,
+                        },
+                    );
                 }
             }
-            next.extend(best.into_iter().flatten());
+            next.extend(best.into_values());
         }
         history.push(next);
     }
@@ -213,8 +224,14 @@ fn options(b: &Board, limits: &Limits, arm: &Entity) -> Vec<Pad> {
     let Some(belt) = b.get(start) else {
         return choices;
     };
+    // A neighbor in the same assignment may vacate a contact. The strict
+    // ordering of chosen pads still fixes the sequence of services.
+    let neighbor = |q| {
+        b.get(q)
+            .is_some_and(|e| e.d == arm.d && e.name.ends_with("inserter") && reach(e) == r)
+    };
     let free = |q: P| {
-        !b.occ.contains_key(&q)
+        (!b.occ.contains_key(&q) || neighbor(q))
             && !b.reserved.contains(&q)
             && !limits.contacts.contains_key(&q)
             && (limits.platform || limits.power.contains(&q))
@@ -290,7 +307,12 @@ fn options(b: &Board, limits: &Limits, arm: &Entity) -> Vec<Pad> {
                 break;
             }
             let q = at.step(arm.d, -toward);
-            if !accessible(q) || limits.contacts.contains_key(&q) {
+            if !accessible(q)
+                || limits
+                    .contacts
+                    .get(&q)
+                    .is_some_and(|&count| count != 1 || !neighbor(at))
+            {
                 break;
             }
             if !free(at) {
@@ -334,14 +356,21 @@ fn arrange(b: &mut Board, unrestricted: bool) {
         if row.iter().all(|(_, pads)| pads.len() == 1) {
             continue;
         }
-        for (pad, (id, _)) in assign(&row).into_iter().zip(row) {
+        let selected = assign(&row);
+        for (pad, (id, _)) in selected.iter().zip(&row) {
+            let old = b.entities[*id].pos;
+            if pad.at != old {
+                b.occ.remove(&old);
+            }
+        }
+        for (pad, (id, _)) in selected.into_iter().zip(row) {
             let e = &mut b.entities[id];
             if e.pos == pad.at {
                 continue;
             }
-            b.occ.remove(&e.pos);
             e.pos = pad.at;
-            b.occ.insert(e.pos, id);
+            let prior = b.occ.insert(e.pos, id);
+            debug_assert!(prior.is_none());
             for n in [-reach(e), reach(e)] {
                 *limits.contacts.entry(e.pos.step(e.d, n)).or_default() += 1;
             }
@@ -382,6 +411,55 @@ mod tests {
         }
         b.add(POLE, P(6, 0), N, json!({})).unwrap();
         b
+    }
+
+    #[test]
+    fn run_length_survives_tied_pair_counts() {
+        let row = (0..8)
+            .map(|i| {
+                let mut choices = vec![Pad::stay(P(if i < 4 { i } else { i + 1 }, 2))];
+                if i >= 4 {
+                    choices.push(Pad::stay(P(i, 2)));
+                }
+                (i as usize, choices)
+            })
+            .collect::<Vec<_>>();
+        let result = assign(&row);
+        assert!(result
+            .iter()
+            .enumerate()
+            .all(|(i, p)| p.at == P(i as i32, 2)));
+    }
+
+    #[test]
+    fn moving_a_pair_onto_a_vacated_contact_keeps_both_machine_identities() {
+        let mut b = Board::default();
+        for x in [0, 3] {
+            let i = b
+                .add("assembling-machine-3", P(x, 0), N, json!({}))
+                .unwrap();
+            b.entities[i].recipe = "iron-gear-wheel".into();
+        }
+        for x in [-1, 0, 2, 3] {
+            b.add(BULK, P(x, -2), N, json!({})).unwrap();
+        }
+        for x in -2..=5 {
+            let p = P(x, -3);
+            b.belt(p, E).unwrap();
+            b.tag(p, "iron-plate");
+        }
+        let sources = [-1, 0, 2, 3].map(|x| b.occ[&P(x, -2)]);
+        space(&mut b, true);
+        assert_eq!(crate::regularity::from_board(&b)["arm_run_score"], 16);
+        for (x, id) in sources.into_iter().enumerate() {
+            let at = P(x as i32, -2);
+            assert_eq!(b.occ[&at], id);
+            assert_eq!(b.entities[id].pos, at);
+            assert_eq!(
+                b.get(at.step(S, 1)).unwrap().pos.0,
+                if x < 2 { 0 } else { 3 }
+            );
+        }
     }
 
     #[test]

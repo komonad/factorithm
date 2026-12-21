@@ -159,11 +159,15 @@ fn replay_applies_beacon_passes_before_scoring() {
     let job = r#"{
         "per_min":{"automation-science-pack":28800},
         "raw":["iron-gear-wheel","copper-plate"],
-        "design":{"shared":true},"attempts":1,"seed":0
+        "design":{"shared":true},"attempts":1,"seed":7
     }"#;
     let original: Value = serde_json::from_str(&crate::generate(job).unwrap()).unwrap();
     let regular = regularize(&original, 3).unwrap();
     assert!(regular["normalization"]["moved"].as_u64().unwrap() > 0);
+    assert!(
+        regular["metrics"]["beacon_run_score"].as_u64()
+            >= original["metrics"]["beacon_run_score"].as_u64()
+    );
     let replay = &regular["search"]["replay"];
     assert_eq!(replay["beacon_passes"], json!([3]));
     let mut order: Value = serde_json::from_str(job).unwrap();

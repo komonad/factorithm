@@ -182,6 +182,37 @@ pub(crate) fn body(b: &Board, prices: &Rates, platform: bool) -> Value {
         m[key] = m["regularity"][key].clone();
     }
     physical::extend(b, lo, hi, &mut m, platform);
+    for key in [
+        "machine_run_score",
+        "arm_run_score",
+        "longest_machine_run",
+        "longest_arm_run",
+    ] {
+        m[key] = m["regularity"][key].clone();
+    }
+    let scores = [
+        ("beacons", "beacon_run_score"),
+        ("machines", "machine_run_score"),
+        ("arms", "arm_run_score"),
+    ];
+    let mut total = 0;
+    let mut aligned = 0.;
+    for (count, score) in scores {
+        let n = m[count].as_i64().unwrap_or(0);
+        let sum = m[score].as_i64().unwrap_or(0);
+        total += sum;
+        if n > 0 {
+            aligned += (sum - n) as f64 / n as f64;
+        }
+    }
+    m["row_score"] = json!(total);
+    // Count the mean number of aligned neighbors separately in each family.
+    // This removes the point each isolated entity contributes to its raw score.
+    m["alignment"] = json!(
+        aligned
+            - 2. * m["beacon_stagger"].as_f64().unwrap_or_default()
+                / m["beacons"].as_f64().unwrap_or_default().max(1.)
+    );
     m
 }
 
@@ -302,10 +333,17 @@ pub(crate) fn score(m: &Value, key: &str) -> Answer<f64> {
     let n = |k: &str| m[k].as_f64().unwrap_or_default();
     Ok(match key {
         "balanced" => {
-            n("area") + 30. * n("arms") + 0.009 * n("cost_index") + 4. * n("underground_pairs")
+            let base =
+                n("area") + 30. * n("arms") + 0.009 * n("cost_index") + 4. * n("underground_pairs");
+            let mean = n("alignment");
+            // Keep the discount linear up to ten equivalent neighbors per
+            // entity. Longer lines can save at most 20% of the base.
+            let reward = if mean <= 10. { mean } else { 20. - 100. / mean };
+            base * (1. - 0.01 * reward)
         }
         "used_fraction" | "occupancy" | "direct" | "shared_rows" | "across_rows"
-        | "beacon_joins" => -n(column(key)),
+        | "beacon_joins" | "beacon_run_score" | "machine_run_score" | "arm_run_score"
+        | "row_score" | "alignment" => -n(column(key)),
         _ => m[column(key)]
             .as_f64()
             .ok_or_else(|| format!("未知优化指标 {key}"))?,

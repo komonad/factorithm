@@ -203,6 +203,11 @@ const MINIMIZE: &[&str] = &[
 const MAXIMIZE: &[&str] = &[
     "occupancy",
     "beacon_joins",
+    "beacon_run_score",
+    "arm_run_score",
+    "machine_run_score",
+    "row_score",
+    "alignment",
     "direct",
     "shared_rows",
     "used_fraction",
@@ -607,9 +612,8 @@ impl Job {
     pub(super) fn goal(&self) -> &str {
         match self.objective.as_str() {
             "balanced" if self.recycle_overflow && self.surface == "fulgora" => "inputs",
-            "underground" | "wiring" | "belts" | "pipes" | "entities" | "occupancy" | "compact" => {
-                "area"
-            }
+            "underground" | "wiring" | "belts" | "pipes" | "entities" | "occupancy" | "compact"
+            | "alignment" => "area",
             other => other,
         }
     }
@@ -691,6 +695,7 @@ impl Job {
         if !matches!(
             self.objective.as_str(),
             "balanced"
+                | "alignment"
                 | "area"
                 | "compact"
                 | "occupancy"

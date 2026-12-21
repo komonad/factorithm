@@ -458,6 +458,8 @@ test("the displayed metric uses the primary objective, including tolerance keys"
     9123.4,
   );
   assert.equal(bestMetric({ objective: "cost" }, values).value, 503.75);
+  assert.equal(bestMetric({ objective: "alignment" }, { alignment: 7.5 }).value, 7.5);
+  assert.equal(bestMetric({ optimize: ["arm_run_score"] }, { arm_run_score: 32 }).value, 32);
   assert.equal(bestMetric({ objective: "inputs" }, values).value, 2.25);
   assert.equal(bestMetric({ objective: "wiring" }, values).value, 912);
   assert.equal(bestMetric({ objective: "underground" }, values).value, 82);
