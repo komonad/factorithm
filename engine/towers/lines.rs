@@ -382,12 +382,10 @@ pub(crate) fn align(b: &mut Board, cells: &[Cell], offsets: &[P], plan: &Plan, j
         tunnels: spans(b),
     };
     let mut sites = before.keys().copied().collect::<Sites>();
-    let margin = job
-        .allocation
-        .get("reserve_margin")
-        .and_then(|v| v.as_f64())
-        .unwrap_or_default()
-        .max(0.03);
+    let margin = ["margin", "reserve_margin"]
+        .iter()
+        .filter_map(|&key| job.allocation.get(key)?.as_f64())
+        .fold(0.03, f64::max);
     let Some(mut service) = Service::new(b, &groups(cells, offsets), plan, margin) else {
         return 0;
     };
