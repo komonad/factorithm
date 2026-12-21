@@ -40,7 +40,7 @@
 
 [![28 台蓝瓶组装机共用一条双车道成品带](docs/examples/science-lines.png)](docs/examples/science-lines.png)
 
-同样的 222 × 71 格场地，选择排布整齐度后，28 台蓝瓶组装机连成一排。原料从两端进入，前 14 台在中点把产品侧装到另一条车道，后 14 台继续向同一条带出料。与[面积优先的方案](https://factorithm.pages.dev/?example=science-75-legendary)相比，最长塔排从 16 座增至 25 座，传送带多用 257 格，管道多用 206 格。
+同样的 222 × 71 格场地，选择排布整齐度后，28 台蓝瓶组装机连成一排。原料从两端进入，前 14 台在中点把产品侧装到另一条车道，后 14 台继续向同一条带出料。与[面积优先的方案](https://factorithm.pages.dev/?example=science-75-legendary)相比，最长塔排从 16 座增至 25 座，传送带多用 253 格，管道多用 206 格。
 
 [在线查看](https://factorithm.pages.dev/?example=science-lines) · [蓝图串](docs/examples/science-lines.txt) · [配置](examples/science-lines.json)
 
@@ -51,7 +51,7 @@
 三张图沿用相同的产量、设备和增产科技，种子均为 49，各搜索 12 轮。从左到右依次为以下三种布局。
 
 - [129 × 126](https://factorithm.pages.dev/?example=science-legendary-depth)　只限进深 150 格。生产区分成 11 排，三张图里传送带最短。[蓝图串](docs/examples/science-legendary-depth.txt) · [配置](examples/science-legendary-depth.json)
-- [156 × 103](https://factorithm.pages.dev/?example=science-legendary-width)　只限接口宽度 122 格。9 排生产区，接口侧还剩 19 格。最长一排有 34 台机器，旁边有 32 座连续的插件塔。[蓝图串](docs/examples/science-legendary-width.txt) · [配置](examples/science-legendary-width.json)
+- [156 × 103](https://factorithm.pages.dev/?example=science-legendary-width)　只限接口宽度 122 格。9 排生产区，接口侧还剩 19 格。最长一排有 34 台机器，旁边有 33 座连续的插件塔，其中 16 座同时覆盖紫瓶和蓝瓶。[蓝图串](docs/examples/science-legendary-width.txt) · [配置](examples/science-legendary-width.json)
 - [148 × 114](https://factorithm.pages.dev/?example=science-legendary-box)　前两张都放不进 150 × 122 的地块。两边一起限制，求解器改排成 10 排，管道总长降到 1,542 格。[蓝图串](docs/examples/science-legendary-box.txt) · [配置](examples/science-legendary-box.json)
 
 预热 30 分钟后，三座工厂在 10 分钟内都交足了每种 144,000 个科技包。[实测条件和版本记录](docs/measurement.md#混带取料与场地限制)

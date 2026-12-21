@@ -559,7 +559,7 @@
     ]
   },
   "science-compact": {
-    "blueprint_sha256": "8f17a43c97da78669dd8ef5fd87bac28ade581136dde07b69cb85487229af0fd",
+    "blueprint_sha256": "debca204eddf3624048641fddeb957e10e455b9541c39f49198d77a1e36f2d2e",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 1,
@@ -620,7 +620,7 @@
     ]
   },
   "science-legendary": {
-    "blueprint_sha256": "3ff219ae31b57a5725aec3b581db9ed34466eab6839dd1593c7aa62bb7eb1928",
+    "blueprint_sha256": "d9698a9629317c182ab4e6e542583800fd3d5c695151c898b225d08685c81a67",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -803,7 +803,7 @@
     ]
   },
   "science-legendary-width": {
-    "blueprint_sha256": "14c31a7cf10d58873898a9f302545d5a9817599fef1547a21f67622138d1e4d0",
+    "blueprint_sha256": "f2c48d4843f3aea8e825a6b60ad9d6ae6ed4f0cbb42e6c31eefd2f40e238e634",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -864,7 +864,7 @@
     ]
   },
   "science-lines": {
-    "blueprint_sha256": "8e4ba8e562dff0d779b7abe86544e295fc4e9b7a2d7cac2cabb7bb619c60a313",
+    "blueprint_sha256": "7713e5ba81b5cc47e666f13d32b66595476438c75250f313c297996eb42ac5c6",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -986,7 +986,7 @@
     ]
   },
   "science-normal": {
-    "blueprint_sha256": "369f7243549461743b18467758ced0894f1b05c2bd68cad41f21839090594b73",
+    "blueprint_sha256": "bf733f7ceae13a76ceb49e7591a3d2435d34cb040a25d9af11df1c0246cbde86",
     "levels": {
       "low-density-structure": 1,
       "plastic-bar": 0,
