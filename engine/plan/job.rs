@@ -108,6 +108,7 @@ const FLOOR: &[&str] = &[
     "grid_freedom",
     "grid_variant",
     "interlock",
+    "sequence_pair",
     "repair",
 ];
 const ALLOCATION: &[&str] = &[
@@ -174,6 +175,8 @@ const MINIMIZE: &[&str] = &[
     "belt_entities",
     "pipe_entities",
     "largest_void",
+    "belt_backtrack",
+    "longest_belt_backtrack",
     "open_area",
     "inlet_open_area",
     "logistics_missing",

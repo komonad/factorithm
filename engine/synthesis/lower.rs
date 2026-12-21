@@ -801,6 +801,17 @@ impl Supply<'_> {
         if let Some(row) = self.through_row(groups) {
             return Some(row);
         }
+        if groups.len() == 2 {
+            if let Some(row) = transfer_rows::facing_rows(
+                self.plan,
+                self.policy,
+                self.step,
+                self.item,
+                [groups[0].rate, groups[1].rate],
+            ) {
+                return Some(row);
+            }
+        }
         if !self.policy.direct
             || !self.policy.grouped
             || self.policy.towers < 7
@@ -1280,6 +1291,7 @@ mod tests {
     fn single_layer_lines_share_manifolds_and_transfer_intermediates() {
         let mut job = Job::parse(include_str!("../../research/lowtech/plates.json")).unwrap();
         job.design.insert("objective".into(), json!("cost"));
+        job.design.insert("shared".into(), json!(true));
         let plan = crate::plan::for_layout(&job).unwrap();
         job.inserters
             .scope(|| {
@@ -1331,6 +1343,19 @@ mod tests {
                             "copper-cable" | "electronic-circuit"
                         )));
                         assert_eq!(chain.board.pipes["sulfuric-acid"].len(), 32);
+                        let circuits = &row("advanced-circuit").cell;
+                        assert_eq!(circuits.services.len(), 2);
+                        assert_eq!(circuits.outputs.len(), 2);
+                        assert_eq!(circuits.inputs.len(), 4);
+                        for key in ["electronic-circuit", "plastic-bar"] {
+                            let f = circuits.inputs.iter().find(|f| f.name == key).unwrap();
+                            assert_eq!(f.pin.p.1, 0);
+                            assert!((f.rate - 9.25).abs() < EPS);
+                        }
+                        let shared = circuits.board.entities.iter().filter(|e| {
+                            e.name == "long-handed-inserter" && e.pos.step(e.d, 2).1 == 0
+                        });
+                        assert_eq!(shared.count(), circuits.count);
                         assert_eq!(crate::fabric::express_lane_capacity("iron-plate"), 3.75);
                         Ok(())
                     })

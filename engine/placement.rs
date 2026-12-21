@@ -25,6 +25,7 @@ mod jitter;
 mod junction;
 mod manifold;
 pub(crate) mod orientation;
+mod pair;
 mod ports;
 mod redistribute;
 pub(crate) mod regions;

@@ -3,6 +3,8 @@
 use super::*;
 use crate::inserters::{self, LONG};
 mod cascade;
+mod facing;
+pub(super) use facing::select as facing_rows;
 mod paths;
 mod side;
 

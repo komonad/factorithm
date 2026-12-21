@@ -11,6 +11,7 @@ const labels = {
   inlet_open_area: "入口空地", used: "实体占地", cost: "造价", inputs: "输入消耗", input_belts: "输入带数",
   wiring: "总走线长度", belts: "传送带长度", pipes: "管线长度", turns: "总转弯数",
   belt_turns: "传送带转弯", pipe_turns: "管道转弯", underground: "地下带对数",
+  belt_backtrack: "传送带折返总长", longest_belt_backtrack: "单段最大折返",
   short_belts: "短地下带", short_pipes: "短地下管道", surface_belts: "地面带数",
   underground_ends: "地下带端点", splitters: "分流器", belt_entities: "传送带实体", pipe_entities: "管道实体",
   arms: "机械臂", direct: "直插机械臂", unpaired_arms: "未配对机械臂", unpaired_output_arms: "未配对出料臂",

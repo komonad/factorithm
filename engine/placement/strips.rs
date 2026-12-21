@@ -304,6 +304,11 @@ pub(super) fn initial(
     } + 2 * plan.inputs_s.keys().filter(|k| data().is_fluid(k)).count() as i32
         + 1;
     let min_height = inlet_height.max(t.goals.len() as i32 * 4 + 4).max(5);
+    if super::setting(job, "sequence_pair", false)? {
+        if let Some(floor) = super::pair::place(job, plan, t, f, &dims, min_height) {
+            return Ok(floor);
+        }
+    }
     let pitch = t
         .shelves
         .iter()

@@ -290,6 +290,9 @@ pub(super) fn extend(b: &Board, lo: P, hi: P, m: &mut Value, platform: bool) {
     let (clear, inlet) = pads(b, lo, hi, 4);
     m["open_area"] = json!(clear);
     m["inlet_open_area"] = json!(inlet);
+    let (detours, longest) = detour::measure(b);
+    m["belt_backtrack"] = json!(detours);
+    m["longest_belt_backtrack"] = json!(longest);
     beacons(b, m);
     power(b, m, platform);
 }
