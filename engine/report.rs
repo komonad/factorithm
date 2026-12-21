@@ -406,6 +406,9 @@ impl Candidate {
           "ports":ports,"metrics":self.metrics,"heating":self.heating,"inputs_s":inputs,"outputs_s":p.outputs_s,"recycle_s":p.recycle_s,
           "surface":p.surface,"quality":p.quality,"modules":p.modules,"belts":p.belts,"verified":false,"processes":p.processes,"levels":p.levels,"loads":self.loads,
           "pipes":fluids,"search":search,"generator_version":crate::GENERATOR_VERSION});
+        if let Some(level) = p.inserter_capacity_level {
+            result["inserter_capacity_level"] = json!(level);
+        }
         if let Some(stock) = stock {
             result["initial_stock"] = stock;
         }

@@ -569,6 +569,14 @@ impl Spec {
             "sinks":outlets(layout,&b,&active)?,"heating":heat,"lightning":lightning(&b,site)?,
             "bonuses":db.bonus,"catalyst_limits":limits,"hidden_products":hidden,"regulators":[]
         });
+        if let Some(value) = layout.get("inserter_capacity_level") {
+            let level = value
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or("inserter_capacity_level 需要 0 至 7 的整数")?;
+            let (hand, bulk) = crate::inserters::capacities(level)?;
+            raw["hand_limits"] = json!({"level":level,"ordinary":hand,"bulk":bulk,"layers":1});
+        }
         let initial_stock = crate::catalyst::initial_stock(&b);
         if layout.get("initial_stock").filter(|v| !v.is_null()) != initial_stock.as_ref() {
             return Err("铀浓缩启动库存与蓝图中的离心机数量不一致".into());

@@ -11,15 +11,14 @@ mod long;
 mod spacing;
 pub(crate) use spacing::{before_power, space};
 mod supply;
-pub(crate) use allowed::{allowed, Allowed};
+pub(crate) use allowed::{allowed, capacities, hand_capacity, Allowed};
 pub(crate) use commission::fit;
 pub(crate) use commission::stagger;
 pub(crate) use long::shorten;
-pub(crate) use supply::{belt, hand_capacity, output, pickup, speed, stacked, supply, tiers};
+pub(crate) use supply::{belt, output, pickup, speed, stacked, supply, tiers};
 
 pub(crate) const LONG: &str = "long-handed-inserter";
 
-/// The calibrated long hand takes four stackable items per swing.
 /// Reserve the same fraction of pickup time as for bulk arms, including on
 /// moving single-layer belts and the slower side of a two-lane feed.
 pub(crate) fn long_feed(rate: f64, stack: usize) -> bool {
@@ -38,7 +37,8 @@ pub(crate) fn long_feed(rate: f64, stack: usize) -> bool {
     .into_iter()
     .map(|mode| throughput(LONG, mode))
     .fold(f64::INFINITY, f64::min);
-    rate > 0. && rate <= limit * stack.min(4) as f64 / 4. * (5.5 / 6.)
+    let cap = hand_capacity(LONG);
+    rate > 0. && rate <= limit * stack.min(cap) as f64 / cap as f64 * (5.5 / 6.)
 }
 
 pub(crate) fn throughput(arm: &str, mode: &str) -> f64 {
@@ -59,11 +59,20 @@ pub(crate) fn throughput(arm: &str, mode: &str) -> f64 {
         })
         .collect()
     });
-    rates
-        .get(&(crate::quality::active().arm(arm).name(), arm))
-        .and_then(|m| m.get(mode))
-        .copied()
-        .unwrap_or(0.)
+    let calibrated = match arm {
+        STACK => 16,
+        crate::board::BULK => 12,
+        _ => 4,
+    };
+    // Preserve the calibrated cycle time with a smaller hand. Shorter
+    // waiting times on moving belts can provide additional headroom.
+    let fraction = hand_capacity(arm) as f64 / calibrated as f64;
+    fraction
+        * rates
+            .get(&(crate::quality::active().arm(arm).name(), arm))
+            .and_then(|m| m.get(mode))
+            .copied()
+            .unwrap_or(0.)
 }
 
 /// Service rate of a hand at a belt. Stack inserter discharges have their
@@ -91,7 +100,7 @@ pub(crate) fn belt_service_at(name: &str, stacked: bool, feed: bool, batch: usiz
 /// Limit a pickup by the arm's hand size and the stack limit of the item.
 pub(crate) fn pickup_limit(stack: usize) -> f64 {
     let arm = pickup();
-    let cap = supply::hand_capacity(arm);
+    let cap = hand_capacity(arm);
     let strokes = speed(arm, "feed") / cap as f64;
     stack.min(cap) as f64 * strokes * (5.5 / 6.)
 }
@@ -102,7 +111,7 @@ pub(crate) fn drop_limit(item: &str) -> f64 {
     if arm == STACK {
         return extract_capacity(stack.min(16)).min(throughput(STACK, "extract") * (75. / 80.));
     }
-    let cap = supply::hand_capacity(arm);
+    let cap = hand_capacity(arm);
     speed(arm, "extract") * stack.min(cap) as f64 / cap as f64 * (75. / 80.)
 }
 

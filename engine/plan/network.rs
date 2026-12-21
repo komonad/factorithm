@@ -494,6 +494,9 @@ fn local_job(ledger: &Ledger, job: &Job, site: &str) -> (Option<Value>, Vec<Stri
     if let Some(kinds) = job.inserters.restriction() {
         spec["inserters"] = json!(kinds);
     }
+    if let Some(level) = job.inserter_capacity_level {
+        spec["inserter_capacity_level"] = json!(level);
+    }
     if job.belts != crate::belts::Belts::default() {
         spec["belts"] = json!(job.belts);
     }

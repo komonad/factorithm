@@ -280,6 +280,9 @@ fn batches(specs: &[Spec]) -> Vec<Vec<usize>> {
     for (i, spec) in specs.iter().enumerate() {
         let single = native(&spec.raw) && spec.raw["surface"] != "space-platform";
         if let Some(group) = groups.iter_mut().find(|group| {
+            if specs[group[0]].raw["hand_limits"] != spec.raw["hand_limits"] {
+                return false;
+            }
             !single
                 || !group.iter().any(|&j| {
                     native(&specs[j].raw) && specs[j].raw["surface"] == spec.raw["surface"]

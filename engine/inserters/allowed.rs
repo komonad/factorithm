@@ -14,7 +14,17 @@ const KINDS: [&str; 6] = [
 ];
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Allowed(u8);
+pub(crate) struct Allowed(u8, Option<(usize, usize)>);
+
+/// Ordinary and bulk hand sizes with bulk inserters researched, before
+/// belt stacking. The two technology chains have different increments.
+pub(crate) fn capacities(level: u8) -> Answer<(usize, usize)> {
+    let bulk = [2, 3, 4, 5, 6, 8, 10, 12]
+        .get(level as usize)
+        .copied()
+        .ok_or("inserter_capacity_level 需要 0 至 7 的整数")?;
+    Ok((1 + usize::from(level >= 2) + usize::from(level >= 7), bulk))
+}
 
 fn bit(name: &str) -> Option<u8> {
     KINDS.iter().position(|&k| k == name).map(|i| 1 << i)
@@ -36,20 +46,24 @@ impl<'de> Deserialize<'de> for Allowed {
             }
             mask |= flag;
         }
-        Ok(Self(mask))
+        Ok(Self(mask, None))
     }
 }
 
 impl Allowed {
     const ALL: u8 = (1 << KINDS.len()) - 1;
 
-    pub(crate) fn resolve(&mut self, game: &str) -> Answer<()> {
+    pub(crate) fn resolve(&mut self, game: &str, level: Option<u8>) -> Answer<()> {
         let stack = bit(STACK).unwrap();
+        self.1 = level.map(capacities).transpose()?;
+        if level.is_some() && self.0 & stack != 0 {
+            return Err("指定机械臂运量等级时不能使用堆叠机械臂".into());
+        }
         if game == "base" && self.0 & stack != 0 {
             return Err("纯本体没有堆叠机械臂，请从 inserters 中移除 stack-inserter".to_owned());
         }
         if self.0 == 0 {
-            self.0 = if game == "base" {
+            self.0 = if game == "base" || level.is_some() {
                 Self::ALL & !stack
             } else {
                 Self::ALL
@@ -98,7 +112,16 @@ impl Allowed {
 }
 
 thread_local! {
-    static ACTIVE: Cell<Allowed> = const { Cell::new(Allowed(Allowed::ALL)) };
+    static ACTIVE: Cell<Allowed> = const { Cell::new(Allowed(Allowed::ALL, None)) };
+}
+
+pub(crate) fn hand_capacity(arm: &str) -> usize {
+    let (standard, bulk) = ACTIVE.get().1.unwrap_or((4, 12));
+    match arm {
+        STACK => 16,
+        BULK => bulk,
+        _ => standard,
+    }
 }
 
 pub(crate) fn allowed(name: &str) -> bool {
@@ -110,6 +133,29 @@ mod tests {
     use super::*;
     use crate::plan::Job;
     use serde_json::json;
+
+    #[test]
+    fn capacity_profiles_do_not_leak_between_jobs() {
+        let job = Job::parse(r#"{"inserter_capacity_level":2}"#).unwrap();
+        assert!(!job.belts.input.stacked && !job.belts.output.stacked);
+        let arm = "fast-inserter";
+        let peak = crate::inserters::throughput(arm, "direct");
+        job.inserters.scope(|| {
+            assert!(!allowed(STACK));
+            assert_eq!(hand_capacity(arm), 2);
+            assert_eq!(hand_capacity(BULK), 4);
+            assert_eq!(crate::inserters::throughput(arm, "direct"), peak / 2.);
+        });
+        assert_eq!(hand_capacity(arm), 4);
+        assert_eq!(hand_capacity(BULK), 12);
+        for input in [
+            r#"{"inserter_capacity_level":8}"#,
+            r#"{"inserter_capacity_level":2,"inserters":["stack-inserter"]}"#,
+            r#"{"inserter_capacity_level":2,"belts":{"input":{"stacked":true}}}"#,
+        ] {
+            assert!(Job::parse(input).is_err());
+        }
+    }
 
     #[test]
     fn inserter_names_are_checked_against_the_game_profile() {

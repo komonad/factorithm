@@ -132,6 +132,9 @@ pub(super) fn usage(
             plan.melt_threshold
         ));
     }
+    if let Some(level) = plan.inserter_capacity_level {
+        lines.push(format!("机械臂运量加成 {level} 级 · 传送带单层输送"));
+    }
     let tech = plan
         .processes
         .iter()

@@ -254,6 +254,7 @@ pub struct Job {
     pub furnace_fuel: Option<String>,
     pub(crate) quality: crate::quality::Quality,
     pub(crate) inserters: crate::inserters::Allowed,
+    pub inserter_capacity_level: Option<u8>,
     #[serde(skip)]
     pub(crate) belts: crate::belts::Belts,
     #[serde(skip)]
@@ -530,8 +531,20 @@ impl Job {
         let caps = quantities(&mut data, "input_limits_s")?;
         let mut job: Job =
             serde_json::from_value(data).map_err(|e| format!("配置格式错误 · {e}"))?;
-        job.inserters.resolve(&job.game)?;
+        job.inserters
+            .resolve(&job.game, job.inserter_capacity_level)?;
         job.belts = crate::belts::Belts::parse(belts.as_ref(), profile(&job.game)?)?;
+        if job.inserter_capacity_level.is_some() {
+            for (role, side) in [
+                ("input", &mut job.belts.input),
+                ("output", &mut job.belts.output),
+            ] {
+                if belts.as_ref().is_some_and(|v| v[role]["stacked"] == true) {
+                    return Err("指定机械臂运量等级时需要使用单层传送带".into());
+                }
+                side.stacked = false;
+            }
+        }
         job.modules = crate::quality::Modules::parse(modules.as_ref(), job.quality.modules)?;
         for value in exact.values_mut() {
             *value /= whole(60);

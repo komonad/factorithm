@@ -125,6 +125,10 @@ local function commission(i,spec)
   local area=nil
   if cfg.array then position,area=array_position(i) end
   c.environment=environment(surface)
+  if spec.hand_limits then
+    c.environment.hand_limits={level=spec.hand_limits.level,ordinary=1+force.inserter_stack_size_bonus,
+      bulk=1+force.bulk_inserter_capacity_bonus,layers=1+force.belt_stack_size_bonus}
+  end
   if surface.planet or surface.platform then area=prepare_plot(surface,spec,position) end
   c.area=area
   local inv=game.create_inventory(1)
@@ -1068,6 +1072,14 @@ script.on_event(defines.events.on_tick,function(event)
       if not next(bonuses) then force.technologies[name.."-productivity"].level=level+1 end
     end
     assert(force.belt_stack_size_bonus==3 and force.bulk_inserter_capacity_bonus==11)
+    local limits=reference and reference.hand_limits
+    if limits then
+      force.inserter_stack_size_bonus=limits.ordinary-1
+      force.bulk_inserter_capacity_bonus=limits.bulk-1
+      force.belt_stack_size_bonus=limits.layers-1
+      assert(force.inserter_stack_size_bonus+1==limits.ordinary and
+        force.bulk_inserter_capacity_bonus+1==limits.bulk and force.belt_stack_size_bonus+1==limits.layers)
+    end
     if cfg.array then
       local a=cfg.array
       array_surface=prepare_surface(1,math.max(a.cols*a.dx,a.rows*a.dy),reference)

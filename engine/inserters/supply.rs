@@ -82,14 +82,6 @@ pub(crate) fn output(item: &str) -> &'static str {
     }
 }
 
-pub(crate) fn hand_capacity(arm: &str) -> usize {
-    match arm {
-        STACK => 16,
-        BULK => 12,
-        _ => 4,
-    }
-}
-
 pub(crate) fn speed(arm: &str, mode: &str) -> f64 {
     let rate = throughput(arm, mode);
     if allowed(STACK) {

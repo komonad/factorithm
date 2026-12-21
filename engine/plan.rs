@@ -77,6 +77,8 @@ impl Process {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Plan {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inserter_capacity_level: Option<u8>,
     pub(crate) belts: crate::belts::Belts,
     pub(crate) quality: crate::quality::Quality,
     pub(crate) modules: crate::quality::Modules,
@@ -228,6 +230,7 @@ fn solve_scope(mut scope: Scope<'_>, site: &str, layout: bool) -> Answer<(Plan, 
         issues.push("石矿回收需要集装机械臂，或开启允许剩余副产物并持续接走石矿".into());
     }
     let plan = Plan {
+        inserter_capacity_level: job.inserter_capacity_level,
         belts: job.effective_belts(),
         quality: job.quality,
         modules: job.modules,
