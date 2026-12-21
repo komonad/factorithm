@@ -4,6 +4,8 @@ use super::*;
 use crate::catalog::Rates;
 
 mod path;
+mod tips;
+pub(crate) use tips::trim as trim_tips;
 mod ports;
 pub(crate) use ports::{align, curved_meter, trim_edges};
 #[cfg(test)]

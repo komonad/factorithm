@@ -231,6 +231,16 @@ fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> 
             }
         }
     }
+    if !data().heating.contains(&plan.surface) && fabric::access::trim_tips(&mut result.b) > 0 {
+        let mut physical = report::estimate(&result.b, job, plan, &result.heating);
+        // Preserve fields supplied by specialized builders and the connected
+        // supply audit when refreshing the physical measurements.
+        if let (Some(row), Some(values)) =
+            (result.metrics.as_object_mut(), physical.as_object_mut())
+        {
+            row.append(values);
+        }
+    }
     result.b.check_belt_spans()?;
     crate::pipeline::check(&result.b, crate::pipeline::LIMIT)?;
     Ok(result)

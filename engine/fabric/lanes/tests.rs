@@ -92,6 +92,50 @@ fn mixed_row_accepts_an_interior_split_only_when_it_shortens_both_feeds_together
 }
 
 #[test]
+fn a_mixed_row_can_draw_from_the_far_end_without_a_splitter() {
+    let mut b = Board::default();
+    let start = P(4, 6);
+    for x in 4..=27 {
+        b.belt(P(x, 6), E).unwrap();
+        if x % 3 == 2 {
+            b.add(crate::inserters::LONG, P(x, 8), N, json!({}))
+                .unwrap();
+        }
+        b.belt(P(x, 7), E).unwrap();
+    }
+    b.reserved.insert(P(28, 6));
+    let mut draft = Draft {
+        b,
+        size: P(36, 12),
+        links: vec![],
+        offsets: vec![],
+    };
+    for (item, y, d) in [("iron-plate", 3, S), ("copper-plate", 9, N)] {
+        let from = P(32, y);
+        draft.b.belt(from, W).unwrap();
+        draft.links.push(Link {
+            from: Pin::new(from, W),
+            to: Pin::new(start, d),
+            item: item.into(),
+            rate: 0.5,
+        });
+    }
+    let change = Survey::new(&draft).unwrap().branch(start, [0, 1]).unwrap();
+    assert!(change.install(&mut draft));
+    let receive = draft.links[0].to;
+    assert!(receive.p.0 >= 28);
+    assert_eq!(draft.links[1].to.p, receive.p);
+    assert_eq!(draft.links[1].to.d, receive.d ^ 2);
+    assert!((4..=receive.p.0).all(|x| draft.b.get(P(x, 6)).unwrap().d == W));
+    assert!(!draft
+        .b
+        .entities
+        .iter()
+        .any(|e| e.name.ends_with("splitter")));
+    route(&mut draft.b, draft.size, &draft.links, 13).unwrap();
+}
+
+#[test]
 fn low_rate_does_not_guarantee_a_spare_lane() {
     for draft in [fixture(), with_hands(&[S, N]), with_hands(&[N])] {
         assert!(alternatives(&draft, 0).iter().all(|v| v.links[0].to.d != E));

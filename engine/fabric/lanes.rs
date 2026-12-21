@@ -361,13 +361,14 @@ pub(crate) fn alternatives(draft: &Draft, trial: usize) -> Vec<Draft> {
     let mut direct = None;
     let mut filtered = None;
     let mut branch = None;
+    let mut redirected = false;
     for (&p, incoming) in &survey.incoming {
         let &[a, z] = incoming.as_slice() else {
             continue;
         };
         if let Some(split) = survey.branch(p, [a, z]) {
             let candidate = branch.get_or_insert_with(|| draft.clone());
-            split.install(candidate);
+            redirected |= split.install(candidate);
         }
         let Some(options) = survey.options(p, [a, z], trial) else {
             continue;
@@ -386,6 +387,6 @@ pub(crate) fn alternatives(draft: &Draft, trial: usize) -> Vec<Draft> {
     direct
         .into_iter()
         .chain(filtered.filter(|v| v.b.tunnels.len() > draft.b.tunnels.len()))
-        .chain(branch.filter(|v| v.b.entities.len() > draft.b.entities.len()))
+        .chain(branch.filter(|_| redirected))
         .collect()
 }
