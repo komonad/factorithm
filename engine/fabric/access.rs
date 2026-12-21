@@ -157,6 +157,61 @@ struct Segment {
 }
 
 impl Segment {
+    /// A shortest walk on (tile, heading) can visit one tile in two
+    /// directions. Keep the legal prefix and restart before each excursion
+    /// away from the receiver, preserving the arrival heading at both cuts.
+    fn repair(self, b: &Board, set: &Contacts, size: P, bores: &Bores) -> Option<(Self, Edit)> {
+        if let Some(edit) = self.plan(b, set, size, bores) {
+            return Some((self, edit));
+        }
+        self.suffix(b, set, size, bores)
+    }
+
+    fn suffix(&self, b: &Board, set: &Contacts, size: P, bores: &Bores) -> Option<(Self, Edit)> {
+        let goal = self.end.before();
+        let mut cursor = self.start;
+        let mut departing = false;
+        let mut cuts = Vec::new();
+        let mut left = self.length;
+        while cursor.next() != self.end.p && left > 0 {
+            let p = cursor.next();
+            let e = b.get(p)?;
+            let exit = if e.attrs["type"] == "input" {
+                *set.mouths.get(&p)?
+            } else {
+                p
+            };
+            let next = Pin::new(exit, e.d);
+            let direct = p.distance(goal) + 1;
+            let away = next.next().distance(goal) > p.distance(goal);
+            if away && !departing && cursor.p != self.start.p && left > direct {
+                cuts.push((left - direct, direct, cursor));
+            }
+            departing = away;
+            left -= p.distance(exit) + 1;
+            cursor = next;
+        }
+        cuts.sort_by_key(|&(saving, distance, _)| (std::cmp::Reverse(saving), distance));
+        let mut best = None;
+        let mut saved = 0;
+        for (bound, _, pin) in cuts.into_iter().take(4) {
+            if bound <= saved {
+                break;
+            }
+            let Some(tail) = Self::trace(b, set, pin) else {
+                continue;
+            };
+            let Some(edit) = tail.plan(b, set, size, bores) else {
+                continue;
+            };
+            if tail.length - edit.length > saved {
+                saved = tail.length - edit.length;
+                best = Some((tail, edit));
+            }
+        }
+        best
+    }
+
     fn trace(b: &Board, set: &Contacts, start: Pin) -> Option<Self> {
         if !feeds(b, start.p, start.d) || set.fixed.contains(&start.next()) {
             return None;
@@ -235,7 +290,7 @@ pub(crate) fn shorten(b: &mut Board, size: P, prices: &Rates) -> usize {
             continue;
         };
 
-        let Some(edit) = run.plan(b, &set, size, &bores) else {
+        let Some((run, edit)) = run.repair(b, &set, size, &bores) else {
             continue;
         };
         bores.reserve(&edit);

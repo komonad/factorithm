@@ -32,6 +32,37 @@ fn loopback(b: &mut Board, row: i32, kind: &str, bore: bool) {
 }
 
 #[test]
+fn a_swing_past_the_receiving_row_can_be_cut_after_a_locked_prefix() {
+    let mut b = Board::default();
+    b.belt(P(2, 1), E).unwrap();
+    for y in 1..9 {
+        b.belt(P(3, y), S).unwrap();
+    }
+    for x in 3..9 {
+        b.belt(P(x, 9), E).unwrap();
+    }
+    b.belt(P(9, 9), N).unwrap();
+    b.underground(P(9, 8), P(9, 4), N, 1).unwrap();
+    for x in 9..=11 {
+        b.belt(P(x, 3), E).unwrap();
+    }
+    b.add("steel-chest", P(6, 3), N, json!({})).unwrap();
+    let set = Contacts::new(&b);
+    let run = Segment::trace(&b, &set, Pin::new(P(2, 1), E)).unwrap();
+    let (tail, edit) = run.suffix(&b, &set, SIZE, &Bores::index(&b)).unwrap();
+    assert_eq!(tail.start.p, P(3, 2));
+    assert_eq!(edit.length, 8);
+    assert_eq!(commit(&mut b, &[(tail, edit)], &set, &Rates::new()), 12);
+    assert_eq!(b.get(P(3, 2)).unwrap().d, S);
+    assert_eq!(b.get(P(3, 3)).unwrap().d, E);
+    assert_eq!(b.get(P(11, 3)).unwrap().d, E);
+    assert!(b.get(P(3, 9)).is_none());
+    assert_eq!(b.tunnels.len(), 1);
+    assert_eq!(b.tunnels[0].d, E);
+    b.check_belt_spans().unwrap();
+}
+
+#[test]
 fn two_lane_materials_keep_fixed_endpoints() {
     let mut b = Board::default();
     loopback(&mut b, 2, TURBO, false);
