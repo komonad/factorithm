@@ -14,7 +14,7 @@
 
 场地只有一边受限时，展开 **高级设置 → 布局条件**，把排布方式改为 **自适应（实验）**。沿进料方向的长度填在“进深”，接口所在边的长度填在“宽度”，不限的一项留空。[布局对照](https://factorithm.pages.dev/?gallery=layouts)可以查看同一条产线在不同地块上的排法。
 
-求解在浏览器本地运行。点击版本号可下载单文件离线版。已有蓝图可直接点 **预览蓝图**，粘贴交换串或打开 TXT 文件。详见[网页使用说明](docs/web.md)。
+求解在浏览器本地运行。点击版本号可下载单文件离线版，也可以在 [GitHub Releases](https://github.com/komonad/factorithm/releases/latest) 下载 Windows 命令行工具和示例。已有蓝图可直接点 **预览蓝图**，粘贴交换串或打开 TXT 文件。详见[网页使用说明](docs/web.md)。
 
 示例用 [Editor Extensions](https://mods.factorio.com/mod/EditorExtensions) 的永续接口供料和取货。接入基地时，按图中标注替换接口，并接通电网。
 
@@ -36,6 +36,14 @@
 
 [在线查看](https://factorithm.pages.dev/?example=science-legendary) · [蓝图串](docs/examples/science-legendary.txt) · [配置](examples/science-legendary.json) · [进深限制为 222 格](https://factorithm.pages.dev/?example=science-75-legendary) · [普通变电站方案 216 × 75](https://factorithm.pages.dev/?example=science-75)
 
+### 双车道长排
+
+[![28 台蓝瓶组装机共用一条双车道成品带](docs/examples/science-lines.png)](docs/examples/science-lines.png)
+
+同样的 222 × 71 格场地，选择排布整齐度后，28 台蓝瓶组装机连成一排。原料从两端进入，前 14 台在中点把产品侧装到另一条车道，后 14 台继续向同一条带出料。与[面积优先的方案](https://factorithm.pages.dev/?example=science-75-legendary)相比，最长塔排从 16 座增至 25 座，传送带多用 257 格，管道多用 206 格。
+
+[在线查看](https://factorithm.pages.dev/?example=science-lines) · [蓝图串](docs/examples/science-lines.txt) · [配置](examples/science-lines.json)
+
 ### 同一座六色工厂，三种场地
 
 [![相同比例的六色工厂，依次为限进深、限接口宽度和同时限制两边](docs/examples/science-sites.png)](docs/examples/science-sites.png)
@@ -43,10 +51,10 @@
 三张图沿用相同的产量、设备和增产科技，种子均为 49，各搜索 12 轮。从左到右依次为以下三种布局。
 
 - [129 × 126](https://factorithm.pages.dev/?example=science-legendary-depth)　只限进深 150 格。生产区分成 11 排，三张图里传送带最短。[蓝图串](docs/examples/science-legendary-depth.txt) · [配置](examples/science-legendary-depth.json)
-- [175 × 92](https://factorithm.pages.dev/?example=science-legendary-width)　只限接口宽度 122 格。8 排机器沿物流方向展开，接口侧还剩 30 格。[蓝图串](docs/examples/science-legendary-width.txt) · [配置](examples/science-legendary-width.json)
+- [156 × 103](https://factorithm.pages.dev/?example=science-legendary-width)　只限接口宽度 122 格。9 排生产区，接口侧还剩 19 格。最长一排有 34 台机器，旁边有 32 座连续的插件塔。[蓝图串](docs/examples/science-legendary-width.txt) · [配置](examples/science-legendary-width.json)
 - [148 × 114](https://factorithm.pages.dev/?example=science-legendary-box)　前两张都放不进 150 × 122 的地块。两边一起限制，求解器改排成 10 排，管道总长降到 1,542 格。[蓝图串](docs/examples/science-legendary-box.txt) · [配置](examples/science-legendary-box.json)
 
-预热 30 分钟后，三座工厂在 10 分钟内都交足了每种 144,000 个科技包。第一张图另做了一小时试产，每种取到 864,000 个。[实验数据与复现步骤](research/adaptive/README.md#约束方向与固定地块)
+预热 30 分钟后，三座工厂在 10 分钟内都交足了每种 144,000 个科技包。[实测条件和版本记录](docs/measurement.md#混带取料与场地限制)
 
 ### 三色电路
 
@@ -54,7 +62,7 @@
 
 **85 × 25**　输入铁板、铜板、塑料和硫酸。绿板和红板同时供应厂内下游和外部出口，每分钟可取走 4,800 块绿板、1,200 块红板和 600 块蓝板。
 
-进深只给 38 格时，[36 × 68 的方案](https://factorithm.pages.dev/?example=circuit-bus-depth)把铜线、绿板和红板改成纵排，处理器保留横排。占地从 2,125 格增加到 2,448 格，厂内传送带从 974 格缩短到 713 格。
+进深只给 38 格时，[36 × 68 的方案](https://factorithm.pages.dev/?example=circuit-bus-depth)把铜线、绿板和红板改成纵排，处理器保留横排。占地从 2,125 格增加到 2,448 格，厂内传送带从 974 格缩短到 774 格。
 
 [在线查看](https://factorithm.pages.dev/?example=circuit-bus) · [蓝图串](docs/examples/circuit-bus.txt) · [横排配置](examples/circuit-bus.json) · [横纵混排配置](examples/circuit-bus-depth.json)
 
