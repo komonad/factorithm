@@ -38,6 +38,7 @@ pub(crate) struct Floor {
     pub bands: Vec<Band>,
     pub nets: Vec<Net>,
     pub fluids: Vec<Vec<(usize, i32, i32)>>,
+    pub(super) conversions: super::fluids::Connections,
     pub pos: Vec<(i32, i32)>,
     pub gap: i32,
     pub outputs: Vec<(usize, Vec<(usize, i32)>)>,
@@ -169,6 +170,7 @@ impl Floor {
                 wire += v * n.weight;
             }
         }
+        wire += self.conversions.price(&self.cells, &self.pos);
         for bank in &mut self.supplies {
             wire += bank.score(&self.pos);
         }

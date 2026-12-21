@@ -215,6 +215,12 @@ fn fit(job: &mut Job, g: &Graph, trial: usize, r: &mut Stream) -> bool {
         "residual":if trial%4==1{"all"}else{"tight"},"collect":true
     });
     job.floor.extend(floor.as_object().unwrap().clone());
+    if !job.beacons && !crate::inserters::allowed(crate::board::STACK) && !sample::aligned(job) {
+        let dense = trial % 4 != 1;
+        let floor = json!({"contour":dense, "align":dense && trial.is_multiple_of(2),"gap":r.choose(&[2,3,3,4]),"aisle":r.choose(&[3,4,4]),"spines":r.choose(&[0.5,1.,1.65]),"inset":0.15,"locality":0.94,
+        "trunk":r.choose(&[6.,10.,14.]),"residual":"tight","inlet_reserve":0.07,"source_capacity":14.,"source_saving":3.});
+        job.floor.extend(floor.as_object().unwrap().clone());
+    }
     if broad {
         job.floor.insert("frontage".into(), json!(true));
         job.floor.insert("restarts".into(), json!(1));

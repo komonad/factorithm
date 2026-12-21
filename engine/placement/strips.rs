@@ -227,7 +227,11 @@ pub(super) fn initial(
     let mut length = 0i64;
     for &id in &t.shelves {
         let h = dims[id].height;
-        span[id] = if f.contour {
+        span[id] = if f.contour && !job.beacons && !crate::inserters::allowed(crate::board::STACK) {
+            ((h + f.aisle) as usize)
+                .div_ceil((14 + f.aisle) as usize)
+                .max(1)
+        } else if f.contour {
             ((h + 3) as f64 / pitch as f64).round_ties_even().max(1.) as usize
         } else if h > 11 {
             ((h + f.aisle + 7 + f.aisle) / (8 + f.aisle)) as usize
@@ -440,7 +444,11 @@ pub(super) fn initial(
         levels[j] = band.iter().map(|&i| dims[i].height).max().unwrap_or(7);
         let rank = |i: usize| {
             if g.blocks[i].kind == "fluid" {
-                -100.
+                if !job.beacons && !crate::inserters::allowed(crate::board::STACK) {
+                    100.
+                } else {
+                    -100.
+                }
             } else {
                 -distance[i].depth
             }

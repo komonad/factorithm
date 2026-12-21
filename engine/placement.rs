@@ -19,6 +19,7 @@ mod contour;
 mod estimate;
 pub(crate) mod explore;
 mod feeds;
+mod fluids;
 mod jitter;
 mod junction;
 mod manifold;

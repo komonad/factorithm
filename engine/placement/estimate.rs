@@ -91,6 +91,11 @@ pub(super) fn improve(
         spines: hundredths(settings.spines),
         ..Default::default()
     };
+    if !crate::inserters::allowed(crate::board::STACK)
+        && plan.processes.iter().all(|op| !op.beacons)
+    {
+        model.conversions = super::fluids::Connections::build(plan, g, 1. + settings.spines * 2.);
+    }
     let mut arms = BTreeMap::<(&str, u64), Vec<usize>>::new();
     let mut supplied = BTreeMap::<&str, super::supply::Transport>::new();
     for &a in &g.supply {
