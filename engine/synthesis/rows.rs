@@ -279,7 +279,7 @@ fn inputs(
     Some(exposed.into())
 }
 
-pub(super) fn fluid_machine(
+pub(crate) fn fluid_machine(
     b: &mut Board,
     plan: &Plan,
     step: usize,
@@ -287,9 +287,24 @@ pub(super) fn fluid_machine(
     d: u8,
     manage: bool,
 ) -> Option<()> {
+    oriented_machine(b, plan, step, p, d, false, manage)
+}
+
+pub(crate) fn oriented_machine(
+    b: &mut Board,
+    plan: &Plan,
+    step: usize,
+    p: P,
+    d: u8,
+    mirror: bool,
+    manage: bool,
+) -> Option<()> {
     let op = &plan.processes[step];
-    b.machine(op, p, d).ok()?;
-    for socket in fluid_sockets(&op.machine, &op.recipe, d).ok()? {
+    let id = b.machine(op, p, d).ok()?;
+    if mirror {
+        b.entities[id].attrs["mirror"] = json!(true);
+    }
+    for socket in b.entities[id].sockets().ok()? {
         let k = socket.fluid;
         let mut q = p + P(socket.dx, socket.dy);
         if b.openings.insert(q, k.clone()).is_some_and(|old| old != k) {
@@ -342,6 +357,117 @@ fn pads(points: impl Iterator<Item = i32>, center: i32, y: i32) -> Vec<P> {
 }
 
 impl Order<'_> {
+    /// Solid inputs cross the output belt by long inserter. Every machine
+    /// presents its liquid inlet to a single continuous rear manifold.
+    fn manifold(&self) -> Option<Block> {
+        let op = &self.plan.processes[self.step];
+        let db = data();
+        if op.beacons
+            || op.outputs.len() != 1
+            || db.is_fluid(self.item)
+            || self.plan.belts.input.stacked
+            || !crate::inserters::allowed(crate::inserters::LONG)
+        {
+            return None;
+        }
+        let inputs = op
+            .inputs
+            .iter()
+            .filter(|(k, _)| !db.is_fluid(k))
+            .map(|(k, q)| (k.as_str(), *q * self.runs))
+            .collect::<Vec<_>>();
+        if !(1..=2).contains(&inputs.len()) || inputs.len() + 1 != op.inputs.len() {
+            return None;
+        }
+        let side = db.machines[&op.machine].size;
+        if side < 3 || side % 2 == 0 {
+            return None;
+        }
+        let count = ((self.runs * self.policy.margin / op.capacity(0) - EPS).ceil() as i32).max(1);
+        if !(2..=256).contains(&count) {
+            return None;
+        }
+        let span = side * count;
+        let qty = inputs.iter().map(|t| t.1).sum::<f64>();
+        let limit = inputs.iter().map(|t| db.stack(t.0)).min()?;
+        let allowance = self.policy.hand_use * if inputs.len() == 2 { 0.7 } else { 1. };
+        if !crate::inserters::long_feed(qty * self.policy.margin / count as f64 / allowance, limit)
+            || inputs
+                .iter()
+                .any(|(k, q)| *q > db.belt_rate(k) * if inputs.len() == 1 { 1. } else { 0.5 } + EPS)
+        {
+            return None;
+        }
+        let mut c = Block::new("row", self.step);
+        let mut centers = Vec::new();
+        let mut drops = Vec::new();
+        for i in 0..count {
+            let x = i * side;
+            let p = P(x + side / 2, side / 2);
+            let mirror = i + 1 == count;
+            oriented_machine(&mut c.cell.board, self.plan, self.step, p, S, mirror, false)?;
+            centers.push(p);
+            let pickup = P(x, -1);
+            c.cell
+                .board
+                .add(crate::inserters::LONG, pickup, N, json!({}))
+                .ok()?;
+            for &(k, _) in &inputs {
+                c.cell.board.tag(pickup, k);
+            }
+            let pads = weave::pads(&c.cell.board, x + 1..x + side, x + side / 2, -1);
+            let n = hands::transfer(
+                &mut c.cell.board,
+                &pads,
+                N,
+                self.item,
+                self.rate / count as f64,
+                self.policy,
+                Some(self.plan),
+            )?;
+            drops.extend(pads[..n].iter().map(|p| p.0));
+        }
+        let b = &mut c.cell.board;
+        let (liquid, sites) = b.terminals.first_key_value()?;
+        if b.terminals.len() != 1
+            || sites.len() != count as usize
+            || sites.iter().any(|p| p.1 != side)
+        {
+            return None;
+        }
+        let lo = sites.iter().map(|p| p.0).min()?;
+        let hi = sites.iter().map(|p| p.0).max()?;
+        let fluid = liquid.clone();
+        for x in lo..=hi {
+            b.pipe(P(x, side), &fluid).ok()?;
+        }
+        let end = weave::collect(b, -2, self.item, drops).ok()?;
+        c.outlet(self.item, self.rate, Pin::new(end, E));
+        let first = if inputs.len() == 1 { 0 } else { -1 };
+        for (i, &(k, q)) in inputs.iter().enumerate() {
+            let d = if inputs.len() == 1 { E } else { [N, S][i] };
+            c.inlet(
+                k,
+                q,
+                Pin::new(P(first, -3), d),
+                inputs.len() == 1 && q > db.belt_rate(k) * 0.5 + EPS,
+            );
+        }
+        for x in first..span - side + 1 {
+            c.cell.board.belt(P(x, -3), E).ok()?;
+            for &(k, _) in &inputs {
+                c.cell.board.tag(P(x, -3), k);
+            }
+        }
+        c.cell.board.reserved.insert(P(span - side + 1, -3));
+        c.cell.services.push(Service {
+            step: self.step,
+            required: self.runs,
+            centers,
+        });
+        c.details = json!({"item":self.item,"recipe":op.recipe,"rate":self.rate,"manifold":fluid,"count":count});
+        c.finish().ok()
+    }
     fn pitch(&self, size: i32, tracks: &[Track<'_>]) -> i32 {
         let op = &self.plan.processes[self.step];
         let inlet = op.inputs.keys().any(|k| data().is_fluid(k));
@@ -487,6 +613,11 @@ impl Order<'_> {
     }
 
     fn select(&self) -> Option<Block> {
+        if self.policy.shared && self.policy.variant % 3 != 2 {
+            if let Some(row) = self.manifold() {
+                return Some(row);
+            }
+        }
         self.with_feeds(None)
     }
 

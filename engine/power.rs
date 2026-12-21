@@ -397,6 +397,20 @@ fn construction_sites(size: P, mut sites: Vec<P>) -> Answer<Vec<P>> {
     Ok(ports)
 }
 
+// An inserter's two lateral pads reuse the same service strip. A gap
+// against a production machine is preferable to an open routing channel.
+fn frontage(b: &Board, p: P) -> usize {
+    let mut alongside = false;
+    let mut machine = false;
+    for (d, q) in p.neighbors().into_iter().enumerate() {
+        if let Some(e) = b.get(q) {
+            machine |= !e.recipe.is_empty();
+            alongside |= e.name.ends_with("inserter") && usize::from(e.d % 2) != d % 2;
+        }
+    }
+    2 * usize::from(alongside) + usize::from(machine)
+}
+
 fn cover(b: &mut Board, size: P, grid: &Grid, bounds: Option<(P, P)>) -> Answer<Vec<(P, usize)>> {
     let (mut lo, mut hi) = bounds.unwrap_or((P(0, 0), size));
     let left = grid.spec.size / 2;
@@ -450,10 +464,15 @@ fn cover(b: &mut Board, size: P, grid: &Grid, bounds: Option<(P, P)>) -> Answer<
             let n = sites[&p].iter().filter(|&&i| active[i]).count();
             let aligned = grid.align != "free" && (xs.contains(&p.0) || ys.contains(&p.1));
             let tied = nodes.iter().any(|(q, _)| grid.linked(*q, p));
+            let fit = if grid.align == "adaptive" && grid.spec.size == 1 {
+                frontage(b, p)
+            } else {
+                0
+            };
             (
                 n > 0,
                 (p - lo).inside(hi - lo),
-                6 * n + usize::from(aligned) * 2 + usize::from(tied),
+                6 * n + usize::from(aligned) * 2 + usize::from(tied) + fit * 2,
                 aligned,
                 tied,
                 Reverse(p),
@@ -744,6 +763,12 @@ pub fn install(b: &mut Board, size: P, job: &Job, surface: &str) -> Answer<()> {
             &grid,
             data().lightning.get(surface).copied(),
         );
+        if grid.align == "adaptive"
+            && grid.spec.size == 1
+            && !data().lightning.contains_key(surface)
+        {
+            compact::reconnect(b, size, bounds, &grid);
+        }
     }
     if socket.is_none() && external_source(b).is_none() {
         extend_to_edge(b, size, &grid)?;
@@ -753,6 +778,52 @@ pub fn install(b: &mut Board, size: P, job: &Job, surface: &str) -> Answer<()> {
 
 fn within(p: P, q: P, reach: i32) -> bool {
     (p.0 - q.0).abs().max((p.1 - q.1).abs()) <= reach
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn regrid(b: &mut Board, size: P, job: &Job, points: &[(i32, i32)]) -> Answer<()> {
+    let grid = Grid::parse(job)?;
+    if grid.spec.size != 1 || grid.align != "adaptive" || points.is_empty() {
+        return Err("选址实验需要单格自适应电杆".into());
+    }
+    let removed = b
+        .entities
+        .iter()
+        .filter_map(|e| (e.name == grid.name).then_some(e.pos))
+        .collect::<BTreeSet<_>>();
+    b.wires.retain(|w| w[1] != 5 || w[3] != 5);
+    if b.wires.iter().any(|&[a, _, z, _]| {
+        removed.contains(&b.entities[a - 1].pos) || removed.contains(&b.entities[z - 1].pos)
+    }) {
+        return Err("电杆带有电路信号连接".into());
+    }
+    let delta = b.bounds().0;
+    b.remove_unwired(&removed);
+    let mut nodes = Vec::new();
+    for &(x, y) in points {
+        if !P(x, y).inside(size) {
+            return Err("选址越界".into());
+        }
+        let p = P(x, y) + delta;
+        if !free(b, size, p, 1) {
+            return Err(format!("选址冲突 {p:?}"));
+        }
+        grid.put(b, &mut nodes, p)?;
+    }
+    let supplied = nodes
+        .iter()
+        .flat_map(|v| grid.serve(v.0))
+        .collect::<BTreeSet<_>>();
+    for e in b.entities.iter().filter(|e| e.electrical()) {
+        if !e.tiles().any(|p| supplied.contains(&p)) {
+            return Err(format!("未供电 {} {:?}", e.name, e.pos));
+        }
+    }
+    grid.tree(b, size, &mut nodes)?;
+    if nodes.len() != points.len() {
+        return Err("电网需要额外的中继".into());
+    }
+    Ok(())
 }
 
 #[test]

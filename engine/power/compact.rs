@@ -4,6 +4,8 @@ use super::{clearance::Clearance, Board, Grid, P, POLE};
 use crate::board::{rect, square};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+#[path = "compact/exchange.rs"]
+mod exchange;
 
 #[derive(Clone, Copy)]
 struct Box2 {
@@ -223,7 +225,8 @@ pub(super) fn relocate(
                     .filter(|&&j| p.0 == points[j].0 || p.1 == points[j].1)
                     .count();
                 let (both, shared) = axes.benefit(&points, p);
-                (axial, both, shared)
+                let fit = if side == 1 { super::frontage(b, p) } else { 0 };
+                (fit, axial, both, shared)
             };
             let incumbent = score(old);
             let mut best = (Reverse(slack), incumbent, Reverse(0), old);
@@ -244,7 +247,11 @@ pub(super) fn relocate(
                 } else {
                     score(p)
                 };
-                if extent == slack && (alignment.0 < incumbent.0 || alignment.1 < incumbent.1) {
+                if extent == slack
+                    && (alignment.0 < incumbent.0
+                        || (alignment.0 == incumbent.0
+                            && (alignment.1 < incumbent.1 || alignment.2 < incumbent.2)))
+                {
                     continue;
                 }
                 let trial = (Reverse(extent), alignment, Reverse(p.square(old)), p);
@@ -302,6 +309,193 @@ pub(super) fn relocate(
             b.entities[id].pos = p;
             b.occ.extend(square(p, side).map(|q| (q, id)));
         }
+    }
+}
+
+/// Check reachability without the old pole. A replacement needs access
+/// to each remaining component, not necessarily the same wire endpoints.
+fn islands(i: usize, edges: &[Vec<usize>], points: &[Option<P>]) -> Vec<Vec<usize>> {
+    let mut visited = vec![false; points.len()];
+    visited[i] = true;
+    let mut groups = Vec::new();
+    for &start in &edges[i] {
+        if points[start].is_none() || visited[start] {
+            continue;
+        }
+        let mut group = Vec::new();
+        let mut queue = vec![start];
+        visited[start] = true;
+        while let Some(j) = queue.pop() {
+            group.push(j);
+            for &k in &edges[j] {
+                if points[k].is_some() && !visited[k] {
+                    queue.push(k);
+                    visited[k] = true;
+                }
+            }
+        }
+        groups.push(group);
+    }
+    groups
+}
+
+pub(super) fn reconnect(b: &mut Board, size: P, bounds: (P, P), grid: &Grid) {
+    let mut points = b
+        .entities
+        .iter()
+        .filter_map(|e| (e.name == grid.name).then_some(Some(e.pos)))
+        .collect::<Vec<_>>();
+    if points.len() < 2 || points.len() > 1024 {
+        return;
+    }
+    let body = Box2 {
+        lo: bounds.0,
+        hi: bounds.1,
+    };
+    let mut loads = b
+        .entities
+        .iter()
+        .filter(|e| e.electrical())
+        .map(|e| {
+            let (lo, hi) = grid.window(e);
+            let locations = Box2 { lo, hi };
+            Demand {
+                locations,
+                count: points
+                    .iter()
+                    .flatten()
+                    .filter(|&&p| locations.contains(p))
+                    .count(),
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut fixed = BTreeSet::new();
+    for &[a, u, z, v] in &b.wires {
+        if u != 5 || v != 5 {
+            fixed.insert(b.entities[a - 1].pos);
+            fixed.insert(b.entities[z - 1].pos);
+        }
+    }
+    for t in b.tunnels.iter().filter(|t| t.layer != 3) {
+        if t.inside().filter_map(|p| b.get(p)).all(|e| e.is_pole()) {
+            if let Some(p) = t.inside().find(|&p| b.get(p).is_some()) {
+                fixed.insert(p);
+            }
+        }
+    }
+    let original = points.iter().flatten().copied().collect::<Vec<_>>();
+    let mut edges = vec![Vec::new(); points.len()];
+    for (i, &p) in original.iter().enumerate() {
+        for (j, &q) in original[..i].iter().enumerate() {
+            if grid.linked(p, q) {
+                edges[i].push(j);
+                edges[j].push(i);
+            }
+        }
+    }
+    let mut used = original.iter().copied().collect::<BTreeSet<_>>();
+    let mut order = (0..points.len()).collect::<Vec<_>>();
+    order.sort_by_key(|&i| super::frontage(b, original[i]));
+    let r = grid.spec.reach as i32;
+    for pass in 0..2 {
+        for &i in &order {
+            let Some(old) = points[i] else { continue };
+            if fixed.contains(&old) || edges[i].is_empty() {
+                continue;
+            }
+            let mut limits = Box2 {
+                lo: P(1, 0),
+                hi: P(size.0 - 1, size.1),
+            };
+            let mut essential = false;
+            for demand in &loads {
+                if demand.count == 1 && demand.locations.contains(old) {
+                    essential = true;
+                    limits.intersect(demand.locations);
+                }
+            }
+            let grade = super::frontage(b, old);
+            if essential && grade >= 2 {
+                continue;
+            }
+            let groups = islands(i, &edges, &points);
+            let mut selection = None;
+            if essential || groups.len() > 1 {
+                if grade >= 2 || pass > 0 {
+                    continue;
+                }
+                if !essential {
+                    limits.intersect(Box2 {
+                        lo: old - P(r, r),
+                        hi: old + P(r + 1, r + 1),
+                    });
+                }
+                let extra = body.extra(old, 1);
+                selection = rect(limits.lo, limits.hi)
+                    .filter(|&p| !used.contains(&p) && super::free(b, size, p, 1))
+                    .filter(|&p| body.extra(p, 1).iter().zip(extra).all(|(q, z)| *q <= z))
+                    .filter(|&p| super::frontage(b, p) > grade)
+                    .filter(|&p| {
+                        groups
+                            .iter()
+                            .all(|g| g.iter().any(|&j| grid.linked(p, points[j].unwrap())))
+                    })
+                    .max_by_key(|&p| {
+                        let aligned = points
+                            .iter()
+                            .flatten()
+                            .filter(|&&q| (p.0 == q.0 || p.1 == q.1) && grid.linked(p, q))
+                            .count();
+                        (super::frontage(b, p), aligned, Reverse(p.square(old)))
+                    });
+                if selection.is_none() {
+                    continue;
+                }
+            }
+            used.remove(&old);
+            for j in std::mem::take(&mut edges[i]) {
+                edges[j].retain(|&q| q != i);
+            }
+            points[i] = selection;
+            for demand in &mut loads {
+                demand.count -= usize::from(demand.locations.contains(old));
+                demand.count +=
+                    usize::from(selection.is_some_and(|p| demand.locations.contains(p)));
+            }
+            if let Some(p) = selection {
+                used.insert(p);
+                for (j, q) in points.iter().enumerate() {
+                    if i != j && q.is_some_and(|q| grid.linked(p, q)) {
+                        edges[i].push(j);
+                        edges[j].push(i);
+                    }
+                }
+            }
+        }
+        order.reverse();
+    }
+    exchange::improve(b, size, &body, grid, &loads, &fixed, &mut used);
+    if used.len() == original.len() && original.iter().all(|p| used.contains(p)) {
+        return;
+    }
+    let mut trial = b.clone();
+    trial.wires.retain(|w| w[1] != 5 || w[3] != 5);
+    let mut removed = BTreeSet::new();
+    removed.extend(original.into_iter().filter(|p| !used.contains(p)));
+    trial.remove_unwired(&removed);
+    for &p in &used {
+        if trial.get(p).is_none() && grid.add_pole(&mut trial, p).is_err() {
+            return;
+        }
+    }
+    let mut nodes = trial
+        .entities
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| (e.name == grid.name).then_some((e.pos, i)))
+        .collect::<Vec<_>>();
+    if grid.tree(&mut trial, size, &mut nodes).is_ok() && nodes.len() == used.len() {
+        *b = trial;
     }
 }
 
@@ -439,6 +633,36 @@ mod tests {
             supply: 9.,
             reach: 18.,
             size: 2,
+        }
+    }
+
+    #[test]
+    fn a_single_tile_pole_can_use_an_arm_pad_and_reconnect() {
+        let job = crate::plan::Job::parse(r#"{"power":{"pole":"medium-electric-pole"}}"#).unwrap();
+        let grid = Grid::parse(&job).unwrap();
+        let mut b = Board::default();
+        let mut nodes = Vec::new();
+        for x in [4, 7, 12, 16] {
+            b.add("fast-inserter", P(x, 4), N, json!({})).unwrap();
+        }
+        for p in [P(5, 2), P(9, 2), P(14, 2)] {
+            grid.put(&mut b, &mut nodes, p).unwrap();
+        }
+        let size = P(21, 9);
+        grid.tree(&mut b, size, &mut nodes).unwrap();
+        reconnect(&mut b, size, (P(1, 0), P(20, 8)), &grid);
+        let poles = b
+            .entities
+            .iter()
+            .filter(|e| e.is_pole())
+            .collect::<Vec<_>>();
+        assert!(poles.len() <= 2);
+        assert!(poles.iter().all(|e| super::super::frontage(&b, e.pos) >= 2));
+        assert_eq!(b.wires.len() + 1, poles.len());
+        for e in b.entities.iter().filter(|e| e.electrical()) {
+            assert!(poles
+                .iter()
+                .any(|p| grid.choices(e).any(|site| p.pos == site)));
         }
     }
 

@@ -24,7 +24,10 @@ mod island;
 mod lower;
 mod plane;
 mod rows;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use rows::oriented_machine;
 mod sharing;
+mod transfer_rows;
 mod upstream;
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -5,10 +5,11 @@ fn main() -> io::Result<()> {
     let evaluate = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [] => fbg_core::floor_model,
         [mode] if mode == "--quote" => fbg_core::floor_quote,
+        [mode] if mode == "--compose" => fbg_core::compose,
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "floor-model [--quote]",
+                "floor-model [--quote|--compose]",
             ))
         }
     };

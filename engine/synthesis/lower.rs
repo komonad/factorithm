@@ -430,6 +430,34 @@ impl Builder {
             let n = ((op.runs_s * policy.margin / op.capacity(policy.towers) - EPS).ceil()
                 as usize)
                 .max(1);
+            // A joint row can share edge pipes only when both sockets
+            // carry the same fluid after choosing each local orientation.
+            if n > 1 && !op.beacons && op.outputs.len() > 1 && policy.shared && n <= 64 {
+                let side = data().machines[&op.machine].size;
+                let span = side * n as i32;
+                let front = crate::weave::Front::uniform(N, side, n);
+                let options = front.variants(op, 1)?;
+                if let Some(block) = options
+                    .into_iter()
+                    .filter(|f| f.width(side) == span)
+                    .find_map(|f| {
+                        let mut b = Block::new("fluid", step);
+                        let centers = f.install(&mut b.cell.board, op, 1, true).ok()?;
+                        crate::fabric::check_fluids(&b.cell.board, P(span, side + 2)).ok()?;
+                        b.cell.services.push(Service {
+                            step,
+                            required: op.runs_s,
+                            centers,
+                        });
+                        b.finish().ok()
+                    })
+                {
+                    if job.max_depth.is_none_or(|w| block.cell.size.0 <= w) {
+                        self.add(block, true);
+                        continue;
+                    }
+                }
+            }
             for _ in 0..n {
                 let mut b = Block::new("fluid", step);
                 rows::fluid_machine(&mut b.cell.board, plan, step, P(0, 0), N, true)
@@ -607,6 +635,11 @@ impl Supply<'_> {
         self.rows
             .entry(q.to_bits())
             .or_insert_with(|| {
+                if let Some(b) =
+                    transfer_rows::select(self.plan, self.policy, self.step, self.item, q)
+                {
+                    return Some(b);
+                }
                 if let Some(feed) = self.policy.contact.as_deref() {
                     if let Some(row) =
                         coupled::select(self.plan, self.policy, self.step, self.item, q, feed)
@@ -1216,6 +1249,69 @@ pub(crate) fn row_moves(job: &Job, plan: &Plan, trial: usize) -> Answer<Vec<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_layer_lines_share_manifolds_and_transfer_intermediates() {
+        let mut job = Job::parse(include_str!("../../research/lowtech/plates.json")).unwrap();
+        job.design.insert("objective".into(), json!("cost"));
+        let plan = crate::plan::for_layout(&job).unwrap();
+        job.inserters
+            .scope(|| {
+                job.quality.build(job.modules, || {
+                    crate::inserters::supply(&plan, || {
+                        let g = lower(&job, &plan, 0)?;
+                        let row = |recipe: &str| {
+                            g.blocks
+                                .iter()
+                                .find(|b| {
+                                    b.cell
+                                        .services
+                                        .iter()
+                                        .any(|s| plan.processes[s.step].recipe == recipe)
+                                })
+                                .unwrap()
+                        };
+                        let refineries = &row("advanced-oil-processing").cell;
+                        let mut facing = refineries
+                            .board
+                            .entities
+                            .iter()
+                            .filter(|e| e.name == "oil-refinery")
+                            .collect::<Vec<_>>();
+                        facing.sort_by_key(|e| e.pos.0);
+                        assert_eq!(facing.len(), 9);
+                        assert!(facing.windows(2).all(|pair| {
+                            let (a, b) = (pair[0], pair[1]);
+                            b.pos - a.pos == P(5, 0)
+                                && (a.attrs["mirror"] == true) != (b.attrs["mirror"] == true)
+                        }));
+                        let plastic = &row("plastic-bar").cell;
+                        assert_eq!(plastic.size.0, 3 * plastic.count as i32);
+                        let gas = &plastic.board.pipes["petroleum-gas"];
+                        assert!(gas.iter().all(|p| p.1 == gas[0].1));
+                        assert_eq!(gas.len(), plastic.count * 3 - 4);
+                        let chain = &row("processing-unit").cell;
+                        assert_eq!(
+                            chain
+                                .services
+                                .iter()
+                                .map(|s| s.centers.len())
+                                .collect::<Vec<_>>(),
+                            [12, 8, 8]
+                        );
+                        assert_eq!(chain.board.tunnels.len(), 4);
+                        assert!(!chain.inputs.iter().any(|f| matches!(
+                            f.name.as_str(),
+                            "copper-cable" | "electronic-circuit"
+                        )));
+                        assert_eq!(chain.board.pipes["sulfuric-acid"].len(), 32);
+                        assert_eq!(crate::fabric::express_lane_capacity("iron-plate"), 3.75);
+                        Ok(())
+                    })
+                })
+            })
+            .unwrap();
+    }
 
     #[test]
     fn resizing_one_face_keeps_all_external_rates_and_every_sibling() {
