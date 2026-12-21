@@ -4,6 +4,18 @@ use super::{strips, topology::Origin, Answer, Graph, Job, Outline, Plan, Setting
 use crate::{board::Flow, plan, search, synthesis};
 use serde_json::{json, Value};
 
+fn intake(p: &super::Placement) -> Value {
+    let mut items = std::collections::BTreeMap::<&str, Vec<f64>>::new();
+    for (pos, name, out) in &p.b.ports {
+        if !out {
+            if let Some(&flow) = p.b.feeder_load.get(pos) {
+                items.entry(name).or_default().push(flow / 240.);
+            }
+        }
+    }
+    json!(items)
+}
+
 fn xy(p: P) -> [i32; 2] {
     [p.0, p.1]
 }
@@ -93,6 +105,7 @@ fn snapshot(job: &Job, plan: &Plan, mut g: Graph, trial: usize) -> Answer<Value>
                 .map(|(k, v)| (k, v.iter().copied().map(xy).collect::<Vec<_>>()))
                 .collect::<std::collections::BTreeMap<_, _>>());
             model["placed_size"] = json!(xy(p.size));
+            model["intake"] = intake(&p);
             model["reserve"] = json!(super::contention::reserve(&g));
             model["coverage"] = crate::towers::quote(job, plan, trial, &g, &p);
             model["links"] = json!(p
@@ -139,7 +152,7 @@ fn quote(
         "wire":wire, "internal":internal, "length":wire+internal,
         "size":xy(p.size), "links":p.links.len(),"blocked":blocked,
         "coverage":coverage, "by_item":by_item,
-        "reserve": super::contention::reserve(graph)
+        "reserve": super::contention::reserve(graph), "intake":intake(p)
     })
 }
 
