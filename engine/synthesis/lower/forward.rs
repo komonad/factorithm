@@ -21,7 +21,13 @@ struct Continuation<'a> {
 fn tail(cell: &Cell, start: Pin) -> Option<(Pin, f64)> {
     let b = &cell.board;
     let mut p = start.p;
-    let mut cap = 240f64;
+    let mut cap = cell
+        .inputs
+        .iter()
+        .filter(|f| f.pin.p == start.p)
+        .map(|f| data().belt_rate(&f.name))
+        .fold(240f64, f64::min);
+    let secondary = cap * crate::inserters::tiers().auxiliary_fraction();
     let mut seen = BTreeSet::new();
     let mut touched = false;
     while seen.insert(p) {
@@ -30,7 +36,7 @@ fn tail(cell: &Cell, start: Pin) -> Option<(Pin, f64)> {
             return None;
         }
         if e.name.starts_with("express-") {
-            cap = cap.min(180.)
+            cap = cap.min(secondary)
         }
         for q in p.neighbors() {
             if let Some(arm) = b.get(q).filter(|u| u.name.ends_with("inserter")) {

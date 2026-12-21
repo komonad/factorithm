@@ -144,7 +144,11 @@ fn partition(items: &[Stream]) -> Answer<Vec<Vec<Stream>>> {
     let mut tracks: Vec<Vec<Stream>> = Vec::new();
     for item in order {
         let dest = tracks.iter_mut().enumerate().find(|(i, track)| {
-            let scale = if *i == 0 { 1.0 } else { 0.75 };
+            let scale = if *i == 0 {
+                1.0
+            } else {
+                crate::inserters::tiers().auxiliary_fraction()
+            };
             track.len() == 1
                 && track
                     .iter()
@@ -154,7 +158,11 @@ fn partition(items: &[Stream]) -> Answer<Vec<Vec<Stream>>> {
         if let Some((_, v)) = dest {
             v.push(item);
         } else {
-            let scale = if tracks.is_empty() { 1.0 } else { 0.75 };
+            let scale = if tracks.is_empty() {
+                1.0
+            } else {
+                crate::inserters::tiers().auxiliary_fraction()
+            };
             if item.rate > db.belt_rate(&item.name) * scale + EPS {
                 return Err("进料超过单行带宽".into());
             }

@@ -22,15 +22,14 @@ fn choose(mode: &str, loads: &[(&str, f64)], available: usize, policy: &Policy) 
     }
     let mixed = loads.len() > 1;
     let mut best = None;
-    for (arm, cap, price) in [
-        (BULK, 12, 4),
-        (STACK, 16, 9),
-        ("fast-inserter", 3, 2),
-        ("inserter", 3, 1),
-    ] {
+    for (arm, price) in [(BULK, 4), (STACK, 9), ("fast-inserter", 2), ("inserter", 1)] {
+        let cap = crate::inserters::hand_capacity(arm);
+        let economical = policy.objective == "cost" && !crate::inserters::allowed(STACK);
         if !crate::inserters::allowed(arm)
             || (mixed && arm == STACK)
-            || (mode == "extract" && arm != crate::inserters::output(loads.first()?.0))
+            || (mode == "extract"
+                && !economical
+                && arm != crate::inserters::output(loads.first()?.0))
         {
             continue;
         }

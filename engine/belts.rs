@@ -36,15 +36,16 @@ impl Tiers {
         self.iter().next().expect("nonempty belt selection")
     }
 
-    // Routing layers 1 and 7 describe the main and auxiliary tracks. Fixed
-    // two-track cells reserve at most three quarters of a main track for
-    // their auxiliary flow. A slower track cannot support that reservation.
     pub fn secondary(self) -> Option<BeltTier> {
-        let mut iter = self.iter();
-        let main = iter.next()?;
-        let aux = iter.next()?;
+        self.iter().nth(1)
+    }
+    /// Layers 1 and 7 map to the two fastest permitted belt types.
+    /// Single-tier layouts can time-share the surface but cannot braid.
+    pub fn auxiliary_fraction(self) -> f64 {
         let db = crate::catalog::data();
-        (db.belts[aux.key].speed >= 0.75 * db.belts[main.key].speed).then_some(aux)
+        self.secondary().map_or(0.75, |aux| {
+            db.belts[aux.key].speed / db.belts[self.primary().key].speed
+        })
     }
     pub fn physical(self, logical: BeltTier) -> BeltTier {
         match logical.layer {

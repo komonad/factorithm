@@ -40,8 +40,22 @@ fn tracks<'a>(
                 tracks.clear();
                 break;
             }
-            let factor = if i == 0 { 1. } else { 0.75 };
-            let ceiling = |k: &str| factor * limit.min(data().belt_rate(k) * 0.5);
+            let factor = if i == 0 {
+                1.
+            } else {
+                crate::inserters::tiers().auxiliary_fraction()
+            };
+            let ceiling = |k: &str| {
+                let cap = data().belt_rate(k);
+                // A side load transfers both lanes of an external feed
+                // onto one lane of the local track.
+                if names.len() == 2 && plan.inputs_s.contains_key(k) && !plan.belts.input.stacked {
+                    let tier = plan.belts.allowed.primary();
+                    let local = data().belts[tier.key].speed * 480.;
+                    return cap.min(factor * limit.min(local * 0.5));
+                }
+                factor * limit.min(cap * 0.5)
+            };
             let peak = if i == 0 { share } else { 1. };
             let full = names.len() == 1 && peak * rates[names[0]] > ceiling(names[0]) + EPS;
             if names
@@ -106,6 +120,61 @@ impl Geometry {
     fn edge(&self) -> i32 {
         self.front.width(self.size) - 1
     }
+}
+
+/// Two counter-running surface tracks leave one pad per machine for
+/// a long inserter. Offset each mixing point beyond the other track's
+/// last discharge so its side contacts cannot pick up the wrong stream.
+fn parallel_inputs(
+    c: &mut Block,
+    g: &Geometry,
+    tracks: &[Track<'_>],
+    rates: &Rates,
+    hands: &mut [hands::Pickup],
+    policy: &Policy,
+) -> Option<Vec<Vec<i32>>> {
+    let far = tracks.get(1)?;
+    if g.size < 2 || g.split.is_some() || hands[0].hands.len() >= g.size as usize {
+        return None;
+    }
+    let qty = far.items.iter().map(|&k| rates[k]).sum::<f64>() / g.count as f64;
+    let stack = far.items.iter().map(|&k| data().stack(k)).min()?;
+    let allowance = policy.hand_use * if far.items.len() > 1 { 0.70 } else { 1. };
+    if !crate::inserters::long_feed(qty * policy.margin / allowance, stack) {
+        return None;
+    }
+    let mut exposed = Vec::new();
+    for (i, track) in tracks.iter().enumerate() {
+        let dir = [E, W][i];
+        let y = g.top - 2 - i as i32;
+        let (first, last) = if dir == E {
+            (g.left, g.edge())
+        } else {
+            (g.edge(), g.left)
+        };
+        let first = P(first, y).step(dir, if track.items.len() == 2 { -2 } else { 0 });
+        mix(c, track, rates, first, dir, 1.)?;
+        let b = &mut c.cell.board;
+        let mut tile = first;
+        loop {
+            for &k in &track.items {
+                b.tag(tile, k);
+            }
+            if tile.0 == last {
+                break;
+            }
+            tile = tile.step(dir, 1);
+            b.add(track.tier, tile, dir, json!({})).ok()?;
+        }
+        b.reserved.insert(tile.step(dir, 1));
+        exposed.push((g.left..=g.edge()).collect());
+    }
+    let kind = crate::inserters::LONG;
+    hands[1] = hands::Pickup {
+        hands: vec![hands::Hand { kind, filter: None }],
+        peak: qty / (crate::inserters::speed(kind, "feed") * allowance),
+    };
+    Some(exposed)
 }
 
 fn inputs(
@@ -351,7 +420,7 @@ impl Order<'_> {
                 .collect::<Vec<_>>();
             hands::transfer(&mut c.cell.board, &ys, d, k, q, self.policy, None)?;
         }
-        let picks = tracks
+        let mut picks = tracks
             .iter()
             .map(|track| {
                 let loads = track
@@ -362,7 +431,16 @@ impl Order<'_> {
                 hands::pickup(&loads, g.size as usize, self.policy)
             })
             .collect::<Option<Vec<_>>>()?;
-        let exposed = inputs(&mut c, g, tracks, feed, &picks, counter)?;
+        let parallel = counter
+            && self.policy.objective == "cost"
+            && !crate::inserters::allowed(STACK)
+            && direct.is_empty()
+            && !op.inputs.keys().any(|k| data().is_fluid(k));
+        let exposed = if parallel {
+            parallel_inputs(&mut c, g, tracks, feed, &mut picks, self.policy)?
+        } else {
+            inputs(&mut c, g, tracks, feed, &picks, counter)?
+        };
         let oy = g.top + g.size + 1;
         let mut drops = Vec::new();
         for &center in &centers {
@@ -376,7 +454,7 @@ impl Order<'_> {
                     g.top - 1,
                 );
                 hands::place(&mut c.cell.board, &contacts, S, group, &tracks[t].items)?;
-                if self.policy.flexible && contacts.len() > group.hands.len() {
+                if !parallel && self.policy.flexible && contacts.len() > group.hands.len() {
                     c.cell
                         .board
                         .hands
@@ -520,7 +598,13 @@ impl Order<'_> {
                         let area = m.size.area() as f64;
                         let score = match ctrl.objective.as_str() {
                             "area" => area + inputs * 40.,
-                            "cost" => m.count as f64 * 8. + arms + inputs * 7.,
+                            "cost" => {
+                                m.count as f64 * 8.
+                                    + arms
+                                    + inputs * 7.
+                                    + m.board.tunnels.iter().filter(|p| p.layer != 3).count() as f64
+                                        * 4.
+                            }
                             "inputs" => area + inputs * 55.,
                             "arms" => arms + inputs * 2.2,
                             _ => area + arms * 14. + inputs * 70.,

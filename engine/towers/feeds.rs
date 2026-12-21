@@ -36,7 +36,7 @@ fn supply(f: &Flow, cell: &Cell, delta: P, network: Option<(&Board, &[Link])>) -
         .get(f.pin.p)
         .is_some_and(|e| e.name.starts_with("express-"))
     {
-        physical *= 0.75;
+        physical *= crate::inserters::tiers().auxiliary_fraction();
     }
     let Some((board, links)) = network else {
         return physical;
@@ -58,7 +58,7 @@ fn supply(f: &Flow, cell: &Cell, delta: P, network: Option<(&Board, &[Link])>) -
             break;
         }
         if e.name.starts_with("express-") {
-            physical = physical.min(data().belt_rate(&f.name) * 0.75);
+            physical = physical.min(crate::fabric::express_lane_capacity(&f.name) * 2.);
         }
         if p.neighbors().iter().any(|&q| {
             board.get(q).is_some_and(|arm| {

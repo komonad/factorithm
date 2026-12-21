@@ -39,7 +39,7 @@ pub struct Link {
 
 /// A shipment may occupy just one lane. Express moves at 45/60 of turbo speed.
 pub(crate) fn express_lane_capacity(item: &str) -> f64 {
-    data().belt_rate(item) * (3. / 8.)
+    data().belt_rate(item) * crate::inserters::tiers().auxiliary_fraction() * 0.5
 }
 
 fn wet_sites(b: &Board, size: P) -> Answer<BTreeMap<P, usize>> {

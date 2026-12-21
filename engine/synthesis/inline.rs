@@ -76,9 +76,11 @@ fn candidates<'a>(
         if main
             .iter()
             .any(|&(k, q)| q > lane.min(data().belt_rate(k) / 2.))
-            || feed
-                .iter()
-                .any(|&(k, q)| q > 83_f64.min(0.8 * lane).min(data().belt_rate(k) * 0.375))
+            || feed.iter().any(|&(k, q)| {
+                q > 83_f64
+                    .min(0.8 * lane)
+                    .min(crate::fabric::express_lane_capacity(k))
+            })
         {
             continue;
         }
