@@ -83,9 +83,17 @@ class Board:
         self.groups = [keys for keys, _ in shapes]
         self.n = n = len(self.groups)
         self.w, self.h = f["size"]
+        # The inlet manifold is inserted after strip packing. Link terminals
+        # and installed beacons use the expanded frame, cell moves use the
+        # strip frame. Input sources outside it remain fixed at the boundary.
+        width, height = f.get("placed_size", f["size"])
+        origin = width - self.w
+        if origin < 0 or height != self.h:
+            raise ValueError("inconsistent inlet frame")
         self.pads = np.zeros((self.h, self.w), dtype=np.int32)
         for x, y in f["coverage"]["installed"]:
-            self.pads[y - 1 : y + 2, x - 1 : x + 2] = 1
+            x -= origin
+            self.pads[max(y - 1, 0) : max(y + 2, 0), max(x - 1, 0) : max(x + 2, 0)] = 1
         self.occ = np.full_like(self.pads, -1)
         self.ext = []
         self.points = []
@@ -140,6 +148,7 @@ class Board:
         by_owner = defaultdict(list)
         links = f["links"] if belt_only else [*f["links"], *pipes(f)]
         for _, _, (x, y), (x1, y1) in links:
+            x, x1 = max(0, x - origin), max(0, x1 - origin)
             a, b = int(self.occ[y, x]), int(self.occ[y1, x1])
             if a == b:
                 continue
@@ -156,11 +165,12 @@ class Board:
             self.incident.extend(by_owner[i])
             self.ranges.append(len(self.incident))
 
-    def fit(self, cuda):
+    def fit(self, cuda, ejections):
         import cupy as cp
 
         size = self.w * self.h * self.n
         out = cp.empty((self.n, self.h, self.w, 4), dtype=cp.int32)
+        extra = cp.full((self.n, self.h, self.w, 2), -1, dtype=cp.int32)
         kernel = cuda.get_function("placements")
         arrays = [
             self.occ,
@@ -180,17 +190,49 @@ class Board:
                 np.int32(self.n),
                 *(cp.asarray(a, dtype=cp.int32) for a in arrays),
                 out,
+                extra,
+                np.int32(ejections > 0),
             ),
         )
         by_slot = defaultdict(list)
         legal = out[..., 0] >= -1
-        indices = cp.nonzero(legal)
+        indices = cp.nonzero(legal & (extra[..., 0] < 0))
         candidates = cp.column_stack((*indices, out[indices])).get().tolist()
         for i, y, x, owner, blocked, delta, steps in candidates:
             if steps:
                 dx, dy = x - self.ext[i][0], y - self.ext[i][1]
                 by_slot[i, owner].append((delta, blocked, steps, i, dx, dy))
-        return by_slot, len(candidates)
+        targets = []
+        if ejections:
+            valid = legal & (extra[..., 0] >= 0)
+            # Preserve a range of destinations for an owner. Equal neighboring
+            # cells have similar wire deltas but different displacement sets.
+            for i in range(self.n):
+                y, x = cp.nonzero(valid[i])
+                if x.size == 0:
+                    continue
+                v = out[i, y, x]
+                ids = cp.argsort(32 * v[:, 2] + 2 * v[:, 1] + v[:, 3])[: ejections * 12]
+                seen = set()
+                packed = (
+                    cp.column_stack((x[ids], y[ids], v[ids], extra[i, y[ids], x[ids]]))
+                    .get()
+                    .tolist()
+                )
+                for a, b, first, hits, _, _, second, third in packed:
+                    blockers = tuple(
+                        sorted(k for k in (first, second, third) if k >= 0)
+                    )
+                    signature = (blockers, a // 3, b // 3)
+                    if signature in seen:
+                        continue
+                    seen.add(signature)
+                    targets.append(
+                        ((i, a - self.ext[i][0], b - self.ext[i][1], hits), blockers)
+                    )
+                    if len(seen) >= ejections:
+                        break
+        return by_slot, len(candidates), targets
 
     def verify(self, moves):
         # Check the exact stencil and link delta independently of the kernel.
@@ -269,13 +311,45 @@ def exchanges(slots):
     return actions
 
 
+def clear_slots(slots, targets, seed):
+    """Each displaced owner occupies a vacancy or a departing owner's site."""
+    rng = np.random.default_rng(seed)
+    cache = {}
+    for start, blocked in targets:
+        owners = (start[0], *blocked)
+        pools = []
+        for i in blocked:
+            choices = []
+            for dst in (-1, *owners):
+                if i == dst or (i, dst) not in slots:
+                    continue
+                if (i, dst) not in cache:
+                    cache[i, dst] = list(best_nearby(slots[i, dst], 5))
+                choices.extend(cache[i, dst])
+            if not choices:
+                break
+            pools.append(choices)
+        else:
+            seen = set()
+            for indices in rng.integers([len(q) for q in pools], size=(56, len(pools))):
+                move = (start, *(q[j] for q, j in zip(pools, indices, strict=True)))
+                if move not in seen:
+                    seen.add(move)
+                    yield move
+
+
 class Batch:
-    def __init__(self, cuda, board, actions):
+    def __init__(self, cuda, board, actions, exact):
         import cupy as cp
 
         self.kernel = cuda.get_function("bundles")
         self.n = board.n + 1
         self.actions = actions
+        self.occupancy = (
+            cp.asarray(board.occ, dtype=cp.int32),
+            np.int32(board.w),
+            np.int32(exact),
+        )
         moves = []
         ranges = []
         for action in actions:
@@ -306,6 +380,7 @@ class Batch:
                 cp.asarray(batches, dtype=cp.int32, order="C"),
                 np.int32(arity),
                 out,
+                *self.occupancy,
             ),
             shared_mem=4 * (self.n * 3 + 128 * 4),
         )
@@ -315,18 +390,20 @@ class Batch:
         return sorted(m for i in row if i >= 0 for m in self.actions[i])
 
 
-def proposals(f, seed, budget, keep, layout, belt_only=False):
+def proposals(f, seed, budget, keep, layout, belt_only=False, ejections=0):
     import cupy as cp
 
     cuda = cp.RawModule(
         code=Path(__file__).with_name("shifts.cu").read_text(encoding="utf8")
     )
     g = Board(f, layout, belt_only)
-    slots, legal = g.fit(cuda)
+    slots, legal, targets = g.fit(cuda, ejections)
     actions = exchanges(slots)
+    ordinary = len(actions)
+    actions.extend(clear_slots(slots, targets, seed))
     if not actions:
         raise ValueError("no exchanges fit this floor")
-    engine = Batch(cuda, g, actions)
+    engine = Batch(cuda, g, actions, ejections > 0)
     singles = np.arange(len(actions), dtype=np.int32)[:, None]
     scores = engine.score(singles)
     valid = np.flatnonzero(scores[:, 0] == 0)
@@ -398,6 +475,8 @@ def proposals(f, seed, budget, keep, layout, belt_only=False):
         "stencils": g.w * g.h * g.n,
         "legal": legal,
         "actions": len(actions),
+        "ejections": len(actions) - ordinary,
+        "valid_ejections": int((valid >= ordinary).sum()),
         "valid": len(valid),
         "bundles": budget,
         "disjoint": len(found),
@@ -452,7 +531,9 @@ def campaign(args):
     seed = spec.get("seed", 0)
     print("base", base, flush=True)
     layout = read(args.reference) if args.reference else None
-    meta, jobs = proposals(f, seed, args.samples, args.keep, layout, args.belt_only)
+    meta, jobs = proposals(
+        f, seed, args.samples, args.keep, layout, args.belt_only, args.ejections
+    )
     if layout:
         meta["reference"] = hashlib.sha256(
             layout["blueprint"].strip().encode()
@@ -520,5 +601,6 @@ if __name__ == "__main__":
     p.add_argument("--keep", type=int, default=96)
     p.add_argument("--reference", type=Path)
     p.add_argument("--belt-only", action="store_true")
+    p.add_argument("--ejections", type=int, default=0)
     p.add_argument("--shrink", type=int, nargs=2, default=(0, 0))
     campaign(p.parse_args())

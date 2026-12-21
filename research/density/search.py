@@ -102,6 +102,7 @@ def main(args):
                 "rank",
                 "verify",
                 "shrink",
+                "ejections",
             )
         },
     }
@@ -148,6 +149,7 @@ def main(args):
             workers=args.workers,
             reference=folder / "layout.json",
             belt_only=args.rank == "belt_tiles",
+            ejections=args.ejections,
             shrink=args.shrink,
         )
         output.mkdir(parents=True, exist_ok=True)
@@ -230,6 +232,7 @@ if __name__ == "__main__":
     p.add_argument("--samples", type=int, default=1048576)
     p.add_argument("--keep", type=int, default=144)
     p.add_argument("--top", type=int, default=6)
+    p.add_argument("--ejections", type=int, default=0)
     p.add_argument("--shrink", type=int, nargs=2, default=[0, 0])
     args = p.parse_args()
     if (
@@ -243,6 +246,7 @@ if __name__ == "__main__":
         )
         <= 0
         or min(args.shrink) < 0
+        or args.ejections < 0
     ):
         p.error("budgets must be positive and crop sizes non-negative")
     main(args)

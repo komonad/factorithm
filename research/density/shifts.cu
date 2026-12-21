@@ -4,7 +4,7 @@ extern "C" __global__ void placements(
     const int width, const int height, const int count,
     const int* cells, const int* tower, const int2* stencil,
     const int4* extent, const int* start, const int4* links,
-    const int* net_start, int4* out
+    const int* net_start, int4* out, int2* extra, int multiple
 ) {
     int k=blockIdx.x*blockDim.x+threadIdx.x;
     if(k>=count*width*height) return;
@@ -13,14 +13,17 @@ extern "C" __global__ void placements(
     const int4 shape=extent[i];
     out[k]=make_int4(-2,0,0,0);
     if(x<1 || x+shape.z>=width || y+shape.w>height) return;
-    int owner=-1, hits=0;
+    int owner=-1, second=-1, third=-1, hits=0;
     for(int j=start[i]; j<start[i+1]; ++j) {
         const int2 d=stencil[j];
         int q=(y+d.y)*width+x+d.x;
         int id=cells[q];
-        if(id>=0 && id!=i) {
-            if(owner!=-1 && id!=owner) return;
-            owner=id;
+        if(id>=0 && id!=i && id!=owner && id!=second && id!=third) {
+            if(owner<0) owner=id;
+            else if(!multiple) return;
+            else if(second<0) second=id;
+            else if(third<0) third=id;
+            else return;
         }
         hits+=tower[q];
     }
@@ -30,6 +33,7 @@ extern "C" __global__ void placements(
         delta+=abs(r.x+dx)-abs(r.x);
         if(!r.z) delta+=abs(r.y+dy)-abs(r.y);
     }
+    extra[k]=make_int2(second,third);
     out[k]=make_int4(owner,hits,delta,abs(dx)+abs(dy));
 }
 
@@ -39,7 +43,7 @@ extern "C" __global__ void bundles(
     const int count, const int n, const int edge_count,
     const int4* extents, const int4* links, const int* edge_ports,
     const int4* moves, const int2* range, const int* batches,
-    const int arity, int4* out
+    const int arity, int4* out, const int* cells, int width, int exact
 ) {
     int c=blockIdx.x;
     if(c>=count) return;
@@ -81,7 +85,19 @@ extern "C" __global__ void bundles(
             if(!changed[j]) continue;
             int4 b=extents[j];
             int dx=a.x+mx[i]-b.x-mx[j], dy=a.y+my[i]-b.y-my[j];
-            if(dx<b.z && dx>-a.z && dy<b.w && dy>-a.w) bad=1;
+            if(dx>=b.z || dx<=-a.z || dy>=b.w || dy<=-a.w) continue;
+            if(!exact) {bad=1; break;}
+            // Interlocking corners are legal when the translated contact
+            // and body stencils are disjoint in the common rectangle.
+            for(int y=max(0,-dy); !bad && y<min(a.w,b.w-dy); ++y) {
+                for(int x=max(0,-dx); x<min(a.z,b.z-dx); ++x) {
+                    if(cells[(a.y+y)*width+a.x+x]==i &&
+                       cells[(b.y+y+dy)*width+b.x+x+dx]==j) {
+                        bad=1;
+                        break;
+                    }
+                }
+            }
         }
     }
     partial[tid]=bad;
