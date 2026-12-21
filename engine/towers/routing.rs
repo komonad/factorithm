@@ -729,15 +729,13 @@ impl Layout<'_> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn quote(
+fn preview(
     job: &Job,
     plan: &Plan,
     trial: usize,
     g: &crate::synthesis::Graph,
     p: &crate::placement::Placement,
-) -> serde_json::Value {
-    use serde_json::json;
+) -> (Model, Solution) {
     let cells = g.blocks.iter().map(|b| b.cell.clone()).collect::<Vec<_>>();
     let env = Layout {
         size: p.size,
@@ -775,8 +773,31 @@ pub(crate) fn quote(
         0,
         &BTreeSet::new(),
     );
+    (model, result)
+}
+
+pub(crate) fn estimated_coverage(
+    job: &Job,
+    plan: &Plan,
+    trial: usize,
+    graph: &crate::synthesis::Graph,
+    p: &crate::placement::Placement,
+) -> f64 {
+    preview(job, plan, trial, graph, p).1.minimum
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn quote(
+    job: &Job,
+    plan: &Plan,
+    trial: usize,
+    g: &crate::synthesis::Graph,
+    p: &crate::placement::Placement,
+) -> serde_json::Value {
+    use serde_json::json;
+    let (model, result) = preview(job, plan, trial, g, p);
     let mut owners = BTreeMap::new();
-    for (i, c) in cells.iter().enumerate() {
+    for (i, c) in g.blocks.iter().map(|b| &b.cell).enumerate() {
         for p0 in c.demands().iter().flat_map(|s| s.centers.iter()) {
             owners.insert(*p0 + p.offsets[i], i);
         }

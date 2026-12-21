@@ -1,0 +1,205 @@
+//! Generate a second topology without consuming a placement refinement.
+//! Both candidates keep the same external constraints and final ranking.
+use super::{data, design_plan, resolve, Answer, Candidate, Job, Plan};
+use crate::{placement::explore, synthesis};
+use serde_json::json;
+
+fn sample(job: &Job, round: usize) -> Option<usize> {
+    let style = |key: &str| {
+        matches!(
+            key,
+            "alignment"
+                | "row_score"
+                | "machine_run_score"
+                | "arm_run_score"
+                | "beacon_run_score"
+                | "balanced"
+        )
+    };
+    if style(&job.objective) && job.optimize.is_empty()
+        || job.optimize.iter().any(|v| {
+            v.as_str()
+                .or_else(|| v.as_object()?.keys().next().map(String::as_str))
+                .is_some_and(style)
+        })
+    {
+        Some(round)
+    } else {
+        (round % 4 == 1).then_some(round / 4)
+    }
+}
+
+fn coverage(job: &Job, plan: &Plan, trial: usize) -> Answer<f64> {
+    let mut graph = synthesis::lower(job, plan, trial)?;
+    crate::discharge::stage(&mut graph, job, plan)?;
+    let p = crate::placement::layout(job, plan, &mut graph, trial)?;
+    Ok(crate::towers::estimated_coverage(
+        job, plan, trial, &graph, &p,
+    ))
+}
+
+fn draw(job: &Job, plan: &Plan, index: usize, base: Option<&Candidate>) -> Answer<Option<Job>> {
+    if !plan
+        .outputs_s
+        .iter()
+        .any(|(k, &q)| !data().is_fluid(k) && q > data().belt_rate(k) * 0.5 + crate::plan::EPS)
+    {
+        return Ok(None);
+    }
+    let job = &*job.for_surface(&plan.surface);
+    let demand = design_plan(job, plan);
+    let mut candidate = if let Some(v) = base.filter(|v| {
+        v.replay["design"]["shared"] == true
+            && v.replay["floor"]["crop"].is_array()
+            && [
+                "sequence",
+                "rotations",
+                "compaction",
+                "refit",
+                "repair",
+                "transverse",
+            ]
+            .iter()
+            .all(|k| v.replay["floor"].get(*k).is_none())
+    }) {
+        resolve(job, &v.replay)?
+    } else if explore::large(job, &demand) {
+        // Draw a compact floor even if the first topology failed its boundary.
+        // Use the sampled geometry with the original objective on the replay.
+        let mut proposal = job.clone();
+        proposal.objective = "compact".into();
+        proposal.optimize.clear();
+        let (mut settings, _, _) = explore::draft(&proposal, &demand, index)?;
+        // The floor's wire weights also affect site assignment after replay.
+        settings.floor.insert("route_focus".into(), json!(true));
+        resolve(job, &super::replay_settings(&settings, plan, index, true)?)?
+    } else {
+        let mut cfg = job.clone();
+        cfg.design.insert("shared".into(), json!(true));
+        cfg.floor.insert("variant".into(), json!(index));
+        cfg
+    };
+    let trial = super::variant(&candidate, index)?;
+    let options = synthesis::line_groups(&candidate, &demand, trial)?;
+    if options.is_empty() {
+        return Ok(None);
+    }
+    let existing = candidate
+        .design
+        .get("choices")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let choices = existing.as_array().ok_or("生产单元设置需要数组")?;
+    let mut fallback = None;
+    for group in options
+        .iter()
+        .cycle()
+        .skip(index % options.len())
+        .take(options.len().min(6))
+    {
+        candidate.design.insert(
+            "choices".into(),
+            serde_json::Value::Array(choices.iter().chain(group).cloned().collect()),
+        );
+        if !job.beacons || !candidate.floor.contains_key("crop") || options.len() == 1 {
+            return Ok(Some(candidate));
+        }
+        let Ok(ratio) = coverage(&candidate, &demand, trial) else {
+            continue;
+        };
+        if ratio >= 1. - crate::plan::EPS {
+            return Ok(Some(candidate));
+        }
+        if fallback.as_ref().is_none_or(|(r, _)| ratio > *r) {
+            fallback = Some((ratio, candidate.clone()));
+        }
+    }
+    Ok(fallback.map(|(_, cfg)| cfg))
+}
+
+pub(super) fn proposal(
+    job: &Job,
+    plan: &Plan,
+    round: usize,
+    base: Option<&Candidate>,
+) -> Option<Job> {
+    let index = sample(job, round)?;
+    if !job.design.is_empty()
+        || !job.floor.is_empty()
+        || !job.allocation.is_empty()
+        || !job.layout_search.is_empty()
+        || job.discharge == "straight"
+        || job.platform()
+        || job.recycle_overflow
+        || !plan.recycle_s.is_empty()
+        || !plan.fluid_void_s.is_empty()
+        || data().heating.contains(&plan.surface)
+    {
+        return None;
+    }
+    job.inserters
+        .scope(|| {
+            job.quality.build(job.modules, || {
+                crate::inserters::supply(plan, || draw(job, plan, index, base))
+            })
+        })
+        .ok()
+        .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::Search;
+    use serde_json::Value;
+
+    fn order(rate: u32) -> Value {
+        json!({"per_min":{"logistic-science-pack":rate},"raw":["inserter","transport-belt"],
+               "objective":"alignment","attempts":1,"seed":0})
+    }
+
+    #[test]
+    fn a_full_output_row_is_selected_and_replays_from_its_resolved_settings() {
+        let mut config = order(14400);
+        let solve = |config: &Value| {
+            let mut search = Search::new(&config.to_string()).unwrap();
+            search.step();
+            serde_json::from_str::<Value>(&search.finish().unwrap()).unwrap()
+        };
+        let result = solve(&config);
+        let replay = &result["search"]["replay"];
+        assert_eq!(
+            replay["design"]["choices"],
+            json!([["logistic-science-pack", "duplex", true]])
+        );
+        assert_eq!(result["metrics"]["splitters"], 0);
+        config
+            .as_object_mut()
+            .unwrap()
+            .extend(replay.as_object().unwrap().clone());
+        let copy = solve(&config);
+        assert!(copy["blueprint"] == result["blueprint"]);
+    }
+
+    #[test]
+    fn respect_one_lane_straight_discharge_and_resolved_geometry() {
+        let mut config = order(7200);
+        let available = |config: &Value| {
+            let job = Job::parse(&config.to_string()).unwrap();
+            let plan = crate::plan::for_layout(&job).unwrap();
+            proposal(&job, &plan, 0, None).is_some()
+        };
+        config["utilization"] = json!(1.);
+        assert!(!available(&config));
+        let mut config = order(14400);
+        assert!(available(&config));
+        config["discharge"] = json!("straight");
+        assert!(!available(&config));
+        config = order(14400);
+        config["design"] = json!({"shared":true});
+        assert!(!available(&config));
+        config = order(14400);
+        config["constraints"] = json!({"max_depth":30});
+        assert!(!available(&config));
+    }
+}

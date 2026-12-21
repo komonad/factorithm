@@ -151,6 +151,12 @@ pub(super) fn evaluate(
             result = super::compete(job, plan, result, other, &mut spare);
         }
     }
+    if let Some(sibling) =
+        super::lines::proposal(job, plan, trial / plans.len(), result.as_ref().ok())
+    {
+        let other = attempt(&sibling, plan, 0).and_then(&mut validate);
+        result = super::compete(job, plan, result, other, &mut spare);
+    }
     if crate::placement::adaptive::enabled(job, plan, result.as_ref().ok()) {
         let alternative = super::adaptive(
             job,

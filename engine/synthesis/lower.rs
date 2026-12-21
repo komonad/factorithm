@@ -67,6 +67,7 @@ impl Policy {
             direct: flag("direct", true),
             contact: None,
             row_limit: None,
+            duplex: false,
             allow_spur: job.discharge != "straight",
             counter: job
                 .design
@@ -188,6 +189,7 @@ impl Policy {
                         local.direct = choice[2].as_bool().ok_or("直插选项应为布尔值")?
                     }
                     Some("feed_mode") => local.counter = choice[2] == "counter",
+                    Some("duplex") => local.duplex = boolean()?,
                     Some("row_limit") => {
                         local.row_limit = Some(
                             choice[2]
@@ -262,6 +264,75 @@ struct Builder {
     pending: BTreeMap<String, Vec<Endpoint>>,
 }
 
+fn output_load(k: &str, amount: f64) -> (usize, f64, bool) {
+    let capacity = data().belt_rate(k);
+    let belts = ((amount / capacity - EPS).ceil() as usize).max(1);
+    let q = amount / belts as f64;
+    (belts, q, q > capacity * 0.5 + EPS)
+}
+
+/// A pair of n-machine rows gains 2n² when the collector runs across both.
+/// Families with the same feed count and pitch share a routing envelope.
+pub(crate) fn line_groups(job: &Job, plan: &Plan, trial: usize) -> Answer<Vec<Vec<Value>>> {
+    let base = Policy::new(job, trial)?;
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    let mut singles = Vec::new();
+    for k in order::targets(job, plan) {
+        if data().is_fluid(k) {
+            continue;
+        }
+        let (belts, rate, both) = output_load(k, plan.outputs_s[k]);
+        if !both {
+            continue;
+        }
+        let policy = base.for_item(job, k)?;
+        let Some(line) = duplex::build(plan, &policy, k, rate) else {
+            continue;
+        };
+        let c = &line.cell;
+        let pitch = c.board.get(c.services[0].centers[0]).unwrap().size.0;
+        if job.max_depth.is_some_and(|w| w < pitch * c.count as i32) {
+            continue;
+        }
+        let gain = belts * c.count * c.count / 2;
+        let choice = json!([k, "duplex", true]);
+        singles.push((gain, choice.clone()));
+        groups
+            .entry((pitch, c.inputs.len()))
+            .or_default()
+            .push((gain, choice));
+    }
+    singles.sort_by_key(|e| std::cmp::Reverse(e.0));
+    let mut families = Vec::new();
+    for mut group in groups.into_values() {
+        group.sort_by_key(|e| std::cmp::Reverse(e.0));
+        if group.len() > 2 {
+            // Release one shared corridor at a time when the combined
+            // envelope leaves too little space for beacon coverage.
+            for i in (0..group.len()).rev().take(6) {
+                let mut subset = group.clone();
+                subset.remove(i);
+                families.push(subset);
+            }
+        }
+        families.push(group);
+    }
+    families.sort_by_key(|v| std::cmp::Reverse(v.iter().map(|e| e.0).sum::<usize>()));
+    let mut out = Vec::new();
+    for group in families
+        .iter()
+        .map(Vec::as_slice)
+        .chain(singles.iter().map(std::slice::from_ref))
+        .chain(std::iter::once(singles.as_slice()))
+    {
+        let choices = group.iter().map(|e| e.1.clone()).collect::<Vec<_>>();
+        if !choices.is_empty() && !out.contains(&choices) {
+            out.push(choices);
+        }
+    }
+    Ok(out)
+}
+
 impl Builder {
     fn add(&mut self, block: Block, enqueue: bool) -> usize {
         let owner = self.g.blocks.len();
@@ -287,12 +358,15 @@ impl Builder {
                 self.add(b.finish()?, false);
                 continue;
             }
-            let capacity = data().belt_rate(k);
-            let belts = ((amount / capacity - EPS).ceil() as usize).max(1);
-            let q = amount / belts as f64;
+            let (belts, q, both) = output_load(k, amount);
             for _ in 0..belts {
-                if policy.direct && policy.towers >= 7 && policy.fan {
-                    if let Some(fan) = clusters::fan_variant(
+                let combined = if policy.duplex && both {
+                    Some(
+                        duplex::build(plan, &policy, k, q)
+                            .ok_or_else(|| format!("{k} 无法在同一排汇集两条车道"))?,
+                    )
+                } else if policy.direct && policy.towers >= 7 && policy.fan {
+                    clusters::fan_variant(
                         plan,
                         k,
                         q,
@@ -300,23 +374,26 @@ impl Builder {
                         policy.allow_spur,
                         policy.variant,
                         policy.fan_layout,
-                    ) {
-                        let driver = self.add(fan, true);
-                        let goal = self.add(junction(k, &[q], true)?, false);
-                        self.g.edges.push((
-                            Endpoint {
-                                owner: driver,
-                                port: 0,
-                            },
-                            Endpoint {
-                                owner: goal,
-                                port: 0,
-                            },
-                        ));
-                        continue;
-                    }
+                    )
+                } else {
+                    None
+                };
+                if let Some(block) = combined {
+                    let driver = self.add(block, true);
+                    let goal = self.add(junction(k, &[q], true)?, false);
+                    self.g.edges.push((
+                        Endpoint {
+                            owner: driver,
+                            port: 0,
+                        },
+                        Endpoint {
+                            owner: goal,
+                            port: 0,
+                        },
+                    ));
+                    continue;
                 }
-                let lanes = if q > capacity * 0.5 + EPS { 2 } else { 1 };
+                let lanes = if both { 2 } else { 1 };
                 self.add(junction(k, &vec![q / lanes as f64; lanes], true)?, true);
             }
         }

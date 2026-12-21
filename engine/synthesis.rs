@@ -16,6 +16,7 @@ pub(crate) use casting::stone_loop;
 mod clusters;
 mod contact;
 mod coupled;
+mod duplex;
 mod flank;
 mod hands;
 mod inline;
@@ -28,7 +29,7 @@ mod upstream;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use lower::resized;
-pub(crate) use lower::{can_contact, lower, paired_rows, row_moves, unfed};
+pub(crate) use lower::{can_contact, line_groups, lower, paired_rows, row_moves, unfed};
 
 #[derive(Clone)]
 struct Policy {
@@ -41,6 +42,7 @@ struct Policy {
     direct: bool,
     contact: Option<String>,
     row_limit: Option<f64>,
+    duplex: bool,
     allow_spur: bool,
     counter: bool,
     switches: bool,

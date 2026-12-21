@@ -6,7 +6,7 @@ use crate::board::E;
 use crate::synthesis::Block;
 use serde_json::json;
 
-fn reflect(block: &Block, top: bool, bottom: bool) -> Option<(Block, i32)> {
+pub(crate) fn reflect(block: &Block, top: bool, bottom: bool) -> Option<(Block, i32)> {
     let c = &block.cell;
     let first = c.board.get(*c.services.first()?.centers.first()?)?;
     let y = first.pos.1 - first.size.1 / 2;

@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 mod effort;
+mod lines;
 mod parallel;
 mod schedule;
 #[cfg(all(test, not(target_arch = "wasm32")))]

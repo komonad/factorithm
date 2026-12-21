@@ -127,7 +127,7 @@ impl Tail {
         Ok(Pin::new(end, self.forward))
     }
 
-    fn inside(self, b: &mut Board, item: &str) -> Answer<Pin> {
+    pub(crate) fn inside(self, b: &mut Board, item: &str) -> Answer<Pin> {
         let t = self;
         let target = Pin::new(t.point(2, 1), t.forward);
         let old = [-2, -1, 0].map(|x| t.point(x, 0));
@@ -156,7 +156,7 @@ impl Tail {
         Ok(target)
     }
 
-    fn find(b: &Board, pin: Pin) -> Option<Self> {
+    pub(crate) fn find(b: &Board, pin: Pin) -> Option<Self> {
         let forward = pin.d;
         for toward in [(forward + 1) % 4, (forward + 3) % 4] {
             let t = Self {
