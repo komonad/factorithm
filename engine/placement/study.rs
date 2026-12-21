@@ -93,6 +93,7 @@ fn snapshot(job: &Job, plan: &Plan, mut g: Graph, trial: usize) -> Answer<Value>
                 .map(|(k, v)| (k, v.iter().copied().map(xy).collect::<Vec<_>>()))
                 .collect::<std::collections::BTreeMap<_, _>>());
             model["placed_size"] = json!(xy(p.size));
+            model["reserve"] = json!(super::contention::reserve(&g));
             model["coverage"] = crate::towers::quote(job, plan, trial, &g, &p);
             model["links"] = json!(p
                 .links
@@ -137,7 +138,8 @@ fn quote(
     json!({
         "wire":wire, "internal":internal, "length":wire+internal,
         "size":xy(p.size), "links":p.links.len(),"blocked":blocked,
-        "coverage":coverage, "by_item":by_item
+        "coverage":coverage, "by_item":by_item,
+        "reserve": super::contention::reserve(graph)
     })
 }
 

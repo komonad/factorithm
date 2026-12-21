@@ -113,6 +113,7 @@ const FLOOR: &[&str] = &[
 const ALLOCATION: &[&str] = &[
     "margin",
     "reserve_margin",
+    "branch_reserve",
     "price",
     "pre_seconds",
     "post_seconds",

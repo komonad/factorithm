@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 pub(crate) mod adaptive;
 mod anneal;
 mod banks;
+mod contention;
 mod contour;
 mod estimate;
 pub(crate) mod explore;
@@ -540,6 +541,13 @@ fn mount_cells(
         }
     }
     g.audit(plan)?;
+    if job
+        .allocation
+        .get("branch_reserve")
+        .is_some_and(|v| v == true)
+    {
+        contention::protect(g);
+    }
     let frontage = edge_inputs && setting(job, "frontage", false)?;
     if frontage {
         banks::reserve_frontage(g, &mut b, &mut size, &mut offsets, inlet_policy)?;
