@@ -110,22 +110,71 @@ fn snapshot(job: &Job, plan: &Plan, mut g: Graph, trial: usize) -> Answer<Value>
     Ok(model)
 }
 
+fn quote(
+    job: &Job,
+    demand: &Plan,
+    trial: usize,
+    graph: &Graph,
+    placement: &super::Placement,
+) -> Value {
+    let p = placement;
+    let mut m = json!({});
+    crate::report::physical::transport(&p.b, &mut m);
+    let internal = m["belt_tiles"].as_u64().unwrap_or_default();
+    let mut by_item = std::collections::BTreeMap::new();
+    let mut blocked = 0;
+    for l in &p.links {
+        let a = l.from.next();
+        let z = l.to.before();
+        if a != l.to.p && (p.b.occ.contains_key(&a) || p.b.occ.contains_key(&z)) {
+            blocked += 1;
+        }
+        let distance = (l.from.p.distance(l.to.p) - 1).max(0) as u64;
+        *by_item.entry(&l.item).or_insert(0u64) += distance;
+    }
+    let wire = by_item.values().sum::<u64>();
+    let coverage = crate::towers::estimated_coverage(job, demand, trial, graph, p);
+    json!({
+        "wire":wire, "internal":internal, "length":wire+internal,
+        "size":xy(p.size), "links":p.links.len(),"blocked":blocked,
+        "coverage":coverage, "by_item":by_item
+    })
+}
+
 pub fn floor_model(input: &str) -> Answer<String> {
+    inspect(input, false)
+}
+
+/// Short quotes share the full model's mount step and omit board snapshots.
+pub fn floor_quote(input: &str) -> Answer<String> {
+    inspect(input, true)
+}
+
+fn inspect(input: &str, brief: bool) -> Answer<String> {
     let job = Job::parse(input)?;
     let plan = plan::for_layout(&job)?;
-    let trial = job
-        .floor
-        .get("variant")
-        .and_then(Value::as_u64)
-        .ok_or("需要完整的排布回放")? as usize;
+    let variant = job.floor.get("variant").and_then(Value::as_u64);
     let job = &*job.for_surface(&plan.surface);
     let demand = search::design_plan(job, &plan);
+    let run = || -> Answer<String> {
+        if variant.is_none() && super::explore::large(job, &demand) {
+            let (settings, g, p) = super::explore::draft(job, &demand, 0)?;
+            let mut value = quote(&settings, &demand, 0, &g, &p);
+            value["replay"] = search::replay_settings(&settings, &plan, 0, true)?;
+            return Ok(value.to_string());
+        }
+        let trial = variant.ok_or("需要完整的排布回放或大型生产任务")? as usize;
+        let mut g = synthesis::lower(job, &demand, trial)?;
+        if !brief {
+            return Ok(snapshot(job, &demand, g, trial)?.to_string());
+        }
+        crate::discharge::stage(&mut g, job, &demand)?;
+        super::adaptive::apply(job, &mut g)?;
+        let p = super::layout(job, &demand, &mut g, trial)?;
+        Ok(quote(job, &demand, trial, &g, &p).to_string())
+    };
     job.inserters.scope(|| {
-        job.quality.build(job.modules, || {
-            crate::inserters::supply(&plan, || {
-                let g = synthesis::lower(job, &demand, trial)?;
-                Ok(snapshot(job, &demand, g, trial)?.to_string())
-            })
-        })
+        job.quality
+            .build(job.modules, || crate::inserters::supply(&plan, run))
     })
 }

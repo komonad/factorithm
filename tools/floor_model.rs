@@ -1,10 +1,20 @@
-//! One resolved layout request per line, one geometric model or error per line.
+//! Newline-delimited layout requests and geometric models or short quotes.
 use serde_json::json;
 use std::io::{self, BufRead, Write};
 fn main() -> io::Result<()> {
+    let evaluate = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => fbg_core::floor_model,
+        [mode] if mode == "--quote" => fbg_core::floor_quote,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "floor-model [--quote]",
+            ))
+        }
+    };
     let mut stdout = io::stdout().lock();
     for line in io::stdin().lock().lines() {
-        let r = fbg_core::floor_model(&line?).unwrap_or_else(|e| json!({"error":e}).to_string());
+        let r = evaluate(&line?).unwrap_or_else(|e| json!({"error":e}).to_string());
         writeln!(stdout, "{r}")?;
         stdout.flush()?;
     }
