@@ -146,6 +146,8 @@ const ALLOCATION: &[&str] = &[
 ];
 const MINIMIZE: &[&str] = &[
     "area",
+    "compact",
+    "logistics_tiles",
     "depth",
     "interface_width",
     "arms",
@@ -583,7 +585,7 @@ impl Job {
         }
         let mut targets = [false; 2];
         let mut add = |key: &str| match key {
-            "wiring" | "routing_tiles" => targets = [true; 2],
+            "wiring" | "routing_tiles" | "logistics_tiles" | "compact" => targets = [true; 2],
             "belts" | "belt_tiles" => targets[0] = true,
             "pipes" | "pipe_tiles" => targets[1] = true,
             _ => {}
@@ -604,7 +606,9 @@ impl Job {
     pub(super) fn goal(&self) -> &str {
         match self.objective.as_str() {
             "balanced" if self.recycle_overflow && self.surface == "fulgora" => "inputs",
-            "underground" | "wiring" | "belts" | "pipes" | "entities" | "occupancy" => "area",
+            "underground" | "wiring" | "belts" | "pipes" | "entities" | "occupancy" | "compact" => {
+                "area"
+            }
             other => other,
         }
     }
@@ -687,6 +691,7 @@ impl Job {
             self.objective.as_str(),
             "balanced"
                 | "area"
+                | "compact"
                 | "occupancy"
                 | "arms"
                 | "cost"

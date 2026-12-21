@@ -1,0 +1,22 @@
+{
+  "six-75": ["science-75", 8, 49],
+  "six-10": ["science-75-legendary", 8, 38],
+  "six-59": ["science-legendary", 8, 49],
+  "six-normal": ["science-normal", 4, 12],
+  "pair": ["science-pair", 8, 49],
+  "bus": ["circuit-bus", 8, 49],
+  "electronics": ["circuits-normal", 12, 49],
+  "green": ["green-circuits", 8, 49],
+  "iron": ["iron-smelting", 8, 12],
+  "ore": ["stone-smelting", 4, 12],
+  "rocket": ["rocket-supplies", 6, 22],
+  "metal": ["metallurgy", 12, 49],
+  "pair-deep": ["duo-normal", 8, 49],
+  "bus-38": ["circuit-bus-depth", 8, 2],
+  "electronics-62": ["circuits-normal-depth", 10, 62],
+  "six-box": ["science-legendary-box", 12, 49],
+  "red": ["fluid-red", 8, 49],
+  "red-two": ["fluid-red-two", 8, 49],
+  "logistic": ["fluid-logistic", 8, 49],
+  "modules": ["fluid-modules", 8, 49]
+}

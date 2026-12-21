@@ -1,0 +1,25 @@
+{
+  "per_min": {
+    "productivity-module": 9600
+  },
+  "raw": [
+    "molten-iron",
+    "molten-copper",
+    "coal",
+    "petroleum-gas"
+  ],
+  "power": {
+    "pole": "medium-electric-pole",
+    "quality": "legendary"
+  },
+  "constraints": {
+    "minimum_input_belts": true
+  },
+  "objective": "area",
+  "seed": 49,
+  "attempts": 8,
+  "keep": 1,
+  "warmup": 600,
+  "seconds": 600,
+  "period": 1
+}

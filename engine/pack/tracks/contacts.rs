@@ -17,11 +17,12 @@ mod fold;
 
 pub(crate) fn enabled(job: &Job, plan: &Plan) -> bool {
     (job.max_depth.is_some()
-        || job.objective == "area"
-        || job
-            .optimize
-            .iter()
-            .any(|v| v == "area" || v.get("area").is_some()))
+        || matches!(job.objective.as_str(), "area" | "compact")
+        || job.optimize.iter().any(|v| {
+            ["area", "compact"]
+                .iter()
+                .any(|k| v == k || v.get(*k).is_some())
+        }))
         && !job.floor.contains_key("contacts")
         && super::eligible(job, plan)
         && inserters::allowed(LONG)

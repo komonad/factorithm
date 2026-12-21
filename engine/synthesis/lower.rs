@@ -59,7 +59,7 @@ impl Policy {
                 .get("objective")
                 .and_then(Value::as_str)
                 .unwrap_or(match job.objective.as_str() {
-                    "area" => "area",
+                    "area" | "compact" => "area",
                     "cost" => "cost",
                     _ => "arms",
                 })

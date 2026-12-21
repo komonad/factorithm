@@ -49,7 +49,7 @@ pub(super) fn pole(job: &Job) -> i32 {
 fn base(job: &Job, plan: &Plan) -> Job {
     let mut cfg = job.clone();
     let objective = match job.objective.as_str() {
-        "occupancy" | "machines" => "area",
+        "occupancy" | "machines" | "compact" => "area",
         "underground" | "wiring" | "belts" | "pipes" => "balanced",
         "balanced" | "entities" => "arms",
         other => other,
@@ -166,7 +166,7 @@ pub(super) fn fresh(
     }
     let lean = r.draw() < 0.85;
     let separate = lean || r.draw() < 0.6;
-    let area = job.objective == "area";
+    let area = matches!(job.objective.as_str(), "area" | "compact");
     let pitch = crate::inserters::tiers().primary().reach() + 1;
     let mut policy = json!({
         "fan_pitch":pitch, "pool_capacity":i%3!=1, "pair_bus":i%4!=2, "independent_feeds":i%5!=4,

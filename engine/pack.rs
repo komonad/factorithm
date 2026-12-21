@@ -304,7 +304,11 @@ pub fn arrange(
         .map(|c| (c.size + P(gap, between)).area())
         .sum::<i32>();
     let pitch = cells.iter().map(|c| c.size.1 + between).sum::<i32>() as f64 / n as f64;
-    let ratio = if job.objective == "area" { 1.5 } else { 2.3 };
+    let ratio = if matches!(job.objective.as_str(), "area" | "compact") {
+        1.5
+    } else {
+        2.3
+    };
     let ideal = (area as f64 / ratio).sqrt() / pitch;
     let lo = ((ideal * 0.55).ceil() as usize).max(1).min(n);
     let hi = ((ideal * 1.6).ceil() as usize).max(lo).min(n);

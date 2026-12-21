@@ -85,7 +85,7 @@ fn pack(job: &Job, plan: &Plan, cells: &[Cell], trial: usize) -> Answer<(Vec<P>,
         .iter()
         .map(|c| (c.size + P(dx, dy)).area())
         .sum::<i32>();
-    let ratio = if matches!(job.objective.as_str(), "area" | "entities") {
+    let ratio = if matches!(job.objective.as_str(), "area" | "compact" | "entities") {
         1.2
     } else {
         1.8

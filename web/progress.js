@@ -4,6 +4,8 @@ import { stopMessage } from "./effort.js";
 const metrics = {
   balanced: ["balanced", "综合评分", ""],
   area: ["area", "面积", " 格"],
+  compact: ["compact", "占地与物流合计", " 格"],
+  logistics_tiles: ["logistics_tiles", "物流用量", " 格"],
   occupancy: ["occupancy", "地面利用率", "%"],
   used_fraction: ["used_fraction", "地面利用率", "%"],
   arms: ["arms", "机械臂", " 个"],

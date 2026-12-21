@@ -137,9 +137,15 @@ impl Refinement {
         }
         super::routes::enabled(base, plan)
             || (large(base, plan) || crate::pack::tracks::eligible(base, plan))
-                && ["area", "interface_width", "occupancy", "used_fraction"]
-                    .iter()
-                    .any(|k| prefers(base, k))
+                && [
+                    "area",
+                    "compact",
+                    "interface_width",
+                    "occupancy",
+                    "used_fraction",
+                ]
+                .iter()
+                .any(|k| prefers(base, k))
     }
 
     pub(crate) fn next(

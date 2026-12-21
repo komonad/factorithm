@@ -28,11 +28,13 @@ fn elbow(b: &Board, p: P) -> bool {
 
 pub(crate) fn transport(b: &Board, m: &mut Value) {
     let (mut belts, mut pipes) = (0, 0);
+    let (mut handling, mut buffers, mut surface) = (0, 0, 0);
     let (mut turns, mut bends, mut short, mut shallow) = (0, 0, 0, 0);
     let (mut inline, mut opposing, mut filters) = (0, 0, 0);
     for e in &b.entities {
         let name = e.name.as_str();
         if name.ends_with("belt") {
+            surface += e.size.area();
             belts += 1;
             let sides = [1, 3]
                 .into_iter()
@@ -49,10 +51,16 @@ pub(crate) fn transport(b: &Board, m: &mut Value) {
                 filters += sides;
             }
         } else if name.ends_with("splitter") {
+            surface += e.size.area();
             belts += 2;
         } else if matches!(name, "pipe" | "pipe-to-ground" | "overflow-valve" | "pump") {
+            surface += e.size.area();
             pipes += e.size.area();
             bends += i32::from(name == "pipe" && elbow(b, e.pos));
+        } else if name.ends_with("inserter") || name == HEAT {
+            handling += e.size.area();
+        } else if name.ends_with("-chest") || name == "storage-tank" {
+            buffers += e.size.area();
         }
     }
     for t in &b.tunnels {
@@ -81,6 +89,18 @@ pub(crate) fn transport(b: &Board, m: &mut Value) {
     m["belt_tiles"] = json!(belts);
     m["pipe_tiles"] = json!(pipes);
     m["routing_tiles"] = json!(belts + pipes);
+    // Count a tunnel by span, even when its surface footprint is only two ends.
+    let logistics = belts + pipes + handling + buffers;
+    m["buffer_tiles"] = json!(buffers);
+    m["logistics_tiles"] = json!(logistics);
+    if let Some(area) = m["area"].as_i64() {
+        m["compact"] = json!(area + i64::from(logistics));
+        if let Some(used) = m["used"].as_i64() {
+            let body = used - i64::from(surface);
+            m["non_routing_tiles"] = json!(body);
+            m["non_routing_occupancy"] = json!(body as f64 / area.max(1) as f64);
+        }
+    }
 }
 
 // A clear n x n pad at (x,y) covers all n rows of its footprint. Mark
@@ -264,6 +284,35 @@ pub(super) fn extend(b: &Board, lo: P, hi: P, m: &mut Value, platform: bool) {
 mod tests {
     use super::*;
     #[test]
+    fn compact_charges_every_transfer_step_and_ignores_idle_fill() {
+        let mut surface = Board::default();
+        for x in 0..=6 {
+            surface.belt(P(x, 0), E).unwrap();
+        }
+        surface.belt(P(6, 5), E).unwrap();
+        let mut tunnel = Board::default();
+        tunnel.underground(P(0, 0), P(6, 0), E, 1).unwrap();
+        tunnel.belt(P(6, 5), E).unwrap();
+        let before = metrics(&surface);
+        let buried = metrics(&tunnel);
+        assert_eq!(before["compact"], 42 + 8);
+        assert_eq!(before["compact"], buried["compact"]);
+        assert_eq!(buried["non_routing_tiles"], 0);
+        let mut filled = tunnel.clone();
+        filled.add(BEACON, P(3, 3), N, json!({})).unwrap();
+        let after = metrics(&filled);
+        assert_eq!(after["compact"], buried["compact"]);
+        assert!(after["cost_index"].as_f64() > buried["cost_index"].as_f64());
+        assert_eq!(after["non_routing_tiles"], 9);
+        tunnel.add("steel-chest", P(2, 3), N, json!({})).unwrap();
+        tunnel.add(BULK, P(2, 2), S, json!({})).unwrap();
+        tunnel.add("storage-tank", P(4, 3), N, json!({})).unwrap();
+        let buffered = metrics(&tunnel);
+        assert_eq!(buffered["buffer_tiles"], 10);
+        assert_eq!(buffered["logistics_tiles"], 19);
+        assert_eq!(buffered["compact"], 61);
+    }
+    #[test]
     fn crossings_on_separate_layers_contribute_to_length() {
         let mut b = Board::default();
         b.underground(P(1, 4), P(6, 4), E, 1).unwrap();
@@ -287,6 +336,8 @@ mod tests {
         assert_eq!(m["belt_tiles"], 2);
         assert_eq!(m["pipe_tiles"], 2);
         assert_eq!(m["routing_tiles"], 4);
+        assert_eq!(m["logistics_tiles"], 5);
+        assert_eq!(m["non_routing_tiles"], 1);
     }
     #[test]
     fn a_side_feed_is_distinct_from_a_bend() {

@@ -56,6 +56,7 @@ impl Stream {
 
 fn prefers(job: &Job, key: &str) -> bool {
     job.objective == key
+        || (key == "area" && job.objective == "compact")
         || job
             .optimize
             .iter()
@@ -251,7 +252,7 @@ fn opening(job: &Job, demand: &Plan) -> Option<Draft> {
                 if let Some(revised) = rewrite::revise(&cfg, demand, &g.blocks[id], &mut rng) {
                     revisions.push(revised);
                 }
-                if job.objective == "area" {
+                if matches!(job.objective.as_str(), "area" | "compact") {
                     let mut local = cfg;
                     local.floor.insert("repair".into(), json!([id]));
                     revisions.push(local);

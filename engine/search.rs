@@ -1030,6 +1030,8 @@ fn ranking(job: &Job) -> Answer<Vec<(&str, f64)>> {
         keys.push((job.objective.as_str(), 0.));
         if job.objective == "area" {
             keys.push(("unpaired_output_arms", 0.));
+        } else if job.objective == "compact" {
+            keys.extend([("cost", 0.), ("splitters", 0.), ("belt_turns", 0.)]);
         }
     }
     keys.extend([
@@ -1191,6 +1193,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn compact_balances_land_with_complete_transport_and_breaks_ties_by_cost() {
+        let mut job = Job::parse(
+            r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"],"objective":"compact"}"#,
+        )
+        .unwrap();
+        let base = attempt(&job, &plan::for_layout(&job).unwrap(), 0).unwrap();
+        let example = |land: i32, length: i32, cost: i32| {
+            let mut v = base.metrics.clone();
+            v["compact"] = json!(land + length);
+            v["area"] = json!(land);
+            v["logistics_tiles"] = json!(length);
+            v["cost_index"] = json!(cost);
+            v
+        };
+        let a = example(100, 95, 20);
+        let b = example(105, 65, 40);
+        let c = example(105, 65, 38);
+        let d = example(150, 30, 20);
+        let variants = [&a, &b, &c, &d];
+        assert_eq!(select_metrics(&job, &variants).unwrap(), Some(2));
+        job.optimize = vec![json!("logistics_tiles"), json!("area")];
+        assert_eq!(select_metrics(&job, &variants).unwrap(), Some(3));
+    }
     #[test]
     fn length_objectives_rank_complete_paths_including_buried_segments() {
         for (objective, focus, winner) in [

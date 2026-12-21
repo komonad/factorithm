@@ -1,0 +1,23 @@
+{
+  "per_min": {
+    "automation-science-pack": 28800
+  },
+  "raw": [
+    "molten-iron",
+    "molten-copper"
+  ],
+  "power": {
+    "pole": "substation",
+    "quality": "legendary"
+  },
+  "constraints": {
+    "minimum_input_belts": true
+  },
+  "objective": "area",
+  "seed": 49,
+  "attempts": 8,
+  "keep": 1,
+  "warmup": 600,
+  "seconds": 600,
+  "period": 1
+}

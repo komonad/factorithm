@@ -1,6 +1,7 @@
 import { $, button, element, showDialog } from "./controls.js";
 
 const labels = {
+  compact: "占地与物流合计", logistics_tiles: "物流用量",
   area: "占地面积", interface_width: "接口宽度", depth: "进深", occupancy: "地面利用率",
   aspect_ratio: "长宽比", empty_tiles: "空地", largest_void: "最大空矩形", open_area: "开放空地",
   inlet_open_area: "入口空地", used: "实体占地", cost: "造价", inputs: "输入消耗", input_belts: "输入带数",
