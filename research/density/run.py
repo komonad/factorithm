@@ -37,7 +37,15 @@ def main():
     p.add_argument("--cases", nargs="+")
     p.add_argument(
         "--objective",
-        choices=["original", "area", "wiring", "compact", "balanced", "belts"],
+        choices=[
+            "original",
+            "area",
+            "wiring",
+            "compact",
+            "balanced",
+            "belts",
+            "alignment",
+        ],
         default="original",
     )
     p.add_argument("--placement", choices=["adaptive", "standard"])

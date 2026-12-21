@@ -286,6 +286,19 @@ pub(crate) struct Outline {
 }
 
 impl Outline {
+    fn positions(&self, t: &Topology, job: &Job, plan: &Plan, f: &Settings) -> Answer<(P, Vec<P>)> {
+        let (mut size, mut offsets) =
+            strips::finish(t, f, self.size, self.offsets.clone(), self.minimum)?;
+        if let Some(value) = job.floor.get("compaction") {
+            adaptive::cut::refine(t, plan, &mut offsets, &mut size, value)?;
+        }
+        if let Some(value) = job.floor.get("refit") {
+            let adjustment = serde_json::from_value::<Refit>(value.clone())
+                .map_err(|e| format!("floor.refit 格式无效 {e}"))?;
+            size = adjustment.apply(size, &self.order, &mut offsets)?;
+        }
+        Ok((size, offsets))
+    }
     pub(crate) fn prepare(job: &Job, plan: &Plan, g: &mut Graph, trial: usize) -> Answer<Self> {
         let f = Settings::new(job, plan, g, trial)?;
         if let Some(value) = job.floor.get("sequence") {
@@ -319,9 +332,38 @@ impl Outline {
         let f = Settings::new(job, plan, g, trial)?;
         let mut t = Topology::new(g)?;
         t.shelves.clone_from(&self.order);
-        let (size, offsets) =
-            strips::finish(&t, &f, self.size, self.offsets.clone(), self.minimum)?;
+        let (size, offsets) = self.positions(&t, job, plan, &f)?;
         Ok(contour::margins(&t, size, &offsets, self.minimum))
+    }
+}
+
+// A replay records translations relative to the selected strip or sequence
+// solution. Junctions, supply banks, output pins and routes are rebuilt.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Refit {
+    #[serde(default)]
+    shrink: [i32; 2],
+    moves: Vec<(usize, i32, i32)>,
+}
+
+impl Refit {
+    fn apply(&self, size: P, order: &[usize], offsets: &mut [P]) -> Answer<P> {
+        let [x, y] = self.shrink;
+        if x < 0 || y < 0 || x > size.0 - 4 || y >= size.1 {
+            return Err("floor.refit 的裁边超出布局范围".into());
+        }
+        let mut allowed = order.iter().copied().collect::<BTreeSet<_>>();
+        for &(id, dx, dy) in &self.moves {
+            if !allowed.remove(&id)
+                || dx.unsigned_abs() >= size.0 as u32
+                || dy.unsigned_abs() >= size.1 as u32
+            {
+                return Err(format!("floor.refit 的生产单元编号或位移无效 {id}"));
+            }
+            offsets[id] = offsets[id] + P(dx, dy);
+        }
+        Ok(size - P(x, y))
     }
 }
 
@@ -447,16 +489,12 @@ fn mount_cells(
 
     let mut t = Topology::new(g)?;
     t.shelves.clone_from(&frame.order);
-    let (mut size, mut offsets) =
-        strips::finish(&t, &f, frame.size, frame.offsets.clone(), frame.minimum)?;
-    if let Some(value) = job.floor.get("compaction") {
-        adaptive::cut::refine(&t, plan, &mut offsets, &mut size, value)?;
-    }
+    let (mut size, mut offsets) = frame.positions(&t, job, plan, &f)?;
     let mut b = Board::default();
     for &id in &t.shelves {
         append(&mut b, &g.blocks[id].cell.board, offsets[id])?;
     }
-    if f.crop != [0; 4]
+    if (f.crop != [0; 4] || job.floor.contains_key("refit"))
         && b.occ
             .keys()
             .chain(&b.reserved)
@@ -546,6 +584,9 @@ fn mount_cells(
     };
     for p in approaches {
         b.reserved.remove(&p);
+    }
+    if job.floor.contains_key("refit") {
+        crate::fabric::check_fluids(&b, size)?;
     }
     Ok(Placement {
         b,

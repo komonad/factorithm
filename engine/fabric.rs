@@ -79,6 +79,11 @@ fn wet_sites(b: &Board, size: P) -> Answer<BTreeMap<P, usize>> {
     Ok(wet)
 }
 
+/// Fixed pipe contacts cannot be separated by rerouting a free segment.
+pub(crate) fn check_fluids(b: &Board, size: P) -> Answer<()> {
+    wet_sites(b, size).map(drop)
+}
+
 /// A pipe shared by several sockets or by a fixed branch needs more than
 /// the single surface connection of a pipe-to-ground.
 fn socket_launches(b: &Board, width: i32) -> Vec<(usize, u8)> {

@@ -28,6 +28,8 @@ fn block(b: &synthesis::Block, job: &Job, plan: &Plan) -> Value {
         "core":[core.left,core.top,core.width,core.height],
         "in":pins(&c.inputs),"out":pins(&c.outputs),
         "work":fields,
+        "machines":c.board.entities.iter().filter(|e|!e.recipe.is_empty()||job.rules().machines.contains_key(&e.name)).map(|e|json!([e.pos.0,e.pos.1,e.size.0,e.size.1,e.recipe])).collect::<Vec<_>>(),
+        "arms":c.board.entities.iter().filter(|e|e.name.ends_with("inserter")).map(|e|json!([e.pos.0,e.pos.1,e.d])).collect::<Vec<_>>(),
         "occupied":c.board.occ.keys().copied().map(xy).collect::<Vec<_>>(),
         "reserved":c.board.reserved.iter().copied().map(xy).collect::<Vec<_>>(),
         "fluids":c.board.terminals.iter().map(|(k,v)|(k,v.iter().copied().map(xy).collect::<Vec<_>>())).collect::<std::collections::BTreeMap<_,_>>(),
@@ -48,7 +50,7 @@ fn snapshot(job: &Job, plan: &Plan, mut g: Graph, trial: usize) -> Answer<Value>
     let f = Settings::new(job, plan, &g, trial)?;
     let mut t = Topology::new(&g)?;
     t.shelves.clone_from(&frame.order);
-    let (size, offsets) = strips::finish(&t, &f, frame.size, frame.offsets.clone(), frame.minimum)?;
+    let (size, offsets) = frame.positions(&t, job, plan, &f)?;
     let mut blocks = Vec::new();
     for (i, b) in g.blocks.iter().enumerate() {
         let mut row = block(b, job, plan);
@@ -82,6 +84,15 @@ fn snapshot(job: &Job, plan: &Plan, mut g: Graph, trial: usize) -> Answer<Value>
         json!({"size":xy(size),"order":frame.order,"goals":t.goals,"blocks":blocks,"paths":paths});
     match super::mount(job, plan, &mut g, trial, &frame) {
         Ok(p) => {
+            // Rebuilding the supply network may renumber non-production
+            // nodes. The original shelf indices belong to the block table.
+            model["terminals"] = json!(p
+                .b
+                .terminals
+                .iter()
+                .map(|(k, v)| (k, v.iter().copied().map(xy).collect::<Vec<_>>()))
+                .collect::<std::collections::BTreeMap<_, _>>());
+            model["placed_size"] = json!(xy(p.size));
             model["coverage"] = crate::towers::quote(job, plan, trial, &g, &p);
             model["links"] = json!(p
                 .links

@@ -56,6 +56,7 @@ const FLOOR: &[&str] = &[
     "rotations",
     "sequence",
     "compaction",
+    "refit",
     "transverse",
     "regions",
     "variant",

@@ -3,6 +3,26 @@ use crate::board::{BEACON, E, N, S, STACK};
 use crate::synthesis::Block;
 use serde_json::json;
 
+#[test]
+fn refitting_translates_only_production_cells_inside_the_declared_sheet() {
+    let apply = |moves: Vec<(usize, i32, i32)>| {
+        let mut offsets = [P(1, 1), P(2, 3), P(9, 9)];
+        let edit = Refit {
+            shrink: [0, 1],
+            moves,
+        };
+        let size = edit.apply(P(17, 16), &[0, 1], &mut offsets)?;
+        Ok::<_, String>((size, offsets))
+    };
+    assert_eq!(
+        apply(vec![(1, 4, -2)]).unwrap(),
+        (P(17, 15), [P(1, 1), P(6, 1), P(9, 9)])
+    );
+    assert!(apply(vec![(0, 1, 2), (0, -1, -2)]).is_err());
+    assert!(apply(vec![(1, i32::MIN, 0)]).is_err());
+    assert!(apply(vec![(2, 1, 0)]).is_err());
+}
+
 fn two_rows() -> (Job, Plan, Graph) {
     let iron = "iron-plate";
     let product = "iron-gear-wheel";

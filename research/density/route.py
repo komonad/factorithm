@@ -39,6 +39,10 @@ def solve(args, source):
                 "splitters",
                 "beacon_joins",
                 "beacon_stagger",
+                "beacon_run_score",
+                "machine_run_score",
+                "arm_run_score",
+                "alignment",
                 "cost_index",
             )
         },
@@ -62,21 +66,58 @@ def choose(path):
         yield path.parent / f"b{v['id']}n{v['to']}" / "input.json"
 
 
+def exchanges(path, count):
+    report = read(path)
+    options = [v for v in report["trials"] if v.get("capacity", 0) >= 1 - 1e-7]
+
+    def length(x):
+        return x["wire"] + x["pipe_tree"]
+
+    def changes(x):
+        return x["prediction"][0] + x["prediction"][2] * 0.1
+
+    terms = (
+        lambda x: length(x) + 0.3 * changes(x) + 7 * x["beacons"] - 0.1 * x["score"],
+        lambda x: length(x) + 3 * changes(x),
+        lambda x: length(x) - 0.8 * x["score"] + changes(x),
+        lambda x: x["wire"] + 0.25 * x["pipe_tree"] + 0.45 * changes(x),
+        lambda x: x["beacons"] * 20 + length(x) + changes(x),
+    )
+    used = set()
+    for i in range(min(count, len(options))):
+        term = terms[i % len(terms)]
+
+        def value(v, term=term):
+            overlap = sum(tuple(q) in used for q in v["moves"])
+            return term(v) + 35 * overlap, v["tag"]
+
+        choice = min(options, key=value)
+        used.update(map(tuple, choice["moves"]))
+        options.remove(choice)
+        yield path.parent / choice["tag"] / "input.json"
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("files", type=Path, nargs="+")
     p.add_argument("--exe", type=Path, required=True)
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--top", type=int, default=6)
     args = p.parse_args()
     args.threads = args.multiplier = 1
     args.adaptive = False
     args.exe = args.exe.resolve()
     args.binary = hashlib.sha256(args.exe.read_bytes()).hexdigest()
     args.run = args.run.resolve()
-    specs = [
-        s for q in args.files for s in (choose(q) if q.name == "quotes.json" else [q])
-    ]
+    specs = []
+    for q in args.files:
+        if q.name == "quotes.json":
+            specs.extend(choose(q))
+        elif q.name == "report.json":
+            specs.extend(exchanges(q, args.top))
+        else:
+            specs.append(q)
     print("jobs", len(specs), flush=True)
     with ThreadPoolExecutor(args.workers) as pool:
         rows = list(pool.map(lambda f: solve(args, f), specs))
