@@ -25,6 +25,7 @@ pub(crate) mod orientation;
 mod ports;
 mod redistribute;
 pub(crate) mod regions;
+pub(crate) mod sharing;
 mod strips;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod study;

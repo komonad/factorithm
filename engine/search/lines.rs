@@ -2,7 +2,7 @@
 //! Both candidates keep the same external constraints and final ranking.
 use super::{data, design_plan, resolve, Answer, Candidate, Job, Plan};
 use crate::{placement::explore, synthesis};
-use serde_json::json;
+use serde_json::{json, Value};
 
 fn sample(job: &Job, round: usize) -> Option<usize> {
     let style = |key: &str| {
@@ -153,11 +153,68 @@ pub(super) fn proposal(
         .flatten()
 }
 
+pub(super) fn share(job: &Job, plan: &Plan, base: &Candidate) -> Option<Job> {
+    if !job.beacons
+        || !job.design.is_empty()
+        || !job.floor.is_empty()
+        || !job.allocation.is_empty()
+        || !job.layout_search.is_empty()
+        || job.platform()
+        || job.recycle_overflow
+        || !plan.recycle_s.is_empty()
+        || !plan.fluid_void_s.is_empty()
+        || data().heating.contains(&plan.surface)
+        || base.metrics["double_beacon_span"]
+            .as_u64()
+            .unwrap_or_default()
+            == 0
+        || base.replay["design"]["shared"] != true
+    {
+        return None;
+    }
+    let proposal = resolve(job, &base.replay).ok()?;
+    if !proposal.floor.contains_key("crop")
+        || ["regions", "refit", "transverse"]
+            .iter()
+            .any(|k| proposal.floor.contains_key(*k))
+    {
+        return None;
+    }
+    let trial = super::variant(&proposal, 0).ok()?;
+    let p = &*proposal.for_surface(&plan.surface);
+    job.inserters
+        .scope(|| {
+            job.quality.build(job.modules, || {
+                crate::inserters::supply(plan, || {
+                    crate::placement::sharing::proposal(p, &design_plan(p, plan), trial, &base.b)
+                })
+            })
+        })
+        .ok()
+        .flatten()
+}
+
+/// A merge must release at least as much beacon footprint as the extra
+/// material handling it installs. The final ranking still uses the job.
+pub(super) fn reclaims(before: &Value, after: &Value) -> bool {
+    let occupied = |m: &Value| Some(m["logistics_tiles"].as_u64()? + 9 * m["beacons"].as_u64()?);
+    matches!((occupied(before),occupied(after)),(Some(a),Some(b))if b<=a)
+        && matches!((before["double_beacon_span"].as_u64(),after["double_beacon_span"].as_u64()),(Some(a),Some(b))if b<a)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::search::Search;
-    use serde_json::Value;
+
+    #[test]
+    fn a_shared_strip_cannot_spend_more_cells_on_its_feeds_than_it_releases() {
+        let metrics = |b, n, l| json!({"beacons":b,"double_beacon_span":n,"logistics_tiles":l});
+        let before = metrics(14, 12, 80);
+        assert!(reclaims(&before, &metrics(10, 0, 116)));
+        assert!(!reclaims(&before, &metrics(10, 0, 117)));
+        assert!(!reclaims(&before, &metrics(9, 12, 75)));
+    }
 
     fn order(rate: u32) -> Value {
         json!({"per_min":{"logistic-science-pack":rate},"raw":["inserter","transport-belt"],

@@ -178,6 +178,7 @@ const MINIMIZE: &[&str] = &[
     "roboports",
     "construction_missing",
     "parallel_columns",
+    "double_beacon_span",
     "beacon_stagger",
     "beacon_irregularity",
     "aspect_ratio",

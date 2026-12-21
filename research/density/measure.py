@@ -95,6 +95,49 @@ def equipment(doc):
     }
 
 
+def opposing(sites, entities):
+    """Measure contiguous facing edges between outward-only beacon rows."""
+    machines = [e for e in entities if e[5] in MACHINES]
+    spans = defaultdict(set)
+    for axis in (0, 1):
+        other = 1 - axis
+        faces = {}
+        for site in sites:
+            directions = set()
+            for e in machines:
+                if (
+                    abs(e[0] - site[0]) >= (e[2] + 9) / 2
+                    or abs(e[1] - site[1]) >= (e[3] + 9) / 2
+                ):
+                    continue
+                gap = e[axis] - site[axis]
+                if abs(gap) < (3 + e[axis + 2]) / 2:
+                    directions.add(0)
+                else:
+                    directions.add(1 if gap > 0 else -1)
+            if len(directions) == 1:
+                faces[site[axis], site[other]] = directions.pop()
+        for (a, t), sign in faces.items():
+            if sign != -1:
+                continue
+            for dx in range(-2, 3):
+                if faces.get((a + 3, t + dx)) == 1:
+                    spans[axis, a].update(
+                        t + i for i in range(-1, 2) if abs(i - dx) <= 1
+                    )
+    lengths = []
+    for columns in spans.values():
+        for x in columns:
+            if x - 1 in columns:
+                continue
+            n = 1
+            while x + n in columns:
+                n += 1
+            if n >= 6:
+                lengths.append(n)
+    return sum(lengths), sum(x * x for x in lengths) / 9
+
+
 def rows(doc):
     sites = {
         (x, y) for x, y, _, _, _, k, *_ in doc["layout"]["entities"] if k == "beacon"
@@ -129,7 +172,10 @@ def rows(doc):
         for axis in (0, 1)
     )
     total = len(sites)
+    span, penalty = opposing(sites, doc["layout"]["entities"])
     return {
+        "double_beacon_span": span,
+        "double_beacon_score": penalty,
         "beacons_in_rows": len(members),
         "long_beacon_share": round(len(long_members) / max(total, 1), 6),
         "beacon_axis_share": round(axis_pairs / max(total * (total - 1), 1), 6),
@@ -150,9 +196,11 @@ def metrics(doc):
         ("arms", "arm_run_score"),
     ]
     v["row_score"] = sum(v[k] for _, k in fields)
-    v["alignment"] = sum((v[k] - v[n]) / v[n] for n, k in fields if v[n]) - 2 * v[
-        "beacon_stagger"
-    ] / max(v["beacons"], 1)
+    # Earlier reports preserve their published ranking formula.
+    penalty = v["double_beacon_score"] if "double_beacon_score" in m else 0
+    v["alignment"] = sum((v[k] - v[n]) / v[n] for n, k in fields if v[n]) - (
+        2 * v["beacon_stagger"] + penalty
+    ) / max(v["beacons"], 1)
     if "alignment" in m and abs(v["alignment"] - m["alignment"]) > 1e-7:
         raise ValueError("alignment differs from geometry")
     body = 0

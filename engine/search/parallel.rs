@@ -163,7 +163,7 @@ pub(super) fn evaluate(
             plan,
             trial / plans.len(),
             result.as_ref().ok(),
-            validate,
+            &mut validate,
             &mut spare,
         );
         let mut details = match &alternative {
@@ -180,6 +180,17 @@ pub(super) fn evaluate(
         details["standard"] = serde_json::json!(result.is_ok());
         result = super::compete(job, plan, result, alternative, &mut spare);
         adaptive = Some(details);
+    }
+    if let Ok(base) = &result {
+        if let Some(sibling) = super::lines::share(job, plan, base) {
+            let other = attempt(&sibling, plan, 0).and_then(&mut validate);
+            if other
+                .as_ref()
+                .is_ok_and(|v| super::lines::reclaims(&base.metrics, &v.metrics))
+            {
+                result = super::compete(job, plan, result, other, &mut spare);
+            }
+        }
     }
     let mut cached = None;
     let score = |v: &Candidate| -> Answer<Score> {

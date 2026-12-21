@@ -17,6 +17,7 @@ mod lines;
 pub(crate) use lines::align as straighten;
 mod replay;
 mod routing;
+pub(crate) mod sharing;
 mod transfer;
 pub(crate) use compact::place as assign_compact;
 #[cfg(not(target_arch = "wasm32"))]

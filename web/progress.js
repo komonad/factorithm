@@ -10,6 +10,7 @@ const metrics = {
   arm_run_score: ["arm_run_score", "机械臂排平方分", ""],
   row_score: ["row_score", "成排总分", ""],
   alignment: ["alignment", "排布整齐度", ""],
+  double_beacon_span: ["double_beacon_span", "背靠背塔排重叠", " 格"],
   logistics_tiles: ["logistics_tiles", "物流用量", " 格"],
   occupancy: ["occupancy", "地面利用率", "%"],
   used_fraction: ["used_fraction", "地面利用率", "%"],

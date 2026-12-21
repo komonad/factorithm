@@ -184,6 +184,7 @@ fn beacons(b: &Board, m: &mut Value) {
         .collect::<BTreeSet<_>>();
     let mut reflected = BTreeSet::new();
     let mut lines = BTreeMap::<P, [bool; 4]>::new();
+    let mut contacts = crate::towers::sharing::Contacts::new();
     for e in b
         .entities
         .iter()
@@ -193,6 +194,7 @@ fn beacons(b: &Board, m: &mut Value) {
         let (x, y) = e.center();
         for p in rect(start - P(4, 4), start + e.size + P(4, 4)) {
             if sites.contains(&p) {
+                contacts.entry(p).or_default().push(e);
                 if crate::towers::reflections(e, p).any(|q| sites.contains(&q)) {
                     reflected.insert(p);
                 }
@@ -222,6 +224,15 @@ fn beacons(b: &Board, m: &mut Value) {
             }
         }
     }
+    let bands = crate::towers::sharing::bands(&contacts);
+    m["double_beacon_span"] = json!(bands.iter().map(|r| r.span()).sum::<i32>());
+    m["double_beacon_score"] = json!(
+        bands
+            .iter()
+            .map(|r| i64::from(r.span()).pow(2))
+            .sum::<i64>() as f64
+            / 9.
+    );
     m["reflected_beacons"] = json!(reflected.len());
     m["beacon_irregularity"] = json!(
         2 * (sites.len() as i64 * 2 - i64::from(touching) + i64::from(stagger))

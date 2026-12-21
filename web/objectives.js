@@ -5,6 +5,7 @@ const labels = {
   beacon_run_score: "塔排平方分",
   machine_run_score: "机器排平方分", arm_run_score: "机械臂排平方分",
   row_score: "成排总分", alignment: "排布整齐度",
+  double_beacon_span: "背靠背塔排重叠",
   area: "占地面积", interface_width: "接口宽度", depth: "进深", occupancy: "地面利用率",
   aspect_ratio: "长宽比", empty_tiles: "空地", largest_void: "最大空矩形", open_area: "开放空地",
   inlet_open_area: "入口空地", used: "实体占地", cost: "造价", inputs: "输入消耗", input_belts: "输入带数",

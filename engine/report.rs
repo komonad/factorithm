@@ -210,7 +210,8 @@ pub(crate) fn body(b: &Board, prices: &Rates, platform: bool) -> Value {
     // This removes the point each isolated entity contributes to its raw score.
     m["alignment"] = json!(
         aligned
-            - 2. * m["beacon_stagger"].as_f64().unwrap_or_default()
+            - (2. * m["beacon_stagger"].as_f64().unwrap_or_default()
+                + m["double_beacon_score"].as_f64().unwrap_or_default())
                 / m["beacons"].as_f64().unwrap_or_default().max(1.)
     );
     m

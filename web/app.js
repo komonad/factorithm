@@ -1407,6 +1407,7 @@ function renderDetails({ layout, metrics: m, surface, search, heating, belts }) 
     ["插件塔", m.beacons, "座"],
     ["连续成排的插件塔", m.regularity?.in_run, "座"],
     ["错位塔对", m.beacon_stagger, "对"],
+    ["背靠背塔排重叠", m.double_beacon_span, "格"],
     ["排布整齐度", m.alignment],
     ["最长连续塔排", m.longest_beacon_run, "座"],
     ["塔排平方分", m.beacon_run_score],
