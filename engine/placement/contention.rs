@@ -2,7 +2,7 @@
 //! A passive merge constrains aggregate consumption, not the share of each
 //! producer. Size its shared upstream work for one saturated outlet at a time.
 
-use super::{Endpoint, Graph};
+use super::{Board, Endpoint, Graph, Placement, Plan, P};
 use crate::{catalog::data, inserters::extract_capacity, plan::EPS};
 use std::collections::BTreeMap;
 
@@ -59,6 +59,96 @@ pub(super) fn protect(g: &mut Graph) {
         for work in &mut b.cell.services {
             work.required *= 1. + extra / nominal;
         }
+    }
+}
+
+struct Stage {
+    recipe: usize,
+    pos: P,
+    stressed: f64,
+}
+
+/// Each chain discharges a single product to several consumers. One peer can
+/// draw from both lanes, whereas a dedicated outlet has no alternate source.
+pub(crate) struct Exposure {
+    anchor: P,
+    chains: Vec<(Stage, Vec<Stage>)>,
+}
+
+fn anchor(b: &Board) -> Option<P> {
+    b.entities
+        .iter()
+        .filter(|e| !e.recipe.is_empty())
+        .map(|e| e.pos)
+        .min()
+}
+
+impl Exposure {
+    pub(crate) fn capture(g: &Graph, p: &Placement) -> Option<Self> {
+        let mut chains = Vec::new();
+        for (i, extra) in reserve(g) {
+            let c = &g.blocks[i].cell;
+            let nominal = c.outputs.iter().map(|f| f.rate).sum::<f64>();
+            if nominal <= EPS || c.services.len() < 2 {
+                continue;
+            }
+            let mut stages = c
+                .services
+                .iter()
+                .filter_map(|s| {
+                    let &[site] = s.centers.as_slice() else {
+                        return None;
+                    };
+                    Some(Stage {
+                        recipe: s.step,
+                        pos: site + p.offsets[i],
+                        stressed: s.required * (1. + extra / nominal),
+                    })
+                })
+                .collect::<Vec<_>>();
+            if let Some(j) = stages.iter().position(|s| s.recipe == c.step) {
+                let root = stages.swap_remove(j);
+                if !stages.is_empty() {
+                    chains.push((root, stages));
+                }
+            }
+        }
+        if chains.is_empty() {
+            return None;
+        }
+        Some(Self {
+            anchor: anchor(&p.b)?,
+            chains,
+        })
+    }
+
+    // A downstream bottleneck by itself is compatible with unequal lane
+    // shares. A simultaneous bottleneck at its direct source warrants a
+    // second allocation before comparing the routed alternatives.
+    pub(crate) fn tight(&self, b: &Board, plan: &Plan) -> Option<usize> {
+        let shift = anchor(b)? - self.anchor;
+        let short = |s: &Stage| -> Option<bool> {
+            let pos = s.pos + shift;
+            let op = plan.processes.get(s.recipe)?;
+            let e = b.get(pos)?;
+            if e.pos != pos || e.recipe != op.recipe {
+                return None;
+            }
+            Some(crate::towers::commissioned_capacity(b, op, pos) + EPS < s.stressed)
+        };
+        let mut count = 0;
+        for (root, feed) in &self.chains {
+            if !short(root)? {
+                continue;
+            }
+            for other in feed {
+                if short(other)? {
+                    count += 1;
+                    break;
+                }
+            }
+        }
+        Some(count)
     }
 }
 

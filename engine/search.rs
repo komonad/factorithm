@@ -400,22 +400,39 @@ fn compact(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     let joint = !data().heating.contains(&plan.surface);
     if crate::placement::explore::large(job, &demand) {
         let (settings, g, p) = crate::placement::explore::draft(job, &demand, trial)?;
-        let alternative = if ranking(job)?
+        let belt_first = ranking(job)?
             .first()
-            .is_some_and(|s| matches!(s.0, "belts" | "belt_tiles"))
-        {
+            .is_some_and(|s| matches!(s.0, "belts" | "belt_tiles"));
+        let alternative = if belt_first {
             crate::placement::explore::transport::propose(&settings, &demand, trial, &g, &p)
         } else {
             None
         };
-        let result = complete(&settings, plan, trial, g, p, joint);
+        let solve = |cfg: &Job, g, p| {
+            let guard = if belt_first && joint && job.beacons {
+                crate::placement::contention::Exposure::capture(&g, &p)
+            } else {
+                None
+            };
+            let candidate = complete(cfg, plan, trial, g, p, joint)?;
+            if let Some(test) = guard.filter(|e| e.tight(&candidate.b, plan).is_some_and(|n| n > 0))
+            {
+                let mut revised = resolve(job, &candidate.replay)?;
+                revised
+                    .allocation
+                    .insert("branch_reserve".into(), json!(true));
+                // Resolved design and floor settings bypass topology sampling.
+                if let Ok(other) = compact(&revised, plan, trial) {
+                    if other.check(job, plan).is_ok() && test.tight(&other.b, plan) == Some(0) {
+                        return Ok(other);
+                    }
+                }
+            }
+            Ok(candidate)
+        };
+        let result = solve(&settings, g, p);
         if let Some((cfg, graph, placed)) = alternative {
-            return choose(
-                job,
-                plan,
-                result,
-                complete(&cfg, plan, trial, graph, placed, joint),
-            );
+            return choose(job, plan, result, solve(&cfg, graph, placed));
         }
         return result;
     }

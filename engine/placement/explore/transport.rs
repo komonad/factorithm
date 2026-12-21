@@ -120,12 +120,23 @@ fn alternatives(job: &Job, g: &Graph, p: &Placement, trial: usize) -> Vec<Job> {
     } else {
         rows.div_ceil(2)
     };
-    for (n, gap) in [(square, 2), (square + 1, 3), (spread, 4)] {
+    let mut variants = vec![(square, 2), (square + 1, 3), (spread, 4)];
+    if square > 1 {
+        variants.extend([
+            (square - 1, 2),
+            (square, 3),
+            (square + 1, 2),
+            (square - 1, 3),
+        ]);
+    }
+    for (n, gap) in variants {
         let mut proposal = loose.clone();
         if gap == 2 {
             proposal.design.insert("outlets".into(), json!(4));
+        } else if n < square {
+            proposal.design.insert("outlets".into(), json!(5));
         }
-        if gap == 4 {
+        if gap == 4 || (gap == 3 && n < square) {
             proposal.floor.insert("aisle".into(), json!(4));
         }
         proposal.floor.insert("gap".into(), json!(gap));
@@ -152,7 +163,12 @@ pub(crate) fn propose(
     };
     let mut score = quote(job, p);
     let mut best = None;
-    for cfg in alternatives(job, g, p, trial) {
+    for (round, cfg) in alternatives(job, g, p, trial).into_iter().enumerate() {
+        // Probe nearby strip counts if the initial proposals miss their
+        // coverage targets or a supply branch would run without headroom.
+        if round >= 4 && best.is_some() && !score.0 {
+            break;
+        }
         let Ok(mut g) = sample::graph(&cfg, plan, trial) else {
             continue;
         };

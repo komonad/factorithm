@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 pub(crate) mod adaptive;
 mod anneal;
 mod banks;
-mod contention;
+pub(crate) mod contention;
 mod contour;
 mod estimate;
 pub(crate) mod explore;
