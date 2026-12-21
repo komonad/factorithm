@@ -4,33 +4,60 @@ use super::topology::{junction, Origin};
 use super::{Answer, Board, Endpoint, Graph, Pin, Settings, Topology, P};
 use std::collections::BTreeMap;
 
-pub(super) fn fold(g: &mut Graph, id: usize, width: i32, offsets: &mut [P]) -> Answer<()> {
-    let mixed = g
-        .edges
+fn mixed_source(g: &Graph, id: usize) -> bool {
+    g.edges
         .iter()
-        .any(|(a, z)| z.owner == id && g.blocks[a.owner].details["mix"].as_bool() == Some(true));
+        .any(|(a, z)| z.owner == id && g.blocks[a.owner].details["mix"].as_bool() == Some(true))
+}
+
+fn meter_length(g: &Graph, id: usize) -> i32 {
+    let block = &g.blocks[id];
+    if block.cell.inputs.len() == 2 && !mixed_source(g, id) && block.details["settle"] != true {
+        1
+    } else {
+        2
+    }
+}
+
+// The approach to a product belt may be on either side. A belt pointing
+// into that strip from an adjacent pickup row would also discharge into it.
+fn fits_meter(b: &Board, size: P, y: i32, length: i32, product: &str) -> bool {
+    use crate::board::{E, N, S};
+    (size.0 - 1 - length..size.0 - 1).all(|x| {
+        let p = P(x, y);
+        x > 0
+            && b.get(p).is_none()
+            && !b.reserved.contains(&p)
+            && [E, N, S].into_iter().all(|d| {
+                b.get(p.step(d, -1)).is_none_or(|e| {
+                    e.d != d
+                        || e.attrs["type"] == "input"
+                        || !(e.name.ends_with("belt") || e.name.ends_with("splitter"))
+                        || e.cargo.iter().all(|v| v.split('|').all(|k| k == product))
+                })
+            })
+    })
+}
+
+pub(super) fn fold(g: &mut Graph, id: usize, width: i32, offsets: &mut [P]) -> Answer<()> {
+    let mixed = mixed_source(g, id);
+    let run = meter_length(g, id);
     let block = &mut g.blocks[id];
     let c = &mut block.cell;
     if !c.board.terminals.is_empty() {
         return Ok(());
     }
     let item = c.inputs.first().ok_or("出口缺少来料")?.name.clone();
-    let run = match c.inputs.as_mut_slice() {
+    match c.inputs.as_mut_slice() {
         [a, z] => {
             a.pin = Pin::new(P(0, 0), crate::board::S);
             z.pin = Pin::new(P(0, 0), crate::board::N);
             if mixed {
                 block.details["settle"] = serde_json::json!(true);
             }
-            if mixed || block.details["settle"] == true {
-                2
-            } else {
-                1
-            }
         }
         [a] => {
             a.pin = Pin::new(P(0, 0), crate::board::E);
-            2
         }
         _ => return Err("出口需要一条整带或两条单车道".to_owned()),
     };
@@ -170,6 +197,7 @@ pub(super) fn assign_slots(
                     && start.d.is_multiple_of(2)
                     && exit.inside(size)
                     && exit.0 < size.0 - 3
+                    && fits_meter(b, size, exit.1, meter_length(g, id), &goal.inputs[0].name)
                     && (exit.0..size.0).all(|x| {
                         let p = P(x, exit.1);
                         b.get(p).is_none() && !b.reserved.contains(&p)
@@ -183,6 +211,7 @@ pub(super) fn assign_slots(
     }
     let mut ranks = Vec::new();
     let mut anchors = Vec::new();
+    let mut meters = Vec::new();
     for (i, &id) in t.goals.iter().enumerate() {
         let mut profile = Vec::new();
         let cell = &g.blocks[id].cell;
@@ -193,6 +222,14 @@ pub(super) fn assign_slots(
             .find(|(_, _, out)| *out)
             .ok_or("目标单元缺少输出口")?;
         anchors.push(P(size.0 - 1, 0) - end);
+        meters.push(if f.compact_sinks && cell.board.terminals.is_empty() {
+            Some((
+                meter_length(g, id),
+                cell.inputs.first().ok_or("出口缺少来料")?.name.as_str(),
+            ))
+        } else {
+            None
+        });
         if f.free_outputs {
             for path in &t.paths {
                 if path.end.owner != id {
@@ -215,7 +252,11 @@ pub(super) fn assign_slots(
         }
         ranks.push(profile);
     }
+    const BLOCKED: i64 = 1 << 40;
     let cost = |i: usize, y: i32| {
+        if meters[i].is_some_and(|(n, k)| !fits_meter(b, size, y, n, k)) {
+            return BLOCKED;
+        }
         let profile = &ranks[i];
         let d = profile.iter().map(|v| i64::from(*v - y));
         let sum = d.clone().sum::<i64>().abs();
@@ -250,6 +291,9 @@ pub(super) fn assign_slots(
             rows[i] = row;
         }
         let score = rows.iter().enumerate().map(|(i, &y)| cost(i, y)).sum();
+        if score >= BLOCKED {
+            continue;
+        }
         if best.as_ref().is_none_or(|s| s.0 > score) {
             best = Some((score, rows));
         }
@@ -414,6 +458,23 @@ pub(super) fn rematch(t: &Topology, offsets: &[P], edges: &mut [(Endpoint, Endpo
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn product_slots_exclude_foreign_end_feeds_and_side_feeds() {
+        use crate::board::{E, S, W};
+        for (p, d) in [(P(6, 4), E), (P(7, 3), S)] {
+            let mut b = Board::default();
+            b.belt(p, d).unwrap();
+            b.tag(p, "iron-plate");
+            let size = P(10, 10);
+            assert!(!fits_meter(&b, size, 4, 2, "copper-plate"));
+            assert!(fits_meter(&b, size, 4, 2, "iron-plate"));
+            assert!(fits_meter(&b, size, 6, 2, "copper-plate"));
+            b.tag(p, "coal");
+            assert!(!fits_meter(&b, size, 4, 2, "iron-plate"));
+            b.entities[b.occ[&p]].d = W;
+            assert!(fits_meter(&b, size, 4, 2, "iron-plate"));
+        }
+    }
     #[test]
     fn fewer_outlets_than_slots() {
         let matrix = vec![vec![10, 9, 8], vec![30, 20, 4]];
