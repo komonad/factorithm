@@ -22,16 +22,19 @@ impl Row {
         }
     }
     fn ratio(&self, m: &Model, capacity: &[f64]) -> f64 {
+        self.service(&m.demand, capacity)
+    }
+    pub(super) fn service(&self, demand: &[f64], capacity: &[f64]) -> f64 {
         if self.lines.len() == 1 && self.lines[0].len() == 1 {
             let i = self.lines[0][0];
-            return capacity[i] / m.demand[i].max(EPS);
+            return capacity[i] / demand[i].max(EPS);
         }
         let (mut supplied, mut needed) = (0., 0.);
         for line in &self.lines {
-            let weight = m.demand[line[0]];
+            let weight = demand[line[0]];
             let bottleneck = line
                 .iter()
-                .map(|&k| capacity[k] / m.demand[k].max(EPS))
+                .map(|&k| capacity[k] / demand[k].max(EPS))
                 .fold(f64::INFINITY, f64::min);
             supplied += weight * bottleneck;
             needed += weight;
@@ -48,11 +51,23 @@ pub(super) fn rows(
     through: bool,
     network: Option<(&super::Board, &[super::Link])>,
 ) -> Vec<Row> {
+    let mut rows = production_rows(&m.groups, cells, offsets, pool, through);
+    rows.extend(super::feeds::limits(m, cells, offsets, network));
+    rows
+}
+
+pub(super) fn production_rows(
+    work: &[super::Group],
+    cells: &[Cell],
+    offsets: &[P],
+    pool: bool,
+    through: bool,
+) -> Vec<Row> {
     let mut grouped = BTreeSet::new();
     let mut rows = Vec::new();
     if pool {
         let mut groups = BTreeMap::new();
-        for (i, g) in m.groups.iter().enumerate() {
+        for (i, g) in work.iter().enumerate() {
             if g.rates.len() == 1 {
                 for &p in &g.positions {
                     groups.insert(p, i);
@@ -119,7 +134,7 @@ pub(super) fn rows(
             for &end in &consumers {
                 // Machines on one shared outlet can exchange work only if each
                 // can draw from the same set of direct suppliers.
-                let sites = &m.groups[end].positions;
+                let sites = &work[end].positions;
                 let Some(feed) = feeds.get(&sites[0]) else {
                     break;
                 };
@@ -129,10 +144,7 @@ pub(super) fn rows(
                 let line = std::iter::once(end)
                     .chain(feed.iter().copied())
                     .collect::<Vec<_>>();
-                let steps = line
-                    .iter()
-                    .map(|&k| m.groups[k].rates[0].0)
-                    .collect::<Vec<_>>();
+                let steps = line.iter().map(|&k| work[k].rates[0].0).collect::<Vec<_>>();
                 if recipe_order.as_ref().is_some_and(|other| *other != steps)
                     || line
                         .iter()
@@ -153,11 +165,10 @@ pub(super) fn rows(
         }
     }
     rows.extend(
-        (0..m.groups.len())
+        (0..work.len())
             .filter(|k| !grouped.contains(k))
             .map(Row::single),
     );
-    rows.extend(super::feeds::limits(m, cells, offsets, network));
     rows
 }
 

@@ -23,6 +23,8 @@ struct Service {
     machines: BTreeMap<usize, Machine>,
     total: Vec<f64>,
     minimum: Vec<f64>,
+    demand: Vec<f64>,
+    pools: Vec<(super::allocation::Row, f64)>,
 }
 
 impl Service {
@@ -74,7 +76,18 @@ impl Service {
             machines,
             total,
             minimum,
+            demand: work.iter().map(|g| g.required(plan)).collect(),
+            pools: Vec::new(),
         })
+    }
+
+    // A fast direct chain can cover the deficit of a slower chain sharing its
+    // output. Its surplus then belongs to that outlet's required throughput.
+    fn pool(&mut self, rows: Vec<super::allocation::Row>, margin: f64) {
+        for row in rows.into_iter().filter(|row| row.lines.len() > 1) {
+            let floor = row.service(&self.demand, &self.total).min(1. + margin);
+            self.pools.push((row, floor));
+        }
     }
 
     fn accept(&mut self, changes: &BTreeMap<usize, i32>) -> bool {
@@ -97,8 +110,20 @@ impl Service {
         {
             return false;
         }
-        for (i, v) in rates {
-            self.total[i] += v;
+        for (&i, v) in &mut rates {
+            let before = self.total[i];
+            self.total[i] += *v;
+            *v = before;
+        }
+        if self
+            .pools
+            .iter()
+            .any(|(row, floor)| row.service(&self.demand, &self.total) + EPS < *floor)
+        {
+            for (i, before) in rates {
+                self.total[i] = before;
+            }
+            return false;
         }
         for (&id, &delta) in changes {
             if delta != 0 {
@@ -435,9 +460,12 @@ pub(crate) fn align(b: &mut Board, cells: &[Cell], offsets: &[P], plan: &Plan, j
         tunnels: spans(b),
     };
     let mut sites = before.keys().copied().collect::<Sites>();
-    let Some(mut service) = Service::new(b, &groups(cells, offsets), plan, margin(job)) else {
+    let work = groups(cells, offsets);
+    let Some(mut service) = Service::new(b, &work, plan, margin(job)) else {
         return 0;
     };
+    let rows = super::allocation::production_rows(&work, cells, offsets, true, true);
+    service.pool(rows, margin(job));
     window.improve(&mut sites, &mut service, 4);
     let changes = before
         .iter()
@@ -485,6 +513,32 @@ mod tests {
     }
 
     #[test]
+    fn shared_output_retains_the_surplus_supporting_its_slower_direct_chain() {
+        let mut service = Service {
+            machines: BTreeMap::from([(
+                3,
+                Machine {
+                    row: 1,
+                    hits: 2,
+                    rate: vec![96., 103., 106.],
+                },
+            )]),
+            total: vec![110., 106., 110., 96.],
+            minimum: vec![103., 103., 103., 96.],
+            demand: vec![100.; 4],
+            pools: vec![],
+        };
+        let row = super::super::allocation::Row {
+            lines: vec![vec![0, 1], vec![2, 3]],
+            branch: None,
+        };
+        service.pool(vec![row], 0.03);
+        assert!(!service.accept(&BTreeMap::from([(3, -1)])));
+        assert_eq!(service.machines[&3].hits, 2);
+        assert_eq!(service.total[1], 106.);
+    }
+
+    #[test]
     fn clipped_contacts_cannot_pay_for_a_deficit_on_another_line() {
         let machine = |row, hits, rate| Machine { row, hits, rate };
         let mut limits = Service {
@@ -496,6 +550,8 @@ mod tests {
             ]),
             total: vec![12., 4.],
             minimum: vec![12., 4.],
+            demand: vec![12., 4.],
+            pools: Vec::new(),
         };
         for id in [1, 2, 4] {
             assert!(!limits.accept(&BTreeMap::from([(0, -1), (id, 1)])));
