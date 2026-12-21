@@ -77,7 +77,11 @@ fn policy(job: &Job, trial: usize, r: &mut Stream) -> Job {
         0
     };
     let towers = job.towers.min((if conservative { 7 } else { 8 }) - station);
+    let single = !job.beacons
+        && !crate::inserters::allowed(crate::board::STACK)
+        && crate::inserters::allowed(crate::inserters::LONG);
     let objective = match job.objective.as_str() {
+        _ if single && trial % 5 != 4 => "cost",
         "balanced" if focus => "area",
         "arms" | "cost" | "inputs" => job.objective.as_str(),
         _ if focus => "area",
@@ -166,6 +170,8 @@ fn fit(job: &mut Job, g: &Graph, trial: usize, r: &mut Stream) -> bool {
         .and_then(Value::as_f64)
     {
         r.range((0.8 * cap).max(1.), cap)
+    } else if !job.beacons && !narrow && !crate::inserters::allowed(crate::board::STACK) {
+        r.range(1.12, 1.82)
     } else if narrow {
         r.range(2.65, 3.45)
     } else {

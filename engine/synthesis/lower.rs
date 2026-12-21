@@ -4,6 +4,8 @@ use super::*;
 use crate::plan::Job;
 use std::collections::{BTreeMap, VecDeque};
 
+mod liquid;
+
 impl Policy {
     pub(super) fn new(job: &Job, trial: usize) -> Answer<Self> {
         let num = |key: &str, default: f64| {
@@ -430,6 +432,14 @@ impl Builder {
             let n = ((op.runs_s * policy.margin / op.capacity(policy.towers) - EPS).ceil()
                 as usize)
                 .max(1);
+            if policy.shared && !data().heating.contains(&plan.surface) {
+                if let Some(row) = liquid::bank(plan, step, n, policy.variant)
+                    .filter(|r| job.max_depth.is_none_or(|w| r.cell.size.0 <= w))
+                {
+                    self.add(row, true);
+                    continue;
+                }
+            }
             // A joint row can share edge pipes only when both sockets
             // carry the same fluid after choosing each local orientation.
             if n > 1 && !op.beacons && op.outputs.len() > 1 && policy.shared && n <= 64 {

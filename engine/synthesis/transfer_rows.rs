@@ -31,7 +31,7 @@ impl<'a> Line<'a> {
             .filter(|(k, _)| k.as_str() != omit)
             .map(|(k, &v)| (k.as_str(), v * work))
             .collect();
-        if feeds.is_empty() || feeds.len() > 2 {
+        if feeds.is_empty() || feeds.len() > 3 {
             return None;
         }
         let lane = policy
@@ -71,6 +71,87 @@ impl<'a> Line<'a> {
         Some(())
     }
 
+    fn inlet(
+        &self,
+        block: &mut Block,
+        width: i32,
+        count: usize,
+        policy: &Policy,
+        starts: &[i32],
+    ) -> Option<()> {
+        let slots = self.side as usize;
+        let mut choices = Vec::new();
+        for mask in 1..1usize << self.feeds.len() {
+            let (near, far): (Vec<_>, Vec<_>) = self
+                .feeds
+                .iter()
+                .copied()
+                .enumerate()
+                .partition(|(i, _)| mask & (1 << i) != 0);
+            if near.len() > 2 || far.len() > 2 || far.len() == 2 && near.len() == 2 {
+                continue;
+            }
+            let near = near.into_iter().map(|(_, p)| p).collect::<Vec<_>>();
+            let far = far.into_iter().map(|(_, p)| p).collect::<Vec<_>>();
+            let loads = near
+                .iter()
+                .map(|&(k, q)| (k, q / count as f64))
+                .collect::<Vec<_>>();
+            let Some(group) = hands::pickup(&loads, slots - usize::from(!far.is_empty()), policy)
+            else {
+                continue;
+            };
+            let far_rate = far.iter().map(|(_, q)| q).sum::<f64>() / count as f64;
+            if let Some(stack) = far.iter().map(|(k, _)| data().stack(k)).min() {
+                let allowance = policy.hand_use * if far.len() > 1 { 0.7 } else { 1. };
+                if !inserters::long_feed(far_rate * policy.margin / allowance, stack) {
+                    continue;
+                }
+            }
+            let score = (
+                !far.is_empty(),
+                group.hands.len(),
+                (far_rate * 10000.).round() as usize,
+            );
+            choices.push((score, near, far, group))
+        }
+        let (_, near, far, group) = choices.into_iter().min_by_key(|t| t.0)?;
+        let near_names = near.iter().map(|&(k, _)| k).collect::<Vec<_>>();
+        for &x in starts {
+            let y = -1;
+            let xs = x..x + self.side;
+            let pads = crate::weave::pads(&block.cell.board, xs.clone(), x + self.side / 2, y);
+            hands::place(&mut block.cell.board, &pads, S, &group, &near_names)?;
+            if !far.is_empty() {
+                let p = *crate::weave::pads(&block.cell.board, xs, x + self.side / 2, y).first()?;
+                block.cell.board.add(LONG, p, N, json!({})).ok()?;
+                for &(k, _) in &far {
+                    block.cell.board.tag(p, k);
+                }
+            }
+        }
+        for (i, feeds) in [near, far].into_iter().enumerate() {
+            if feeds.is_empty() {
+                continue;
+            }
+            let y = -2 - i as i32;
+            let left = if feeds.len() == 1 { 0 } else { -2 };
+            for (j, &(k, rate)) in feeds.iter().enumerate() {
+                let face = if feeds.len() == 1 { E } else { [S, N][j] };
+                block.inlet(k, rate, Pin::new(P(left, y), face), false);
+            }
+            for x in left..width {
+                let p = P(x, y);
+                block.cell.board.belt(p, E).ok()?;
+                for &(k, _) in &feeds {
+                    block.cell.board.tag(p, k);
+                }
+            }
+            block.cell.board.reserved.insert(P(width, y));
+        }
+        Some(())
+    }
+
     fn track(&self, b: &mut Block, y: i32, width: i32) -> Option<()> {
         let left = if self.feeds.len() == 1 { 0 } else { -1 };
         for (i, &(k, rate)) in self.feeds.iter().enumerate() {
@@ -96,15 +177,55 @@ struct Unit {
 }
 
 impl Unit {
-    fn starts(&self, n: usize, side: i32) -> Vec<i32> {
-        let mut starts = Vec::new();
-        for j in 0..self.repeat {
-            for i in 0..n {
-                let num = (2 * i + 1) as i32 * self.pitch - side * n as i32;
-                starts.push(j as i32 * self.pitch + (num + n as i32) / (2 * n as i32));
+    // Consecutive machines are disjoint. Intersecting rate intervals
+    // require at least one common tile on the two facing edges.
+    fn positions(&self, upper: i32, lower: i32) -> Option<(Vec<i32>, Vec<i32>)> {
+        let (m, n) = (self.top, self.bottom);
+        let mut edges = Vec::new();
+        for (first, len, side) in [(0, m, upper), (m, n, lower)] {
+            for i in first + 1..first + len {
+                edges.push((i - 1, i, side));
             }
         }
-        starts
+        for i in 0..m {
+            for j in i * n / m..((i + 1) * n).div_ceil(m) {
+                edges.push((i, m + j, 1 - lower));
+                edges.push((m + j, i, 1 - upper));
+            }
+        }
+        let mut min = vec![0; m + n];
+        let mut max = (0..m + n)
+            .map(|i| self.pitch - if i < m { upper } else { lower })
+            .collect::<Vec<_>>();
+        for _ in 0..m + n {
+            let mut changed = false;
+            for &(a, b, d) in &edges {
+                if min[a] + d > max[b] {
+                    return None;
+                }
+                if min[b] < min[a] + d {
+                    min[b] = min[a] + d;
+                    changed = true;
+                }
+                if max[a] > max[b] - d {
+                    max[a] = max[b] - d;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let positions = |first: usize, len: usize| {
+            let mut values = Vec::new();
+            for unit in 0..self.repeat {
+                for i in first..first + len {
+                    values.push((min[i] + max[i] + 1) / 2 + unit as i32 * self.pitch);
+                }
+            }
+            values
+        };
+        Some((positions(0, m), positions(m, n)))
     }
 }
 
@@ -123,31 +244,15 @@ impl Pair<'_> {
     fn build(&self, unit: &Unit) -> Option<Block> {
         let mut block = Block::new("transfer", self.z.step);
         let w = unit.pitch * unit.repeat as i32;
-        let upper = unit.starts(unit.top, self.a.side);
-        let lower = unit.starts(unit.bottom, self.z.side);
+        let (upper, lower) = unit.positions(self.a.side, self.z.side)?;
         let (m, n) = (upper.len(), lower.len());
         let y = self.a.side;
         let south = y + 1 + self.z.side;
         self.a.install(&mut block, self.plan, &upper, 0)?;
         self.z.install(&mut block, self.plan, &lower, y + 1)?;
-        self.a.track(&mut block, -2, w)?;
+        self.a.inlet(&mut block, w, m, self.policy, &upper)?;
         self.z.track(&mut block, south + 2, w)?;
-        let feeds = self
-            .a
-            .feeds
-            .iter()
-            .map(|&(k, q)| (k, q / m as f64))
-            .collect::<Vec<_>>();
-        let names = feeds.iter().map(|t| t.0).collect::<Vec<_>>();
-        let pickup = hands::pickup(&feeds, self.a.side as usize, self.policy)?;
         for (i, &x) in upper.iter().enumerate() {
-            let pads = crate::weave::pads(
-                &block.cell.board,
-                x..x + self.a.side,
-                x + self.a.side / 2,
-                -1,
-            );
-            hands::place(&mut block.cell.board, &pads, S, &pickup, &names)?;
             // [i/m,(i+1)/m) and [j/n,(j+1)/n) in units of 1/(mn).
             for (j, &u) in lower
                 .iter()
@@ -217,7 +322,11 @@ impl Pair<'_> {
                     .max(self.z.count.div_ceil(bottom));
                 let count = (top + bottom) * repeat;
                 let pitch = (top as i32 * self.a.side).max(bottom as i32 * self.z.side);
-                if count > self.a.count + self.z.count + 2 || pitch * repeat as i32 > 80 {
+                if count > self.a.count + self.z.count + 2
+                    || pitch * repeat as i32 > 80
+                    || (top == 1 && bottom > 2)
+                    || (bottom == 1 && top > 2)
+                {
                     continue;
                 }
                 let score = count * 4 + pitch as usize * repeat;
@@ -245,7 +354,7 @@ pub(super) fn select(
     qty: f64,
 ) -> Option<Block> {
     if !policy.direct
-        || policy.objective != "cost"
+        || (policy.objective != "cost" && (policy.towers > 0 || policy.variant % 5 == 4))
         || plan.belts.input.stacked
         || inserters::allowed(STACK)
         || !inserters::allowed(LONG)
@@ -264,22 +373,36 @@ pub(super) fn select(
     let mut possible = op
         .inputs
         .iter()
-        .filter(|(k, a)| {
-            **a * work >= 2. * qty - EPS
-                && !data().is_fluid(k)
+        .filter(|(k, _)| {
+            !data().is_fluid(k)
                 && policy
                     .contact
                     .as_deref()
                     .is_none_or(|target| target == k.as_str())
         })
         .collect::<Vec<_>>();
-    possible.sort_by(|a, b| b.1.total_cmp(a.1));
+    let span = |k: &str, q: f64| {
+        let Some(step) = provider(plan, k) else {
+            return f64::INFINITY;
+        };
+        let source = &plan.processes[step];
+        let count = |work: f64, speed: f64| (policy.margin * work / speed - EPS).ceil();
+        let a = count(needs(plan, step, k, q * work), source.capacity(0))
+            * data().machines[&source.machine].size as f64;
+        let z = count(work, op.capacity(0)) * data().machines[&op.machine].size as f64;
+        (a - z).abs()
+    };
+    possible.sort_by(|(a, q), (b, r)| {
+        span(a, **q)
+            .total_cmp(&span(b, **r))
+            .then_with(|| r.total_cmp(q))
+    });
     possible.into_iter().find_map(|(mid, &amount)| {
         let source = provider(plan, mid)?;
         let rate = amount * work;
         let a = Line::new(plan, policy, source, needs(plan, source, mid, rate), "")?;
         let z = Line::new(plan, policy, step, work, mid)?;
-        if a.count < 2 || z.count < 2 {
+        if a.count < 2 || z.count < 2 || z.feeds.len() > 2 {
             return None;
         }
         Pair {
