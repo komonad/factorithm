@@ -107,7 +107,119 @@ impl Supply<'_> {
         Ok(())
     }
 
+    // Balance long product rows by actual throughput. The widest strip
+    // otherwise creates a complete transverse barrier for a short tunnel.
+    fn separate(&mut self, b: &Builder, ports: &[Endpoint]) -> Option<VecDeque<Group>> {
+        if !(2..=8).contains(&ports.len())
+            || self.policy.towers != 0
+            || self.plan.belts.input.stacked
+            || crate::inserters::allowed(STACK)
+            || self.policy.contact.is_some()
+            || self.plan.outputs_s.contains_key(self.item)
+        {
+            return None;
+        }
+        let op = &self.plan.processes[self.step];
+        if op.inputs.keys().any(|k| data().is_fluid(k)) || op.outputs.len() != 1 {
+            return None;
+        }
+        let total = b.sum(ports);
+        let side = data().machines[&op.machine].size;
+        let count = |rate: f64| {
+            (rate * self.policy.margin / op.outputs[self.item] / op.capacity(0) - EPS).ceil() as i32
+        };
+        let length = count(total) * side;
+        let area = self
+            .plan
+            .processes
+            .iter()
+            .map(|o| {
+                let s = data().machines[&o.machine].size;
+                (o.runs_s / o.capacity(0) - EPS).ceil() * f64::from((s + 2) * (s + 2))
+            })
+            .sum::<f64>();
+        let bound = (area.sqrt() * 0.78).max(6. * f64::from(side)) as i32;
+        let eligible = length > bound || total > self.limit + EPS;
+        // Consumers in the same downstream cone can draw from a common
+        // outlet without crossing a second production region.
+        let mut exits = vec![Vec::new(); b.g.blocks.len()];
+        for &(a, z) in &b.g.edges {
+            exits[a.owner].push(z.owner);
+        }
+        let cone = |port: Endpoint| {
+            let mut found = BTreeSet::new();
+            let mut pending = vec![port.owner];
+            while let Some(id) = pending.pop() {
+                if found.insert(id) {
+                    pending.extend(exits[id].iter().copied());
+                }
+            }
+            found
+        };
+        let cones = ports.iter().copied().map(cone).collect::<Vec<_>>();
+        let mut orders = Vec::new();
+        for mask in (1..(1 << ports.len()) - 1).step_by(2) {
+            let mut sides = [vec![], vec![]];
+            for (i, &p) in ports.iter().enumerate() {
+                sides[(mask >> i) & 1].push(p);
+            }
+            let [left, right] = sides;
+            if left.len().max(right.len()) > self.policy.taps {
+                continue;
+            }
+            let a = b.sum(&left);
+            let z = b.sum(&right);
+            if a.max(z) > self.limit + EPS {
+                continue;
+            }
+            let mut split = 0;
+            for (i, group) in cones.iter().enumerate() {
+                for (j, other) in cones[..i].iter().enumerate() {
+                    if (mask >> i ^ mask >> j) & 1 != 0 && !group.is_disjoint(other) {
+                        split += 1;
+                    }
+                }
+            }
+            let score = (
+                count(a).max(count(z)) + split * 2,
+                count(a) + count(z),
+                ((a - z).abs() * 10000.).round() as i64,
+            );
+            orders.push((
+                score,
+                [
+                    Group {
+                        rate: a,
+                        endpoints: left,
+                    },
+                    Group {
+                        rate: z,
+                        endpoints: right,
+                    },
+                ],
+            ))
+        }
+        orders.sort_by_key(|v| v.0);
+        let split_direct =
+            !eligible && count(total) >= 4 && self.row(total).is_none_or(|q| q.kind != "transfer");
+        if !eligible && !split_direct {
+            return None;
+        }
+        for (_, parts) in orders {
+            if parts.iter().all(|p| {
+                self.row(p.rate)
+                    .is_some_and(|r| eligible || r.kind == "transfer")
+            }) {
+                return Some(parts.into_iter().collect());
+            }
+        }
+        None
+    }
+
     pub(super) fn group(&mut self, b: &Builder, ports: Vec<Endpoint>) -> VecDeque<Group> {
+        if let Some(balanced) = self.separate(b, &ports) {
+            return balanced;
+        }
         if self.independent() && self.policy.individual {
             return ports
                 .into_iter()

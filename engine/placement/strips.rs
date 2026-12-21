@@ -335,7 +335,9 @@ pub(super) fn initial(
     large.sort_by_key(|&i| Reverse(weights[i]));
     for id in large {
         let demand = t.demand[id];
-        let side = if f.regional {
+        let side = if g.blocks[id].details["process_rows"].is_number() {
+            0
+        } else if f.regional {
             usize::from(demand.intake <= demand.exit)
         } else {
             usize::from(demand.exit > 0. || demand.intake == 0.)

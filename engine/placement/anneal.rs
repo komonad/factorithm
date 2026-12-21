@@ -46,6 +46,7 @@ pub(crate) struct Floor {
     pub raw: Vec<bool>,
     pub exchange: f64,
     pub pins: Vec<Pin>,
+    pub(super) alternatives: Vec<[Option<(i32, usize)>; 2]>,
     pub movable: Vec<Vec<usize>>,
     pub spines: f64,
     pub banks: Vec<Vec<usize>>,
@@ -98,6 +99,11 @@ impl Floor {
         self.nets[i].dy += p.y - q.y;
         self.nets[j].dx += q.x - p.x;
         self.nets[j].dy += q.y - p.y;
+        if !self.alternatives.is_empty() {
+            let a = self.alternatives[i][0];
+            self.alternatives[i][0] = self.alternatives[j][0];
+            self.alternatives[j][0] = a;
+        }
         self.pins[i] = Pin { end: p.end, ..q };
         self.pins[j] = Pin { end: q.end, ..p };
     }
@@ -136,11 +142,41 @@ impl Floor {
         for (k, n) in self.nets.iter().enumerate() {
             let (x, y) = self.pos[n.to];
             if n.from >= self.cells.len() {
-                wire += n.weight * (x + n.dx) as f64;
+                let mut distance = x + n.dx;
+                if let Some([_, Some((delta, d))]) = self.alternatives.get(k) {
+                    distance = (distance + if self.pins[k].end == 3 { 6 } else { 0 })
+                        .min(distance + delta + if *d == 3 { 6 } else { 0 });
+                }
+                wire += n.weight * distance as f64;
             } else {
                 let (a, b) = self.pos[n.from];
                 let dx = x - a + n.dx;
                 let dy = (y - b + n.dy).abs();
+                if let Some(&[source, sink]) = self.alternatives.get(k) {
+                    let pin = self.pins[k];
+                    let delta = y - b + n.dy;
+                    let cost = |x: i32, start: usize, end: usize| {
+                        let project = |d: usize| [-delta, x, delta, -x][d];
+                        let length = x.abs() + dy;
+                        let turns = i32::from(x != 0 && dy > 0) * 2
+                            + i32::from(project(start) <= 0) * 7
+                            + i32::from(project(end) <= 0) * 5;
+                        let excess = (length - 35).max(0) as f64;
+                        (length + turns) as f64 + self.locality * excess * excess * 0.008
+                    };
+                    let mut distance = cost(dx, pin.start, pin.end);
+                    if let Some((u, start)) = source {
+                        distance = distance.min(cost(dx - u, start, pin.end) + 1.);
+                        if let Some((v, end)) = sink {
+                            distance = distance.min(cost(dx + v - u, start, end) + 2.);
+                        }
+                    }
+                    if let Some((v, end)) = sink {
+                        distance = distance.min(cost(dx + v, pin.start, end) + 1.);
+                    }
+                    wire += distance * n.weight;
+                    continue;
+                }
                 let mut v = (dx - 1).abs() as f64 + dy as f64 * 1.24;
                 if dx < 1 {
                     v += 10. + (1 - dx) as f64 * 1.24;

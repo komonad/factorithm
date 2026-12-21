@@ -183,6 +183,23 @@ pub(super) fn improve(
                 )
             }
         };
+        if settings.reverse
+            && settings.exchange < 0.92
+            && !crate::inserters::allowed(crate::board::STACK)
+            && !plan.processes.iter().any(|op| op.beacons)
+        {
+            let alternative = |e: super::Endpoint, is_input, p: super::Pin| {
+                super::orientation::lanes::available(&g.blocks[e.owner], is_input, e.port)
+                    .map(|q| (q.p.0 - p.p.0, q.d as usize))
+            };
+            let source = match path.start {
+                Origin::Local(a) => alternative(a, false, pin),
+                _ => None,
+            };
+            model
+                .alternatives
+                .push([source, alternative(z, true, sink)]);
+        }
         let delta = sink.p - pin.p;
         model.nets.push(Net {
             from,

@@ -18,10 +18,22 @@ impl Connections {
         for (id, block) in g.blocks.iter().enumerate() {
             for svc in &block.cell.services {
                 let op = &plan.processes[svc.step];
-                for k in op.inputs.keys().filter(|k| data().is_fluid(k)) {
+                if !op
+                    .inputs
+                    .keys()
+                    .chain(op.outputs.keys())
+                    .any(|k| data().is_fluid(k))
+                {
+                    continue;
+                }
+                for k in op
+                    .inputs
+                    .keys()
+                    .filter(|k| !plan.inputs_s.contains_key(*k) || data().is_fluid(k))
+                {
                     consumers.entry(k).or_default().insert(id);
                 }
-                for k in op.outputs.keys().filter(|k| data().is_fluid(k)) {
+                for k in op.outputs.keys() {
                     producers.entry(k).or_default().insert(id);
                 }
             }

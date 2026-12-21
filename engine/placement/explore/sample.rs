@@ -194,6 +194,14 @@ pub(super) fn fresh(
         policy["star_pitch"] = json!(r.pick(&[9, 10, 10]));
         policy["paired_pickups"] = json!(!i.is_multiple_of(3));
     }
+    if !job.beacons
+        && !crate::inserters::allowed(crate::board::STACK)
+        && crate::inserters::allowed(crate::inserters::LONG)
+    {
+        policy["hand_use"] = json!(0.72);
+        policy["objective"] = json!("cost");
+    }
+
     cfg.design.extend(policy.as_object().unwrap().clone());
     let g = graph(&cfg, plan, trial)?;
     let mut aspect = if prefers(job, "interface_width") {

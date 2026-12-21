@@ -5,6 +5,7 @@ use super::{ports::estimate, strips::core, topology::Origin, Answer, Graph, Pin,
 use crate::board::E;
 use crate::synthesis::Block;
 use serde_json::json;
+pub(super) mod lanes;
 
 pub(crate) fn reflect(block: &Block, top: bool, bottom: bool) -> Option<(Block, i32)> {
     let c = &block.cell;
@@ -168,6 +169,9 @@ pub(super) fn choose(g: &mut Graph, order: &[usize], offsets: &mut [P], width: i
             offsets[id].0 += dx;
             g.blocks[id] = block;
         }
+    }
+    if !crate::inserters::allowed(crate::board::STACK) {
+        lanes::choose(g, &paths, order, offsets, width);
     }
     Ok(())
 }

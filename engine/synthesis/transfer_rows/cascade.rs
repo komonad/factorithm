@@ -80,7 +80,7 @@ impl Chain<'_> {
         let upstream = a.rate / count as f64;
         let input = hands::pickup(&[(a.feed, upstream)], 1, self.policy)?;
         let limit = data().belt_rate(a.feed);
-        let next = if a.rate <= limit * 0.95 {
+        let next = if a.rate <= limit + EPS {
             count
         } else {
             count.div_ceil(2)

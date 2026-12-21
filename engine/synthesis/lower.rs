@@ -403,6 +403,11 @@ impl Builder {
     }
 
     fn fluids(&mut self, job: &Job, plan: &Plan, policy: &Policy, ops: &[usize]) -> Answer<()> {
+        let group = !job.beacons
+            && !crate::inserters::allowed(STACK)
+            && policy.shared
+            && !data().heating.contains(&plan.surface);
+        let mut pure = vec![];
         for &step in ops {
             let op = &plan.processes[step];
             if op.solid_output().is_some() {
@@ -432,11 +437,11 @@ impl Builder {
             let n = ((op.runs_s * policy.margin / op.capacity(policy.towers) - EPS).ceil()
                 as usize)
                 .max(1);
-            if policy.shared && !data().heating.contains(&plan.surface) {
+            if group {
                 if let Some(row) = liquid::bank(plan, step, n, policy.variant)
                     .filter(|r| job.max_depth.is_none_or(|w| r.cell.size.0 <= w))
                 {
-                    self.add(row, true);
+                    pure.push(row);
                     continue;
                 }
             }
@@ -463,7 +468,11 @@ impl Builder {
                     })
                 {
                     if job.max_depth.is_none_or(|w| block.cell.size.0 <= w) {
-                        self.add(block, true);
+                        if group {
+                            pure.push(block);
+                        } else {
+                            self.add(block, true);
+                        }
                         continue;
                     }
                 }
@@ -477,8 +486,15 @@ impl Builder {
                     required: op.runs_s / n as f64,
                     centers: vec![P(0, 0)],
                 });
-                self.add(b.finish()?, true);
+                if group {
+                    pure.push(b.finish()?);
+                } else {
+                    self.add(b.finish()?, true);
+                }
             }
+        }
+        for block in liquid::arrange(pure, plan, job, policy) {
+            self.add(block, true);
         }
         Ok(())
     }

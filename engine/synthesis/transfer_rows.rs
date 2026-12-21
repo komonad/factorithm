@@ -3,6 +3,8 @@
 use super::*;
 use crate::inserters::{self, LONG};
 mod cascade;
+mod paths;
+mod side;
 
 #[derive(Clone)]
 struct Line<'a> {
@@ -111,6 +113,10 @@ impl<'a> Line<'a> {
             let score = (
                 !far.is_empty(),
                 group.hands.len(),
+                near.len() > 1
+                    && near
+                        .iter()
+                        .any(|&(k, q)| q * 2. > data().belt_rate(k) + EPS),
                 (far_rate * 10000.).round() as usize,
             );
             choices.push((score, near, far, group))
@@ -312,6 +318,11 @@ impl Pair<'_> {
     }
 
     fn select(&self) -> Option<Block> {
+        if self.plan.outputs_s.contains_key(self.name) && self.policy.variant % 5 != 3 {
+            if let Some(b) = side::select(self) {
+                return Some(b);
+            }
+        }
         let mut proposals = Vec::new();
         for top in 1usize..=4 {
             for bottom in 1usize..=4 {
@@ -329,7 +340,13 @@ impl Pair<'_> {
                 {
                     continue;
                 }
-                let score = count * 4 + pitch as usize * repeat;
+                // Balanced cycle capacities avoid wasting the last stations
+                // on one face when the other face reaches saturation.
+                let a = self.a.work / self.plan.processes[self.a.step].capacity(0);
+                let z = self.z.work / self.plan.processes[self.z.step].capacity(0);
+                let idle = ((top as f64 - bottom as f64 * a / z).abs() * repeat as f64 * 3.).round()
+                    as usize;
+                let score = count * 4 + pitch as usize * repeat + idle;
                 proposals.push((
                     score,
                     Unit {
@@ -364,6 +381,11 @@ pub(super) fn select(
         return None;
     }
     if policy.contact.is_none() {
+        if plan.outputs_s.contains_key(name) {
+            if let Some(b) = paths::select(plan, policy, step, name, qty) {
+                return Some(b);
+            }
+        }
         if let Some(b) = cascade::select(plan, policy, step, name, qty) {
             return Some(b);
         }
