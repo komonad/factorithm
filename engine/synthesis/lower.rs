@@ -860,6 +860,39 @@ enum Inputs {
     Recovered,
 }
 
+pub(crate) fn orient_feeds(job: &Job, plan: &Plan, g: &mut Graph, offsets: &mut [P]) -> Answer<()> {
+    let Some(spec) = job.floor.get("inlet_faces") else {
+        return Ok(());
+    };
+    let poses: Vec<(usize, u8)> =
+        serde_json::from_value(spec.clone()).map_err(|_| "无效的供料朝向")?;
+    let trial = job
+        .floor
+        .get("variant")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let policy = Policy::new(job, trial)?;
+    let mut used = BTreeSet::new();
+    for (i, mode) in poses {
+        let old = g
+            .blocks
+            .get(i)
+            .filter(|b| b.kind == "duplex" && b.quarter_turns == 0 && used.insert(i) && mode < 8)
+            .ok_or("供料朝向要求未旋转的连续生产排")?;
+        let item = old.details["item"].as_str().ok_or("缺少连续生产排产物")?;
+        let local = policy.for_item(job, item)?;
+        let alt = duplex::orient(plan, &local, item, old.cell.outputs[0].rate, mode)
+            .and_then(|b| rows::align_ports(old, b))
+            .ok_or_else(|| format!("{item} 的供料朝向没有可用窗口"))?;
+        if old.cell.count != alt.cell.count {
+            return Err(format!("{item} 的供料负荷无法保留"));
+        }
+        offsets[i] = offsets[i] + old.cell.origin - alt.cell.origin;
+        g.blocks[i] = alt;
+    }
+    Ok(())
+}
+
 pub(crate) fn lower(job: &Job, plan: &Plan, trial: usize) -> Answer<Graph> {
     build(job, plan, trial, Inputs::External)
 }

@@ -29,7 +29,9 @@ mod upstream;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use lower::resized;
-pub(crate) use lower::{can_contact, line_groups, lower, paired_rows, row_moves, unfed};
+pub(crate) use lower::{
+    can_contact, line_groups, lower, orient_feeds, paired_rows, row_moves, unfed,
+};
 
 #[derive(Clone)]
 struct Policy {

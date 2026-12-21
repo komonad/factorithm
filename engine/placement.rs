@@ -491,6 +491,11 @@ fn mount_cells(
     let mut t = Topology::new(g)?;
     t.shelves.clone_from(&frame.order);
     let (mut size, mut offsets) = frame.positions(&t, job, plan, &f)?;
+    if job.floor.contains_key("inlet_faces") {
+        crate::synthesis::orient_feeds(job, plan, g, &mut offsets)?;
+        t = Topology::new(g)?;
+        t.shelves.clone_from(&frame.order);
+    }
     let mut b = Board::default();
     for &id in &t.shelves {
         append(&mut b, &g.blocks[id].cell.board, offsets[id])?;

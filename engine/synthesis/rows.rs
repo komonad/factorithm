@@ -777,7 +777,13 @@ pub(super) fn resize(plan: &Plan, policy: &Policy, old: &Block, count: usize) ->
         rate,
         runs: service.required,
     };
-    let mut next = order.sized(None, Some(i32::try_from(count).ok()?))?;
+    let next = order.sized(None, Some(i32::try_from(count).ok()?))?;
+    align_ports(old, next)
+}
+
+/// Edges address ports by index, even when a face change reorders lanes.
+pub(super) fn align_ports(old: &Block, mut next: Block) -> Option<Block> {
+    let c = &old.cell;
     if next.cell.inputs.len() != c.inputs.len() || next.cell.outputs.len() != c.outputs.len() {
         return None;
     }

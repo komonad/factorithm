@@ -113,6 +113,16 @@ fn seam(b: &mut Board, split: i32, y: i32, item: &str) -> Option<Pin> {
 }
 
 pub(super) fn build(plan: &Plan, policy: &Policy, item: &str, rate: f64) -> Option<Block> {
+    orient(plan, policy, item, rate, 0)
+}
+
+pub(super) fn orient(
+    plan: &Plan,
+    policy: &Policy,
+    item: &str,
+    rate: f64,
+    mode: u8,
+) -> Option<Block> {
     let step = provider(plan, item)?;
     let op = &plan.processes[step];
     if !policy.allow_spur
@@ -125,7 +135,7 @@ pub(super) fn build(plan: &Plan, policy: &Policy, item: &str, rate: f64) -> Opti
         return None;
     }
     let mut local = policy.clone();
-    local.counter = false;
+    local.counter = mode & 4 != 0;
     local.direct = false;
     let mut left = rows::select(plan, &local, step, item, rate * 0.5)?;
     let [work] = left.cell.services.as_slice() else {
@@ -151,8 +161,44 @@ pub(super) fn build(plan: &Plan, policy: &Policy, item: &str, rate: f64) -> Opti
     if product.pin.p.1 != y || product.pin.d != E || !left.cell.board.wires.is_empty() {
         return None;
     }
-    let (right, _) = crate::placement::orientation::reflect(&left, true, false)?;
-    let offset = P(width, 0);
+    let mirrored = crate::placement::orientation::reflect(&left, true, false)?.0;
+    let right = if mode & 2 == 0 {
+        mirrored.clone()
+    } else {
+        left.clone()
+    };
+    if mode & 1 != 0 {
+        left = mirrored;
+    }
+    let clear = |x| {
+        let (a, b) = (&left.cell.board, &right.cell.board);
+        let offset = P(x, 0);
+        !b.occ.keys().any(|&p| a.occ.contains_key(&(p + offset)))
+            && !left
+                .cell
+                .inputs
+                .iter()
+                .any(|f| b.occ.contains_key(&(f.pin.before() - offset)))
+            && !right
+                .cell
+                .inputs
+                .iter()
+                .any(|f| a.occ.contains_key(&(f.pin.before() + offset)))
+            && !a
+                .reserved
+                .iter()
+                .any(|&p| b.occ.contains_key(&(p - offset)))
+            && !b
+                .reserved
+                .iter()
+                .any(|&p| a.occ.contains_key(&(p + offset)))
+    };
+    let join = if mode == 0 {
+        width
+    } else {
+        (width..=width + 12).find(|&x| clear(x))?
+    };
+    let offset = P(join, 0);
     for mut inlet in right.cell.inputs.iter().cloned() {
         inlet.pin = inlet.pin.shift(offset);
         left.cell.inputs.push(inlet);
@@ -209,6 +255,47 @@ mod tests {
         b.belt(P(3, -2), E).unwrap();
         b.reserved.insert(P(3, -2));
         assert!(join_feeds(&mut b, 5, -2).is_none());
+    }
+
+    #[test]
+    fn opposing_feed_choices_preserve_port_assignments() {
+        let item = "logistic-science-pack";
+        let job = Job::parse(
+            &json!({
+                "per_min":{(item):14400},"raw":["inserter","transport-belt"],
+                "design":{"shared":true,"choices":[[item,"duplex",true]]},"objective":"area"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let plan = crate::plan::for_layout(&job).unwrap();
+        let graph = lower(&job, &plan, 0).unwrap();
+        let id = graph
+            .blocks
+            .iter()
+            .position(|b| b.kind == "duplex")
+            .unwrap();
+        let original = &graph.blocks[id].cell;
+        for mode in 1..=3 {
+            let mut job = job.clone();
+            job.floor.insert("inlet_faces".into(), json!([[id, mode]]));
+            let mut next = graph.clone();
+            let mut offsets = vec![P::default(); graph.blocks.len()];
+            orient_feeds(&job, &plan, &mut next, &mut offsets).unwrap();
+            next.audit(&plan).unwrap();
+            let c = &next.blocks[id].cell;
+            c.board.check_belt_spans().unwrap();
+            assert!(original
+                .inputs
+                .iter()
+                .zip(&c.inputs)
+                .any(|(a, b)| a.pin.p != b.pin.p || a.pin.d != b.pin.d));
+            for (a, b) in original.inputs.iter().zip(&c.inputs) {
+                assert_eq!(a.name, b.name);
+                assert_eq!(a.rate, b.rate);
+                assert!(!c.board.occ.contains_key(&b.pin.before()));
+            }
+        }
     }
 
     #[test]
