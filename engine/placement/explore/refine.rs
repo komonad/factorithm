@@ -422,6 +422,7 @@ mod tests {
         b.belt(P(0, 0), E).unwrap();
         b.beacon(P(5, 59)).unwrap();
         let mut candidate = Candidate {
+            compaction_sites: None,
             b,
             metrics: json!({"area":11000,"interface_width":61}),
             heating: serde_json::Value::Null,

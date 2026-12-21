@@ -210,6 +210,18 @@ struct Window<'a> {
 }
 
 impl Window<'_> {
+    fn improve(&self, sites: &mut Sites, service: &mut Service, passes: usize) {
+        for _ in 0..passes {
+            let mut changed = false;
+            for edit in self.candidates(sites) {
+                changed |= self.apply(sites, &edit, service);
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
     fn candidates(&self, sites: &Sites) -> Vec<Move> {
         let mut moves = BTreeSet::new();
         for &start in &self.legal {
@@ -312,6 +324,47 @@ impl Window<'_> {
     }
 }
 
+fn margin(job: &Job) -> f64 {
+    ["margin", "reserve_margin"]
+        .iter()
+        .filter_map(|&key| job.allocation.get(key)?.as_f64())
+        .fold(0.03, f64::max)
+}
+
+// Before routing, line segments compete for the same floor as the paths.
+// Use the physical recipients of the provisional coverage model. The
+// allocation solver subsequently checks pooled and lane-specific limits.
+pub(super) fn forecast(
+    b: &Board,
+    model: &super::Model,
+    original: &Sites,
+    job: &Job,
+    plan: &Plan,
+) -> Option<Sites> {
+    if original.len() < 2 {
+        return None;
+    }
+    let legal = model.sites.iter().map(|s| s.pos).collect::<Sites>();
+    if !original.is_subset(&legal) {
+        return None;
+    }
+    let mut canvas = b.clone();
+    for &p in original {
+        canvas.beacon(p).ok()?;
+    }
+    let effects = fields(&canvas);
+    let mut service = Service::new(&canvas, &model.groups, plan, margin(job))?;
+    let mut sites = original.clone();
+    let window = Window {
+        effects: &effects,
+        legal,
+        fixed: Sites::new(),
+        tunnels: Vec::new(),
+    };
+    window.improve(&mut sites, &mut service, 2);
+    (&sites != original).then_some(sites)
+}
+
 pub(crate) fn align(b: &mut Board, cells: &[Cell], offsets: &[P], plan: &Plan, job: &Job) -> usize {
     let before = b
         .entities
@@ -382,22 +435,10 @@ pub(crate) fn align(b: &mut Board, cells: &[Cell], offsets: &[P], plan: &Plan, j
         tunnels: spans(b),
     };
     let mut sites = before.keys().copied().collect::<Sites>();
-    let margin = ["margin", "reserve_margin"]
-        .iter()
-        .filter_map(|&key| job.allocation.get(key)?.as_f64())
-        .fold(0.03, f64::max);
-    let Some(mut service) = Service::new(b, &groups(cells, offsets), plan, margin) else {
+    let Some(mut service) = Service::new(b, &groups(cells, offsets), plan, margin(job)) else {
         return 0;
     };
-    for _ in 0..4 {
-        let mut changed = false;
-        for edit in window.candidates(&sites) {
-            changed |= window.apply(&mut sites, &edit, &mut service);
-        }
-        if !changed {
-            break;
-        }
-    }
+    window.improve(&mut sites, &mut service, 4);
     let changes = before
         .iter()
         .filter_map(|(p, &id)| (!sites.contains(p)).then_some(id))

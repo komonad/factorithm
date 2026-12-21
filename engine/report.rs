@@ -218,6 +218,9 @@ pub(crate) fn body(b: &Board, prices: &Rates, platform: bool) -> Value {
 
 #[derive(Clone)]
 pub struct Candidate {
+    /// Coordinates on the routed floor before the final run exchanges.
+    /// The next compaction pass needs its original obstacle constraints.
+    pub compaction_sites: Option<Vec<[i32; 2]>>,
     pub b: Board,
     pub metrics: Value,
     pub heating: Value,

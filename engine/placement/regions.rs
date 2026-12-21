@@ -301,6 +301,7 @@ pub(crate) fn transverse(
             "clockwise"
         });
         Ok(Candidate {
+            compaction_sites: None,
             b,
             metrics,
             replay,
@@ -478,6 +479,7 @@ pub(crate) fn build(
         }
         replay["floor"]["regions"] = json!(cfg);
         return Ok(Candidate {
+            compaction_sites: None,
             b,
             metrics,
             trial,

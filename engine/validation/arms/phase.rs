@@ -91,6 +91,7 @@ fn mount(
         power::install(&mut b, size, job, "nauvis")?;
         let metrics = report::metrics(&b);
         let mut doc = report::Candidate {
+            compaction_sites: None,
             b,
             metrics,
             trial: 0,

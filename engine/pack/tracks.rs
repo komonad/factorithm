@@ -789,6 +789,7 @@ fn rewire_transposed(job: &Job, plan: &Plan, core: &Candidate) -> Option<Candida
     }
     let metrics = crate::report::estimate(&b, job, plan, &core.heating);
     Some(Candidate {
+        compaction_sites: None,
         b,
         metrics,
         heating: core.heating.clone(),

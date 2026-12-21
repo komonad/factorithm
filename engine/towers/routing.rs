@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) const DEFAULT_PRICE: f64 = 590.;
 
 struct Settings {
+    lines: bool,
     margin: f64,
     price: f64,
     share: f64,
@@ -38,6 +39,7 @@ impl Settings {
             .map(|n| n as u32)
             .unwrap_or(job.seed);
         Self {
+            lines: job.allocation.get("regular").is_some_and(|v| v == true),
             margin: option("margin", 0.014).clamp(0., 0.5),
             price: option("price", DEFAULT_PRICE).clamp(0., 10_000.),
             share: option("share", 0.41).clamp(0., 0.95),
@@ -518,7 +520,7 @@ impl Layout<'_> {
 
     fn route_rows(&self, b: &mut Board, mut model: Model, rows: Vec<Row>) -> Answer<usize> {
         let cfg = &self.settings;
-        let costs = solve::preferences(&model, cfg.share);
+        let mut costs = solve::preferences(&model, cfg.share);
         let none = Pads {
             side: 1,
             needs: Vec::new(),
@@ -607,6 +609,18 @@ impl Layout<'_> {
             }
         }
         planned = self.propose(&base, &model, &rows, &costs, planned);
+        if cfg.lines {
+            if let Some(ordered) =
+                super::lines::forecast(&base, &model, &planned.anchors, self.job, self.plan)
+                    .and_then(|sites| solve::check_anchors(&model, &rows, &sites, cfg.margin))
+            {
+                for &p in &ordered.anchors {
+                    let price = costs.entry(p).or_default();
+                    *price = (*price + 1.) * 0.7 - 1.;
+                }
+                planned = ordered;
+            }
+        }
         let mut penalty = BTreeMap::new();
         let mut rounds = 0;
         let mut last = String::new();
@@ -802,7 +816,7 @@ pub(crate) fn route(
     offsets: &[P],
     trial: usize,
 ) -> Answer<usize> {
-    Layout {
+    let layout = Layout {
         size,
         links,
         job,
@@ -810,6 +824,6 @@ pub(crate) fn route(
         cells,
         offsets,
         settings: Settings::new(job, trial),
-    }
-    .run(b)
+    };
+    layout.run(b)
 }

@@ -39,12 +39,13 @@ fn adaptive(
             && v.metrics["machines"].as_u64().is_some_and(|n| n > 100)
     }) {
         let mut proposal = resolve(job, &v.replay)?;
-        let beacons =
+        let beacons = v.compaction_sites.clone().unwrap_or_else(|| {
             v.b.entities
                 .iter()
                 .filter(|e| e.name == crate::board::BEACON)
                 .map(|e| [e.pos.0, e.pos.1])
-                .collect::<Vec<_>>();
+                .collect::<Vec<_>>()
+        });
         proposal.floor.insert(
             "compaction".into(),
             json!({
@@ -497,15 +498,32 @@ pub(crate) fn finish(
     } else {
         fabric::lanes::alternatives(&draft, trial)
     };
-    let route = |draft| {
-        let candidate = routed(job, plan, trial, &cells, draft, joint)?;
+    let route = |settings: &Job, draft| {
+        let candidate = routed(settings, plan, trial, &cells, draft, joint)?;
         candidate.b.check_belt_spans()?;
         crate::pipeline::check(&candidate.b, crate::pipeline::LIMIT)?;
         Ok(candidate)
     };
-    let mut result = route(draft);
+    let prefer_runs = job.objective == "alignment"
+        || job.optimize.iter().any(|v| {
+            v.as_str()
+                .or_else(|| v.as_object()?.keys().next().map(String::as_str))
+                .is_some_and(|k| matches!(k, "beacon_run_score" | "row_score" | "alignment"))
+        })
+        || (job.objective == "balanced" && job.optimize.is_empty() && trial % 3 == 1);
+    let extra = if prefer_runs && joint && job.beacons && !data().heating.contains(&plan.surface) {
+        let mut settings = job.clone();
+        settings.allocation.insert("regular".into(), json!(true));
+        Some(route(&settings, draft.clone()))
+    } else {
+        None
+    };
+    let mut result = route(job, draft);
+    if let Some(proposal) = extra {
+        result = choose(job, plan, result, proposal);
+    }
     for alternative in alternatives {
-        let other = route(alternative);
+        let other = route(job, alternative);
         result = choose(job, plan, result, other);
     }
     result
@@ -612,6 +630,7 @@ fn routed(
             fabric::access::trim_edges(&mut b);
         }
         Candidate {
+            compaction_sites: None,
             metrics: report::estimate(&b, job, plan, &heating),
             b,
             trial,
@@ -634,10 +653,22 @@ fn routed(
         && result.metrics["beacons"].as_u64().unwrap_or(0) >= 2
     {
         align_rows(job, plan, &mut result);
+        let compaction_sites = (job.placement == plan::PlacementMode::Adaptive
+            && result.metrics["machines"].as_u64().is_some_and(|n| n > 100))
+        .then(|| {
+            result
+                .b
+                .entities
+                .iter()
+                .filter(|e| e.name == crate::board::BEACON)
+                .map(|e| [e.pos.0, e.pos.1])
+                .collect()
+        });
         let mut aligned = result.b.clone();
         if crate::towers::straighten(&mut aligned, cells, &draft.offsets, plan, job) != 0 {
             if let Ok((loads, _)) = capacities(&aligned) {
                 let proposal = Candidate {
+                    compaction_sites: None,
                     metrics: report::estimate(&aligned, job, plan, &heating),
                     b: aligned,
                     loads,
@@ -649,6 +680,7 @@ fn routed(
                 result = choose(job, plan, Ok(proposal), Ok(result))?;
             }
         }
+        result.compaction_sites = compaction_sites;
     }
     Ok(result)
 }

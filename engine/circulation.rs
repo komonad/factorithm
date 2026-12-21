@@ -239,6 +239,7 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
     let loads = loads(&b, plan)?;
     let metrics = report::estimate(&b, job, plan, &heating);
     let result = Candidate {
+        compaction_sites: None,
         b,
         metrics,
         trial,

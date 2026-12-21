@@ -909,6 +909,35 @@ pub(super) fn solve(
     }
 }
 
+pub(super) fn check_anchors(
+    m: &Model,
+    rows: &[Row],
+    sites: &BTreeSet<P>,
+    margin: f64,
+) -> Option<Solution> {
+    let limited = vec![true; m.groups.len()];
+    let none = Pads {
+        side: 1,
+        needs: Vec::new(),
+    };
+    let problem = Problem::new(m, &limited, rows, &BTreeMap::new(), &none, margin);
+    let mut state = problem.state();
+    for (i, site) in m.sites.iter().enumerate() {
+        if sites.contains(&site.pos) {
+            if problem.vars[i]
+                .conflicts
+                .iter()
+                .any(|&id| state.selected[id])
+            {
+                return None;
+            }
+            state.set(&problem, i, true);
+        }
+    }
+    let result = state.solution(&problem);
+    (result.valid() && result.anchors.len() == sites.len()).then_some(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -244,6 +244,7 @@ pub(super) fn meets(row: &Value, job: &Job, p: &Plan) -> Answer<bool> {
         return Ok(false);
     }
     let candidate = Candidate {
+        compaction_sites: None,
         b: Board::default(),
         metrics: m.clone(),
         loads: Value::Null,
