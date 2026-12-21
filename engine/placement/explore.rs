@@ -15,6 +15,7 @@ mod screen;
 mod shape;
 #[cfg(test)]
 mod tests;
+pub(crate) mod transport;
 
 pub(crate) fn large(job: &Job, plan: &Plan) -> bool {
     job.design.is_empty()

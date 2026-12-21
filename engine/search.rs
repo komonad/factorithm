@@ -400,7 +400,24 @@ fn compact(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     let joint = !data().heating.contains(&plan.surface);
     if crate::placement::explore::large(job, &demand) {
         let (settings, g, p) = crate::placement::explore::draft(job, &demand, trial)?;
-        return complete(&settings, plan, trial, g, p, joint);
+        let alternative = if ranking(job)?
+            .first()
+            .is_some_and(|s| matches!(s.0, "belts" | "belt_tiles"))
+        {
+            crate::placement::explore::transport::propose(&settings, &demand, trial, &g, &p)
+        } else {
+            None
+        };
+        let result = complete(&settings, plan, trial, g, p, joint);
+        if let Some((cfg, graph, placed)) = alternative {
+            return choose(
+                job,
+                plan,
+                result,
+                complete(&cfg, plan, trial, graph, placed, joint),
+            );
+        }
+        return result;
     }
     let mut graph = crate::synthesis::lower(job, &demand, trial)?;
     if !joint {
