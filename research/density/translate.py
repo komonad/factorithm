@@ -41,10 +41,47 @@ def pipes(m):
             reached.append(pt)
 
 
+def stencils(f):
+    """Collect rigid groups whose reserved access tiles intersect."""
+    cells = {}
+    solid = set()
+    owner = {}
+    parent = {key: key for key in f["order"]}
+
+    def root(k):
+        while k != parent[k]:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    for key in f["order"]:
+        g = f["blocks"][key]
+        x, y = g["at"]
+        body = {(x + a, y + b) for a, b in g["occupied"]}
+        if not body.isdisjoint(solid):
+            raise ValueError("overlapping production entities")
+        solid.update(body)
+        occupied = body | {(x + a, y + b) for a, b in g["reserved"]}
+        for label, sign in (("out", 1), ("in", -1)):
+            for _, _, a, b, face in g[label]:
+                dx, dy = ((0, -1), (1, 0), (0, 1), (-1, 0))[face]
+                occupied.add((x + a + sign * dx, y + b + sign * dy))
+        cells[key] = occupied
+        for p in sorted(occupied):
+            other = owner.setdefault(p, key)
+            parent[root(key)] = root(other)
+    groups = defaultdict(list)
+    for key in f["order"]:
+        groups[root(key)].append(key)
+    for keys in groups.values():
+        yield keys, sorted(set().union(*(cells[k] for k in keys)))
+
+
 class Board:
     def __init__(self, f, layout, belt_only=False):
-        self.keys = list(f["order"])
-        self.n = n = len(self.keys)
+        shapes = list(stencils(f))
+        self.groups = [keys for keys, _ in shapes]
+        self.n = n = len(self.groups)
         self.w, self.h = f["size"]
         self.pads = np.zeros((self.h, self.w), dtype=np.int32)
         for x, y in f["coverage"]["installed"]:
@@ -53,23 +90,14 @@ class Board:
         self.ext = []
         self.points = []
         self.starts = [0]
-        for i, key in enumerate(self.keys):
-            g = f["blocks"][key]
-            x, y = g["at"]
-            occupied = set(map(tuple, g["occupied"] + g["reserved"]))
-            # The leading tile of each external contact travels with its cell.
-            for label, sign in (("out", 1), ("in", -1)):
-                for _, _, a, b, face in g[label]:
-                    dx, dy = ((0, -1), (1, 0), (0, 1), (-1, 0))[face]
-                    occupied.add((a + sign * dx, b + sign * dy))
-            sites = sorted(occupied)
+        for i, (_, sites) in enumerate(shapes):
             left, top = map(min, zip(*sites))
             right, bottom = map(max, zip(*sites))
-            self.ext.append([x + left, y + top, right - left + 1, bottom - top + 1])
+            self.ext.append([left, top, right - left + 1, bottom - top + 1])
             for u, v in sites:
-                if self.occ[y + v, x + u] != -1:
-                    raise ValueError("overlapping base stencils")
-                self.occ[y + v, x + u] = i
+                if not (0 <= u < self.w and 0 <= v < self.h):
+                    raise ValueError("contact outside placement frame")
+                self.occ[v, u] = i
                 self.points.append((u - left, v - top))
             self.starts.append(len(self.points))
         if layout:
@@ -80,7 +108,7 @@ class Board:
             # translation from production machines before pricing overlaps.
             expected = sorted(
                 (v["at"][0] + x, v["at"][1] + y, recipe)
-                for k in self.keys
+                for k in f["order"]
                 for v in [f["blocks"][k]]
                 for x, y, _, _, recipe in v["machines"]
                 if recipe
@@ -365,6 +393,7 @@ def proposals(f, seed, budget, keep, layout, belt_only=False):
         queue = rest
     meta = {
         "belt_only": belt_only,
+        "stencil_groups": [keys for keys in g.groups if len(keys) > 1],
         "device": cp.cuda.runtime.getDeviceProperties(0)["name"].decode(),
         "stencils": g.w * g.h * g.n,
         "legal": legal,
@@ -376,7 +405,10 @@ def proposals(f, seed, budget, keep, layout, belt_only=False):
         "quoted": len(choices),
     }
     jobs = [
-        {"moves": sorted([[g.keys[i], x, y] for i, x, y, _ in p]), "prediction": s}
+        {
+            "moves": sorted([[key, x, y] for i, x, y, _ in p for key in g.groups[i]]),
+            "prediction": s,
+        }
         for p, s in choices.items()
     ]
     return meta, jobs
