@@ -908,8 +908,10 @@ local function finish(c)
     buffer_checks[#buffer_checks+1]=r
     if r.ticks~=cfg.seconds*60 then fail(c,"missing buffer samples") end
     for _,k in ipairs(pair.items) do
-      if r.empty_ticks[k]>0 or r.lack_ticks[k]>0 then
-        fail(c,"batch shortage "..k.." at "..detail(c,pair.machine))
+      if r.empty_ticks[k]>0 then
+        fail(c,"empty buffer "..k.." at "..detail(c,pair.machine))
+      elseif r.lack_ticks[k]>0 then
+        fail(c,"consumer missing "..k.." at "..detail(c,pair.machine))
       end
     end
   end

@@ -2,6 +2,26 @@ use super::*;
 use crate::board::P;
 
 #[test]
+fn switching_probe_attributes_shortages_to_the_observed_inventory() -> Result<()> {
+    let spec = json!({"guards":[{"consumer":[2.5,3.5],"items":["steel-plate"]}]});
+    let mut case = json!({"buffer_checks":[{
+        "consumer":[2.5,3.5],"ticks":60,"shortage_ticks":12,
+        "empty_ticks":{"steel-plate":0},"lack_ticks":{"steel-plate":0},
+        "missing":{"pipe":12}
+    }]});
+    let faults = checks::buffers(&spec, &case, 1)?;
+    assert_eq!(faults.len(), 1);
+    let message = checks::buffer_reason(&faults[0]);
+    assert!(message.contains("pipe 12"));
+    assert!(!message.contains("缓存空置"));
+    case["buffer_checks"][0]["empty_ticks"]["steel-plate"] = json!(2);
+    let reason = checks::buffer_reason(&checks::buffers(&spec, &case, 1)?[0]);
+    assert!(reason.contains("缓存空置 steel-plate 2"));
+    assert!(reason.contains("pipe 12"));
+    Ok(())
+}
+
+#[test]
 fn enrichment_stock_is_bound_to_the_placed_centrifuges() -> Result<()> {
     let mut config: Value =
         serde_json::from_str(include_str!("../../examples/kovarex.json")).unwrap();

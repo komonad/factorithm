@@ -141,6 +141,41 @@ fn outlet(o: &mut Value, sink: &Value, w: Window) -> Result<bool> {
     Ok(passed)
 }
 
+/// The consumer can wait for ingredients supplied outside the switching cell.
+/// Missing items at its input and stock in the buffer are separate observations.
+pub(super) fn buffer_reason(c: &Value) -> String {
+    let items = |key: &str| {
+        let mut list = c[key]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, q)| {
+                q.as_u64()
+                    .filter(|n| *n > 0)
+                    .map(|ticks| (std::cmp::Reverse(ticks), name))
+            })
+            .collect::<Vec<_>>();
+        list.sort_unstable();
+        list.into_iter()
+            .map(|(n, k)| format!("{k} {} tick", n.0))
+            .collect::<Vec<_>>()
+            .join("、")
+    };
+    let mut parts = Vec::new();
+    let empty = items("empty_ticks");
+    if !empty.is_empty() {
+        parts.push(format!("缓存空置 {empty}"));
+    }
+    let missing = items("missing");
+    if !missing.is_empty() {
+        parts.push(format!("机器缺料 {missing}"));
+    }
+    if parts.is_empty() {
+        parts.push(format!("机器缺料 {} tick", c["shortage_ticks"]));
+    }
+    format!("{} · {}", parts.join("，"), c["consumer"])
+}
+
 pub(super) fn buffers(spec: &Value, case: &Value, seconds: u64) -> Result<Vec<Value>> {
     let assigned = rows(&spec["guards"])?;
     let checks = rows(&case["buffer_checks"])?;
@@ -356,7 +391,7 @@ pub(super) fn inspect(
     }
     array(&mut c["buffer_checks"])?;
     for fault in buffers(spec, c, w.seconds)? {
-        faults.push(json!(format!("缓存断供 · {}", fault["consumer"])));
+        faults.push(json!(buffer_reason(&fault)));
     }
     for fault in meters(spec, c, w.seconds, 1)? {
         faults.push(json!(format!("供给调节器偏差 · {fault}")));
