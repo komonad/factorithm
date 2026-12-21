@@ -5,6 +5,7 @@ use crate::catalog::Catalog;
 use crate::plan::{Answer, Job, Plan, EPS};
 use serde::Serialize;
 use serde_json::{json, Value};
+mod economy;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Tiers(u16);
@@ -331,6 +332,7 @@ impl Belts {
                 }
             }
         }
+        economy::size(b, plan);
         self.allowed.check(b)?;
         let db = crate::catalog::data();
         for (out, side, rates) in [

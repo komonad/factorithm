@@ -13,6 +13,9 @@ pub(super) fn environment(spec: &Value, case: &Value) -> Result<()> {
         return Err("实测地表属性与计划不一致".into());
     }
     let env = &case["environment"];
+    if !equivalent(&spec["hand_limits"], &env["hand_limits"]) {
+        return Err("机械臂运量或传送带堆叠等级与测量配置不符".into());
+    }
     if !equivalent(&spec["power"]["external"], &env["external_power"]) {
         return Err("外部测试电源与测量配置不符".into());
     }

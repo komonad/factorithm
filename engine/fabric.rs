@@ -37,7 +37,7 @@ pub struct Link {
     pub rate: f64,
 }
 
-/// A shipment may occupy just one lane. Express moves at 45/60 of turbo speed.
+/// A shipment may occupy just one lane of the auxiliary belt tier.
 pub(crate) fn express_lane_capacity(item: &str) -> f64 {
     data().belt_rate(item) * crate::inserters::tiers().auxiliary_fraction() * 0.5
 }
@@ -462,7 +462,12 @@ fn solve_once(
         ));
     }
     if code == "NO" {
-        return Err(format!("{} 找不到可用的连接路径", label(&names[n])));
+        let pin = n
+            .checked_sub(fluid_count)
+            .and_then(|i| links.get(i))
+            .map(|edge| format!(" {:?}→{:?}", edge.from.p, edge.to.p))
+            .unwrap_or_default();
+        return Err(format!("{} 找不到可用的连接路径{pin}", label(&names[n])));
     }
     if code != "OK" {
         let body = head.collect::<String>();
