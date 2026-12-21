@@ -16,6 +16,7 @@ mod anneal;
 mod banks;
 pub(crate) mod contention;
 mod contour;
+mod crossings;
 mod estimate;
 pub(crate) mod explore;
 mod feeds;
@@ -599,6 +600,14 @@ fn mount_cells(
     };
     for p in approaches {
         b.reserved.remove(&p);
+    }
+    if f.reverse
+        && f.contour
+        && !job.beacons
+        && !crate::inserters::allowed(crate::board::STACK)
+        && !data().heating.contains(&plan.surface)
+    {
+        crossings::open(&mut b, size, &links);
     }
     if job.floor.contains_key("refit") {
         crate::fabric::check_fluids(&b, size)?;

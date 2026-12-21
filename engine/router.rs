@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 use std::fmt::Write;
+mod exchange;
 const INF: i32 = 100_000_000;
 pub(crate) const SURFACE_STEP: i32 = 10;
 
@@ -1827,6 +1828,12 @@ pub fn solve(input: &str, sockets: &[(usize, u8)]) -> String {
             }
             if polish_pipes > 0 {
                 g.polish_pipes(&nets, &mut routes, &protected, polish_pipes);
+            }
+            if tax > 0
+                && !crate::inserters::allowed(crate::board::STACK)
+                && crate::inserters::allowed(crate::inserters::LONG)
+            {
+                g.shorten_detours(&nets, &mut routes, &protected);
             }
             let mut buf = String::new();
             writeln!(buf, "OK {} {}", round + 1, nets.len()).unwrap();
