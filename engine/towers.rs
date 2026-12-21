@@ -17,6 +17,8 @@ mod replay;
 mod routing;
 mod transfer;
 pub(crate) use compact::place as assign_compact;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use routing::quote;
 pub(crate) use routing::{route, DEFAULT_PRICE};
 
 struct Consumer {

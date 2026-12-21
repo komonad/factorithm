@@ -533,6 +533,16 @@ impl Supply<'_> {
                 if let Some(feed) = self.policy.contact.as_deref() {
                     if let Some(row) =
                         coupled::select(self.plan, self.policy, self.step, self.item, q, feed)
+                            .or_else(|| {
+                                contact::adjacent(
+                                    self.plan,
+                                    self.policy,
+                                    self.step,
+                                    self.item,
+                                    q,
+                                    feed,
+                                )
+                            })
                     {
                         return Some(row);
                     }
@@ -570,7 +580,13 @@ impl Supply<'_> {
         let q = b.g.sink(target).rate;
         let consumer = &b.g.blocks[target.owner];
         let full = consumer.full.contains(&target.port);
-        if !full && self.policy.direct && self.policy.towers >= 7 && q <= 110. && self.policy.star {
+        if !full
+            && self.policy.contact.is_none()
+            && self.policy.direct
+            && self.policy.towers >= 7
+            && q <= 110.
+            && self.policy.star
+        {
             if let Some(cluster) = clusters::star_variant(
                 self.plan,
                 self.item,
@@ -643,6 +659,9 @@ impl Supply<'_> {
     }
 
     fn combine(&mut self, groups: &VecDeque<Group>) -> Option<Block> {
+        if self.policy.contact.is_some() {
+            return None;
+        }
         if let Some(row) = self.through_row(groups) {
             return Some(row);
         }
@@ -887,8 +906,34 @@ fn build(job: &Job, plan: &Plan, trial: usize, inputs: Inputs) -> Answer<Graph> 
         b.g.external.extend(b.pending.into_values().flatten());
         collapse_supply_joins(&mut b.g);
     }
+    if let Some(raw) = job.design.get("machine_counts") {
+        let entries: Vec<(usize, usize)> =
+            serde_json::from_value(raw.clone()).map_err(|_| "生产组机器数设置无效")?;
+        let mut seen = BTreeSet::new();
+        for (i, count) in entries {
+            let old =
+                b.g.blocks
+                    .get(i)
+                    .filter(|_| seen.insert(i))
+                    .ok_or("生产组编号无效或重复")?;
+            b.g.blocks[i] = resized(job, plan, trial, old, count)
+                .ok_or_else(|| format!("生产组 {i} 无法用 {count} 台机器保留供料接口"))?;
+        }
+    }
     b.g.audit(plan)?;
     Ok(b.g)
+}
+
+pub(crate) fn resized(
+    job: &Job,
+    plan: &Plan,
+    trial: usize,
+    old: &Block,
+    count: usize,
+) -> Option<Block> {
+    let item = old.details["item"].as_str()?;
+    let policy = Policy::new(job, trial).ok()?.for_item(job, item).ok()?;
+    rows::resize(plan, &policy, old, count)
 }
 
 fn row_output<'a>(block: &'a Block, plan: &'a Plan) -> Option<(&'a str, f64)> {
@@ -1061,6 +1106,45 @@ pub(crate) fn row_moves(job: &Job, plan: &Plan, trial: usize) -> Answer<Vec<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resizing_one_face_keeps_all_external_rates_and_every_sibling() {
+        let mut job =
+            Job::parse(include_str!("../../research/density/jobs/fluid-red.json")).unwrap();
+        job.design.insert("shared".into(), json!(true));
+        let plan = crate::plan::for_layout(&job).unwrap();
+        let g = lower(&job, &plan, 0).unwrap();
+        let (id, n) = g
+            .blocks
+            .iter()
+            .enumerate()
+            .find_map(|(i, b)| {
+                let count = b.cell.count + 1;
+                resized(&job, &plan, 0, b, count).map(|_| (i, count))
+            })
+            .unwrap();
+        job.design.insert("machine_counts".into(), json!([[id, n]]));
+        let revised = lower(&job, &plan, 0).unwrap();
+        revised.audit(&plan).unwrap();
+        assert_eq!(revised.blocks.len(), g.blocks.len());
+        for (i, (a, b)) in g.blocks.iter().zip(revised.blocks.iter()).enumerate() {
+            assert_eq!(a.cell.count + usize::from(i == id), b.cell.count);
+            assert_eq!(a.cell.inputs.len(), b.cell.inputs.len());
+            assert_eq!(a.full, b.full);
+            for (u, v) in a.cell.inputs.iter().zip(&b.cell.inputs) {
+                assert_eq!(u.name, v.name);
+                assert!((u.rate - v.rate).abs() < EPS);
+            }
+        }
+        for bad in [
+            json!([[id, n], [id, n]]),
+            json!([[id, 0]]),
+            json!([[g.blocks.len(), 1]]),
+        ] {
+            job.design.insert("machine_counts".into(), bad);
+            assert!(lower(&job, &plan, 0).is_err());
+        }
+    }
 
     #[test]
     fn paired_rows_protect_only_suppliers_exposed_to_a_lost_beacon() {

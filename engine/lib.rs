@@ -42,6 +42,8 @@ mod weave;
 
 pub use catalog::recipes;
 pub const GENERATOR_VERSION: &str = env!("CARGO_PKG_VERSION");
+#[cfg(not(target_arch = "wasm32"))]
+pub use placement::study::floor_model;
 pub use plan::{network, payload};
 use plan::{Answer, Job};
 #[cfg(not(target_arch = "wasm32"))]

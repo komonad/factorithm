@@ -26,6 +26,8 @@ mod ports;
 mod redistribute;
 pub(crate) mod regions;
 mod strips;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod study;
 mod supply;
 pub(crate) use supply::Sources;
 #[cfg(test)]

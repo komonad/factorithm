@@ -413,6 +413,10 @@ impl Order<'_> {
     }
 
     fn with_feeds(&self, partition: Option<[usize; 2]>) -> Option<Block> {
+        self.sized(partition, None)
+    }
+
+    fn sized(&self, partition: Option<[usize; 2]>, exact: Option<i32>) -> Option<Block> {
         let op = &self.plan.processes[self.step];
         let ctrl = self.policy;
         let size = data().machines[&op.machine].size;
@@ -425,7 +429,8 @@ impl Order<'_> {
             .map(|(k, q)| (k.clone(), self.runs * q))
             .collect::<Rates>();
         let mut choices = vec![Vec::<&str>::new()];
-        if partition.is_none()
+        if exact.is_none()
+            && partition.is_none()
             && ctrl.direct
             && nmin == 1
             && size <= 5
@@ -474,7 +479,9 @@ impl Order<'_> {
                     -6
                 };
                 let top = i32::from(!chain.is_empty() && size == 3);
-                let counts = if let Some([a, b]) = partition {
+                let counts = if let Some(n) = exact {
+                    n..=n
+                } else if let Some([a, b]) = partition {
                     let n = i32::try_from(a + b).ok()?;
                     nmin.max(n)..=n
                 } else {
@@ -730,6 +737,72 @@ pub(super) fn through(
         runs,
     };
     order.select().or_else(|| order.with_feeds(Some(parts)))
+}
+
+/// Rebuild the entire work face. Neighbouring producers keep their port
+/// indices and rates, including the distinction between full and mixed lanes.
+pub(super) fn resize(plan: &Plan, policy: &Policy, old: &Block, count: usize) -> Option<Block> {
+    let c = &old.cell;
+    let [service] = c.services.as_slice() else {
+        return None;
+    };
+    if old.kind != "row"
+        || old.quarter_turns != 0
+        || c.count.abs_diff(count) != 1
+        || count == 0
+        || c.count != service.centers.len()
+        || service.step != c.step
+        || old.details["tracks"].is_null()
+    {
+        return None;
+    }
+    let item = old.details["item"].as_str()?;
+    let rate = old.details["rate"].as_f64()?;
+    let op = &plan.processes[c.step];
+    if op.capacity(if op.beacons {
+        data().beacon.profile.len()
+    } else {
+        0
+    }) * count as f64
+        + EPS
+        < service.required
+    {
+        return None;
+    }
+    let order = Order {
+        plan,
+        policy,
+        step: c.step,
+        item,
+        rate,
+        runs: service.required,
+    };
+    let mut next = order.sized(None, Some(i32::try_from(count).ok()?))?;
+    if next.cell.inputs.len() != c.inputs.len() || next.cell.outputs.len() != c.outputs.len() {
+        return None;
+    }
+    let same = |u: &Flow, v: &Flow| u.name == v.name && (u.rate - v.rate).abs() < EPS;
+    if !next
+        .cell
+        .outputs
+        .iter()
+        .zip(&c.outputs)
+        .all(|(u, v)| same(u, v))
+    {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    let mut aligned = Vec::new();
+    for (i, f) in c.inputs.iter().enumerate() {
+        let (j, replacement) = next.cell.inputs.iter().enumerate().find(|(j, r)| {
+            !seen.contains(j) && same(f, r) && old.full.contains(&i) == next.full.contains(j)
+        })?;
+        seen.insert(j);
+        aligned.push(replacement.clone());
+    }
+    next.cell.inputs = aligned;
+    next.full.clone_from(&old.full);
+    Some(next)
 }
 
 pub(super) fn select(

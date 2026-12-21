@@ -26,6 +26,8 @@ mod rows;
 mod sharing;
 mod upstream;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use lower::resized;
 pub(crate) use lower::{can_contact, lower, paired_rows, row_moves, unfed};
 
 #[derive(Clone)]

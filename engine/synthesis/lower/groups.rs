@@ -129,7 +129,7 @@ impl Supply<'_> {
         b: &mut Builder,
         mut bins: VecDeque<Group>,
     ) -> Answer<VecDeque<Group>> {
-        if !self.independent() || bins.len() < 2 {
+        if self.policy.contact.is_some() || !self.independent() || bins.len() < 2 {
             return Ok(bins);
         }
         let op = &self.plan.processes[self.step];

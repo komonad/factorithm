@@ -345,7 +345,7 @@ fn independent(job: &Job, plan: &Plan, trial: usize, area_limit: Option<u64>) ->
 
 /// A row may have spare craft capacity while its input lane or its supplier
 /// is saturated. Size the connected component at one common design rate.
-fn design_plan(job: &Job, plan: &Plan) -> Plan {
+pub(crate) fn design_plan(job: &Job, plan: &Plan) -> Plan {
     let mut factor = 1. / job.utilization;
     let mut bound = |k: &str, q: f64| {
         if !data().is_fluid(k) && q > plan::EPS {

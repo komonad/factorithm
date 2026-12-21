@@ -27,6 +27,10 @@ path = "tools/paper/figures.rs"
 name = "recovery-study"
 path = "tools/recovery.rs"
 
+[[example]]
+name = "floor-model"
+path = "tools/floor_model.rs"
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }

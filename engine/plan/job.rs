@@ -42,6 +42,7 @@ const DESIGN: &[&str] = &[
     "bulk_outlets",
     "seed",
     "choices",
+    "machine_counts",
     "individual",
     "opposed",
     "pool_capacity",

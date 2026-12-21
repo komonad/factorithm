@@ -160,7 +160,7 @@ impl<'a> Pattern<'a> {
             .collect::<Vec<_>>();
         let mut input = Rates::new();
         for u in &units {
-            if u.side > units[receiver].side {
+            if u.side > units[receiver].side && policy.contact.is_none() {
                 return None;
             }
             for (k, &q) in &u.feed {
@@ -170,7 +170,7 @@ impl<'a> Pattern<'a> {
                 *input.entry(k.clone()).or_default() += q;
             }
         }
-        if !(1..=2).contains(&input.len()) {
+        if input.len() > 2 || (input.is_empty() && policy.contact.is_none()) {
             return None;
         }
         Some(Self {
@@ -330,42 +330,44 @@ impl<'a> Pattern<'a> {
             }
             for (i, stream) in streams.iter().enumerate() {
                 let drive = if i == 0 { E } else { W };
-                let mut next = if i == 0 { base } else { base + span - 1 };
-                let mixed = stream.loads.len() > 1;
-                if mixed {
-                    next = P(next, 0).step((drive + 2) % 4, 1).0;
-                }
-                let stop = *if i == 0 {
-                    stream.contacts.last()?
-                } else {
-                    stream.contacts.first()?
-                };
-                let p = P(next, -2);
-                let loads = stream
-                    .loads
-                    .iter()
-                    .map(|(name, q)| (name.as_str(), *q))
-                    .collect::<Vec<_>>();
-                for (j, &(name, q)) in loads.iter().enumerate() {
-                    let d = if mixed { [S, N][j] } else { drive };
-                    c.inlet(
-                        name,
-                        q,
-                        Pin::new(p, d),
-                        q > data().belt_rate(name) * 0.5 + EPS,
-                    );
-                }
-                bus(
-                    &mut c.cell.board,
-                    -2,
-                    next,
-                    stop,
-                    &stream.contacts,
-                    &loads,
-                    false,
-                )?;
-                if !paired {
-                    c.cell.board.reserved.insert(P(stop + 1, -2));
+                if !stream.contacts.is_empty() {
+                    let mut next = if i == 0 { base } else { base + span - 1 };
+                    let mixed = stream.loads.len() > 1;
+                    if mixed {
+                        next = P(next, 0).step((drive + 2) % 4, 1).0;
+                    }
+                    let stop = *if i == 0 {
+                        stream.contacts.last()?
+                    } else {
+                        stream.contacts.first()?
+                    };
+                    let p = P(next, -2);
+                    let loads = stream
+                        .loads
+                        .iter()
+                        .map(|(name, q)| (name.as_str(), *q))
+                        .collect::<Vec<_>>();
+                    for (j, &(name, q)) in loads.iter().enumerate() {
+                        let d = if mixed { [S, N][j] } else { drive };
+                        c.inlet(
+                            name,
+                            q,
+                            Pin::new(p, d),
+                            q > data().belt_rate(name) * 0.5 + EPS,
+                        );
+                    }
+                    bus(
+                        &mut c.cell.board,
+                        -2,
+                        next,
+                        stop,
+                        &stream.contacts,
+                        &loads,
+                        false,
+                    )?;
+                    if !paired {
+                        c.cell.board.reserved.insert(P(stop + 1, -2));
+                    }
                 }
                 let middle = base
                     + if i == 0 {
@@ -421,8 +423,10 @@ impl<'a> Pattern<'a> {
             if paired {
                 base += span + 2 + i32::from(streams[1].loads.len() > 1);
             } else {
-                base = (base + span)
-                    .max(*streams[0].contacts.last()? + 2 + i32::from(self.input.len() > 1));
+                base += span;
+                if let Some(&last) = streams[0].contacts.last() {
+                    base = base.max(last + 2 + i32::from(self.input.len() > 1));
+                }
             }
         }
         let stop = *drops.last()?;
@@ -659,6 +663,51 @@ impl Pattern<'_> {
         }
         best
     }
+}
+
+/// The paired station shares a producer only when its two consumers can
+/// draw their full rates. Adjacent fluid-only suppliers need no feed belt.
+pub(super) fn adjacent(
+    plan: &Plan,
+    policy: &Policy,
+    step: usize,
+    item: &str,
+    qty: f64,
+    input: &str,
+) -> Option<Block> {
+    if !policy.direct
+        || !policy.shared
+        || data().is_fluid(item)
+        || data().is_fluid(input)
+        || plan.inputs_s.contains_key(input)
+        || qty > data().belt_rate(item) * 0.5 + EPS
+        || !plan.processes[step].inputs.contains_key(input)
+    {
+        return None;
+    }
+    let source = provider(plan, input)?;
+    if source == step {
+        return None;
+    }
+    let mut variants = vec![[None, Some(input)], [Some(input), None]];
+    for k in plan.processes[step].inputs.keys() {
+        if k != input
+            && !data().is_fluid(k)
+            && !plan.inputs_s.contains_key(k)
+            && provider(plan, k).is_some()
+        {
+            variants.push([Some(k.as_str()), Some(input)]);
+            variants.push([Some(input), Some(k.as_str())]);
+        }
+    }
+    variants
+        .into_iter()
+        .filter_map(|pair| {
+            let candidate = Pattern::new(plan, policy, step, item, qty, pair)?;
+            candidate.best(true)
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, b)| b)
 }
 
 fn enabled(policy: &Policy, item: &str, rate: f64) -> bool {

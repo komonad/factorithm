@@ -715,6 +715,82 @@ impl Layout<'_> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn quote(
+    job: &Job,
+    plan: &Plan,
+    trial: usize,
+    g: &crate::synthesis::Graph,
+    p: &crate::placement::Placement,
+) -> serde_json::Value {
+    use serde_json::json;
+    let cells = g.blocks.iter().map(|b| b.cell.clone()).collect::<Vec<_>>();
+    let env = Layout {
+        size: p.size,
+        links: &p.links,
+        job,
+        plan,
+        cells: &cells,
+        offsets: &p.offsets,
+        settings: Settings::new(job, trial),
+    };
+    let model = env.model(&p.b, &p.links);
+    let pool = job
+        .design
+        .get("pool_capacity")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let rows = solve::rows(
+        &model,
+        &cells,
+        &p.offsets,
+        pool,
+        false,
+        Some((&p.b, &p.links)),
+    );
+    let costs = solve::preferences(&model, env.settings.share);
+    let result = solve::solve(
+        &model,
+        &rows,
+        &costs,
+        &Pads {
+            side: 1,
+            needs: Vec::new(),
+        },
+        env.settings.margin,
+        0,
+        &BTreeSet::new(),
+    );
+    let mut owners = BTreeMap::new();
+    for (i, c) in cells.iter().enumerate() {
+        for p0 in c.demands().iter().flat_map(|s| s.centers.iter()) {
+            owners.insert(*p0 + p.offsets[i], i);
+        }
+    }
+    let mut totals = vec![0.; model.groups.len()];
+    let mut served = vec![Vec::new(); model.groups.len()];
+    for (j, c) in model.clients.iter().enumerate() {
+        let n = c.sites().filter(|t| result.anchors.contains(t)).count() + model.fixed[j];
+        totals[c.group] += c.rate(&model.speeds, n);
+        served[c.group].push(json!([c.pos.0, c.pos.1, n, c.limit]));
+    }
+    let groups=model.groups.iter().enumerate().map(|(i,g)|{
+        let (step,_)=g.rates[0];
+        json!({"owner":owners.get(&g.positions[0]),"recipe":plan.processes[step].recipe,"positions":served[i],"rate":totals[i],"need":model.demand[i],"weak":result.weak.contains(&i)})
+    }).collect::<Vec<_>>();
+    let sites = model
+        .sites
+        .iter()
+        .map(|s| json!([s.pos.0, s.pos.1]))
+        .collect::<Vec<_>>();
+    let installed = result
+        .anchors
+        .iter()
+        .map(|p| [p.0, p.1])
+        .collect::<Vec<_>>();
+    json!({"groups":groups,"sites":sites,"installed":installed,"minimum":result.minimum})
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn route(
     b: &mut Board,
