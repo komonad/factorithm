@@ -118,6 +118,39 @@ pub(super) fn evaluate(
     // the strip refinement chain. Its descendants remain budget independent.
     let mut adaptive = None;
     let mut spare = None;
+    // A route estimate changes the starting layout. Keep the unconstrained
+    // placement pressure available without changing the final ranking.
+    if job.design.is_empty()
+        && job.floor.is_empty()
+        && job.allocation.is_empty()
+        && job.layout_search.is_empty()
+        && !job.platform()
+        && plan.processes.len() >= 2
+        && plan.recycle_s.is_empty()
+        && plan.fluid_void_s.is_empty()
+        && !job.recycle_overflow
+        && !crate::catalog::data().heating.contains(&plan.surface)
+    {
+        let round = trial / plans.len();
+        let large = crate::placement::explore::large(job, plan);
+        let compact = job.objective == "compact";
+        let focused = job.route_targets().contains(&true);
+        let bounded = job.max_depth.is_some() || job.max_interface.is_some();
+        let retry = large
+            && bounded
+            && round == 0
+            && result.is_err()
+            && job.objective == "area"
+            && !focused;
+        if retry || compact && (!large || (parent.is_none() && (round == 0 || result.is_err()))) {
+            let mut sibling = job.clone();
+            sibling
+                .floor
+                .insert("route_focus".into(), serde_json::json!(!focused));
+            let other = attempt(&sibling, plan, round).and_then(&mut validate);
+            result = super::compete(job, plan, result, other, &mut spare);
+        }
+    }
     if crate::placement::adaptive::enabled(job, plan, result.as_ref().ok()) {
         let alternative = super::adaptive(
             job,

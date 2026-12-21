@@ -580,8 +580,8 @@ impl Job {
     }
 
     pub(crate) fn route_targets(&self) -> [bool; 2] {
-        if self.floor.get("route_focus").is_some_and(|v| v == true) {
-            return [true; 2];
+        if let Some(focus) = self.floor.get("route_focus").and_then(Value::as_bool) {
+            return [focus; 2];
         }
         let mut targets = [false; 2];
         let mut add = |key: &str| match key {

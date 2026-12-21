@@ -18,7 +18,7 @@ mod tests;
 
 pub(crate) fn large(job: &Job, plan: &Plan) -> bool {
     job.design.is_empty()
-        && job.floor.is_empty()
+        && job.floor.keys().all(|k| k == "route_focus")
         && job.allocation.is_empty()
         && !data().heating.contains(&plan.surface)
         && plan.processes.len() >= 3
@@ -299,7 +299,11 @@ pub(crate) fn draft(job: &Job, demand: &Plan, trial: usize) -> Answer<Draft> {
     // Wire length breaks area ties. Draw both levels of routing pressure
     // and record the choice with the floor so a replay is self-contained.
     let mut variant;
-    let job = if prefers(job, "area") && trial % 2 == 1 && !job.route_targets().contains(&true) {
+    let job = if prefers(job, "area")
+        && trial % 2 == 1
+        && !job.route_targets().contains(&true)
+        && !job.floor.contains_key("route_focus")
+    {
         variant = job.clone();
         variant.floor.insert("route_focus".into(), json!(true));
         &variant
