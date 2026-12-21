@@ -42,7 +42,7 @@ def pipes(m):
 
 
 class Board:
-    def __init__(self, f, layout):
+    def __init__(self, f, layout, belt_only=False):
         self.keys = list(f["order"])
         self.n = n = len(self.keys)
         self.w, self.h = f["size"]
@@ -110,7 +110,8 @@ class Board:
         self.incident = []
         self.ranges = [0]
         by_owner = defaultdict(list)
-        for _, _, (x, y), (x1, y1) in [*f["links"], *pipes(f)]:
+        links = f["links"] if belt_only else [*f["links"], *pipes(f)]
+        for _, _, (x, y), (x1, y1) in links:
             a, b = int(self.occ[y, x]), int(self.occ[y1, x1])
             if a == b:
                 continue
@@ -286,13 +287,13 @@ class Batch:
         return sorted(m for i in row if i >= 0 for m in self.actions[i])
 
 
-def proposals(f, seed, budget, keep, layout):
+def proposals(f, seed, budget, keep, layout, belt_only=False):
     import cupy as cp
 
     cuda = cp.RawModule(
         code=Path(__file__).with_name("shifts.cu").read_text(encoding="utf8")
     )
-    g = Board(f, layout)
+    g = Board(f, layout, belt_only)
     slots, legal = g.fit(cuda)
     actions = exchanges(slots)
     if not actions:
@@ -317,6 +318,8 @@ def proposals(f, seed, budget, keep, layout):
                     return
 
     common = [(0.04, 0.05), (0.3, 0.06), (1.0, 0.1), (0.1, 0.75), (2.0, 1.2)]
+    if belt_only:
+        common = [(0.0, 0.0), (0.2, 0.0), (0.06, 0.04), (1.0, 0.05)]
     keys = []
     for w in common:
         order = valid[np.argsort(rank(scores[valid], w), kind="stable")]
@@ -361,6 +364,7 @@ def proposals(f, seed, budget, keep, layout):
                     break
         queue = rest
     meta = {
+        "belt_only": belt_only,
         "device": cp.cuda.runtime.getDeviceProperties(0)["name"].decode(),
         "stencils": g.w * g.h * g.n,
         "legal": legal,
@@ -416,7 +420,7 @@ def campaign(args):
     seed = spec.get("seed", 0)
     print("base", base, flush=True)
     layout = read(args.reference) if args.reference else None
-    meta, jobs = proposals(f, seed, args.samples, args.keep, layout)
+    meta, jobs = proposals(f, seed, args.samples, args.keep, layout, args.belt_only)
     if layout:
         meta["reference"] = hashlib.sha256(
             layout["blueprint"].strip().encode()
@@ -483,5 +487,6 @@ if __name__ == "__main__":
     p.add_argument("--samples", type=int, default=262144)
     p.add_argument("--keep", type=int, default=96)
     p.add_argument("--reference", type=Path)
+    p.add_argument("--belt-only", action="store_true")
     p.add_argument("--shrink", type=int, nargs=2, default=(0, 0))
     campaign(p.parse_args())

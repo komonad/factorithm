@@ -65,6 +65,8 @@ def invoice(folder):
 
 
 def score(m, rank):
+    if rank == "belt_tiles":
+        return m[rank], m["case"]
     return (
         -m[rank] if rank == "alignment" else m[rank],
         m["compact"],
@@ -145,6 +147,7 @@ def main(args):
             keep=args.keep,
             workers=args.workers,
             reference=folder / "layout.json",
+            belt_only=args.rank == "belt_tiles",
             shrink=args.shrink,
         )
         output.mkdir(parents=True, exist_ok=True)
@@ -184,7 +187,14 @@ def main(args):
         bench.save(root / "selection.json", trace)
         if best is None:
             raise ValueError("no validated candidates")
-        print("winner", best["case"], best["compact"], best["sha256"], flush=True)
+        print(
+            "winner",
+            best["case"],
+            args.rank,
+            best[args.rank],
+            best["sha256"],
+            flush=True,
+        )
         if best["sha256"] == parent["sha256"]:
             break
     folder = root / best["case"]

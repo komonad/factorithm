@@ -83,6 +83,12 @@ def exchanges(path, count):
         lambda x: x["wire"] + 0.25 * x["pipe_tree"] + 0.45 * changes(x),
         lambda x: x["beacons"] * 20 + length(x) + changes(x),
     )
+    if report["meta"].get("belt_only"):
+        terms = (
+            lambda x: x["wire"],
+            lambda x: x["wire"] + 0.3 * changes(x),
+            lambda x: x["wire"] + changes(x),
+        )
     used = set()
     for i in range(min(count, len(options))):
         term = terms[i % len(terms)]
