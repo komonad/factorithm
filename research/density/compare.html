@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Factorithm · 蓝图对比</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f1f5f7;
+        color: #152f41;
+        font:
+          14px/1.45 "Segoe UI",
+          "Microsoft YaHei",
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+      button,
+      select {
+        border: 1px solid #ccd7dd;
+        border-radius: 6px;
+        background: white;
+        color: #234153;
+        font: inherit;
+        padding: 6px 11px;
+        cursor: pointer;
+      }
+      button:hover,
+      select:hover {
+        background: #ebf3f5;
+        border-color: #a3b5c1;
+      }
+      :focus-visible {
+        outline: 3px solid #5290b9;
+        outline-offset: 2px;
+      }
+      header,
+      nav,
+      section > div,
+      footer,
+      .group {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      main {
+        margin: auto;
+        max-width: 1960px;
+        padding: 14px 20px;
+      }
+      header {
+        margin-bottom: 10px;
+      }
+      h1 {
+        font-size: 21px;
+        letter-spacing: -0.45px;
+        margin: 0;
+        font-weight: 650;
+      }
+      small,
+      .caption {
+        font-size: 13px;
+        color: #526e7c;
+      }
+      strong {
+        color: #006a60;
+      }
+      nav {
+        border-top: 1px solid #d6e0e6;
+        padding: 11px 0;
+      }
+      .group {
+        justify-content: flex-start;
+        gap: 6px;
+      }
+      label {
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      #fit {
+        color: white;
+        background: #213f51;
+        border-color: #213f51;
+      }
+      section,
+      .table {
+        border: 1px solid #d1dde3;
+        border-radius: 9px;
+        background: white;
+        overflow: hidden;
+      }
+      section {
+        margin-bottom: 10px;
+      }
+      section > div {
+        border-bottom: 1px solid #e4ecf0;
+        padding: 6px 12px;
+        gap: 5px;
+        color: #775022;
+      }
+      section:nth-child(2) > div {
+        color: #006b60;
+      }
+      section button {
+        padding: 3px 9px;
+        font-size: 12px;
+      }
+      section b {
+        font-size: 15px;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: clamp(208px, calc((100dvh - 325px) / 2), 780px);
+        touch-action: none;
+        cursor: grab;
+      }
+      canvas:active {
+        cursor: grabbing;
+      }
+      #view[data-mode="0"] section:nth-child(2),
+      #view[data-mode="1"] section:first-child {
+        display: none;
+      }
+      #view:not([data-mode="2"]) canvas {
+        height: clamp(300px, calc(100dvh - 264px), 1250px);
+      }
+      .table {
+        overflow: auto;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        white-space: nowrap;
+      }
+      td,
+      th {
+        padding: 5px 12px;
+        text-align: right;
+      }
+      th {
+        font-weight: 500;
+        color: #4d6776;
+        background: #f7fafb;
+      }
+      td:first-child,
+      th:first-child {
+        position: sticky;
+        left: 0;
+        text-align: left;
+        background: white;
+        font-weight: 600;
+      }
+      tr:last-child {
+        color: #006b60;
+      }
+      td {
+        border-top: 1px solid #e7eef2;
+      }
+      footer {
+        padding: 9px 1px;
+        font-size: 12px;
+        color: #55717e;
+      }
+      summary {
+        cursor: pointer;
+        margin: 6px 0;
+      }
+      p {
+        max-width: 950px;
+        color: #435e70;
+      }
+      @media (max-width: 800px) {
+        main {
+          padding: 10px;
+        }
+        h1 {
+          font-size: 18px;
+        }
+        #status {
+          font-size: 12px;
+        }
+        button,
+        select {
+          padding: 5px 7px;
+          font-size: 13px;
+        }
+        header,
+        nav {
+          gap: 7px;
+        }
+        section > div {
+          padding: 5px 7px;
+        }
+        section b {
+          font-size: 14px;
+        }
+        td,
+        th {
+          padding: 5px 9px;
+        }
+        .caption {
+          display: none;
+        }
+        canvas {
+          height: clamp(165px, calc((100dvh - 365px) / 2), 500px);
+        }
+      }
+    </style>
+    <script type="importmap">
+      /*modules*/
+    </script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="group">
+          <h1 id="title"></h1>
+          <select id="pair" aria-label="对比方案"></select>
+        </div>
+        <span id="status"></span>
+      </header>
+      <nav>
+        <div class="group">
+          <button id="fit">全图</button><button id="focus">最长塔排</button><button id="cluster">机械臂</button>
+          <select id="product" aria-label="定位产物"></select>
+          <select id="layer" aria-label="突出显示">
+            <option value="all">所有图层</option>
+            <option value="beacons">插件塔</option>
+            <option value="machines">生产设备</option>
+            <option value="arms">机械臂</option>
+            <option value="belts">传送带</option>
+            <option value="pipes">管路</option>
+            <option value="power">电网</option>
+          </select>
+          <label><input id="tunnels" type="checkbox" />地下连线</label>
+        </div>
+        <div class="group">
+          <span class="caption">两图同步缩放和拖动</span>
+          <select id="mode" aria-label="视图">
+            <option value="2">上下对比</option>
+            <option value="0">原版</option>
+            <option value="1">候选</option>
+          </select>
+          <button id="minus" aria-label="缩小">−</button><button id="plus" aria-label="放大">＋</button>
+        </div>
+      </nav>
+      <div id="view" data-mode="2">
+        <section>
+          <div><b></b><span></span><button>下载蓝图串</button></div>
+          <canvas aria-label="原版布局"></canvas>
+        </section>
+        <section>
+          <div><b></b><span></span><button>下载蓝图串</button></div>
+          <canvas aria-label="候选布局"></canvas>
+        </section>
+      </div>
+      <div class="table"><table id="scores"></table></div>
+      <footer>
+        <span id="coords">悬停查看设备和坐标</span><span>Factorithm · <span id="scale"></span></span>
+      </footer>
+      <details>
+        <summary>查看实测条件和评分规则</summary>
+        <p id="order"></p>
+        <p id="levels"></p>
+        <p>
+          横排和竖排分别计算连续段长度的平方。同一实体的自身分只计一次。生产设备可以沿共同的边或中心线相接，直插可以跨过中间的机械臂。相邻同向机械臂按连续段计分，配对数只计互不重叠的两两组合。传送带、管道长度计入地下段，面积不含外部接口。
+        </p>
+        <p id="sha"></p>
+      </details>
+    </main>
+    <script id="data" type="application/json">
+      /*data*/
+    </script>
+    <script type="module">
+      import { scene, paint, fullPlan, layer, useThumbnail } from "preview";
+      const $ = (id) => document.getElementById(id),
+        db = JSON.parse($("data").textContent);
+      const elements = [...document.querySelectorAll("section")];
+      const label = (k) => db.labels[k] || k;
+      const fmt = (v) => v.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+      const columns = {
+        area: "面积",
+        belt_tiles: "传送带",
+        pipe_tiles: "管道",
+        beacons: "插件塔",
+        longest_beacon_run: "最长塔排",
+        beacon_run_score: "塔排分",
+        machines: "机器",
+        machine_run_score: "机器排分",
+        arms: "机械臂",
+        arm_pairs: "配对",
+        arm_run_score: "臂排分",
+        row_score: "成排总分",
+        alignment: "整齐度",
+      };
+      layer.beacons = (e) => e.family === "beacon";
+      layer.arms = (e) => e.family === "arm";
+      let plans = [],
+        docs = [],
+        z = 0,
+        cx = 0,
+        cy = 0,
+        w = 0,
+        h = 0,
+        raf = 0,
+        highlight = null,
+        anchors = [];
+      function product(doc, key) {
+        const sites = doc.layout.entities.filter((e) => e[6] === key);
+        if (!sites.length) return null;
+        const range = (i) => [
+          Math.min(...sites.map((e) => e[i] - e[i + 2] / 2)),
+          Math.max(...sites.map((e) => e[i] + e[i + 2] / 2)),
+        ];
+        const [l, r] = range(0),
+          [t, b] = range(1);
+        return {
+          x: (l + r) / 2,
+          y: (t + b) / 2,
+          w: r - l,
+          h: b - t,
+          boxes: sites.map(([x, y, w, h]) => ({ x, y, w, h })),
+        };
+      }
+      function run(doc, arm) {
+        const src = doc.layout.entities.filter((a) => (arm ? a[5].endsWith("inserter") : a[5] === "beacon"));
+        const key = (x, y, d) => x + "," + y + "," + (arm ? d : 0);
+        const sites = new Set(src.map((a) => key(a[0], a[1], a[4])));
+        let best = null;
+        for (const [x, y, , , d] of src)
+          for (const [dx, dy] of arm
+            ? [d % 8 ? [0, 1] : [1, 0]]
+            : [
+                [3, 0],
+                [0, 3],
+              ]) {
+            if (sites.has(key(x - dx, y - dy, d))) continue;
+            let n = 1;
+            while (sites.has(key(x + dx * n, y + dy * n, d))) n++;
+            if (!best || n > best.n) {
+              const pad = arm ? 1 : 3;
+              best = {
+                x: x + ((n - 1) * dx) / 2,
+                y: y + ((n - 1) * dy) / 2,
+                w: dx * (n - 1) + pad,
+                h: dy * (n - 1) + pad,
+                n,
+              };
+            }
+          }
+        return best;
+      }
+      function draw() {
+        raf = 0;
+        for (const [i, section] of elements.entries()) {
+          const c = section.querySelector("canvas"),
+            width = c.clientWidth,
+            height = c.clientHeight;
+          if (!width || !height) continue;
+          const s = Math.min(devicePixelRatio || 1, 2);
+          c.width = Math.round(width * s);
+          c.height = Math.round(height * s);
+          const g = c.getContext("2d");
+          g.setTransform(s, 0, 0, s, 0, 0);
+          const x = width / 2 - z * (cx + anchors[i].x),
+            y = height / 2 - z * (cy + anchors[i].y);
+          const show = $("tunnels").checked;
+          paint(
+            g,
+            { width, height, x, y, z, margin: 0 },
+            plans[i],
+            { ...fullPlan, layer: $("layer").value, beltLinks: show, pipeLinks: show },
+            null,
+            useThumbnail("auto", z),
+          );
+          if (highlight?.[i]) {
+            const target = highlight[i];
+            g.strokeStyle = i ? "#038574" : "#ab7033";
+            g.lineWidth = target.boxes ? 1.5 : 2;
+            for (const r of target.boxes || [target])
+              g.strokeRect(x + (r.x - r.w / 2) * z, y + (r.y - r.h / 2) * z, r.w * z, r.h * z);
+          }
+        }
+        $("scale").textContent = fmt(z) + " 像素 / 格";
+      }
+      function request() {
+        if (!raf) raf = requestAnimationFrame(draw);
+      }
+      function viewport() {
+        const c = elements.find((s) => s.offsetWidth).querySelector("canvas");
+        return [c.clientWidth, c.clientHeight];
+      }
+      function fit() {
+        const [x, y] = viewport();
+        cx = w / 2;
+        cy = h / 2;
+        z = Math.min((x - 20) / w, (y - 12) / h);
+        anchors = docs.map(() => ({ x: 0, y: 0 }));
+        $("product").value = "";
+        highlight = null;
+        $("layer").value = "all";
+        request();
+      }
+      function focus(arm, key = "") {
+        const targets = docs.map((d) => (key ? product(d, key) : run(d, arm))),
+          r = targets[1] || targets[0];
+        if (!r) return;
+        $("product").value = key;
+        anchors = targets.map((v) => v || r);
+        const [x, y] = viewport();
+        z = Math.min(
+          (x - 16) / (Math.max(...anchors.map((p) => p.w)) + (arm ? 10 : 8)),
+          (y - 12) / (Math.max(...anchors.map((p) => p.h)) + (arm ? 9 : 10)),
+          65,
+        );
+        cx = cy = 0;
+        highlight = targets;
+        $("layer").value = arm ? "arms" : "all";
+        request();
+      }
+      function select() {
+        docs = db.pairs[+$("pair").value].docs;
+        plans = docs.map((v) => scene(v, label));
+        const menu = $("product");
+        menu.replaceChildren(new Option("定位产物", ""));
+        for (const k of Object.keys(docs[0].outputs_s))
+          if (docs.every((d) => product(d, k))) menu.add(new Option(label(k), k));
+        menu.hidden = menu.length === 1;
+        w = Math.max(...plans.map((p) => p.width));
+        h = Math.max(...plans.map((p) => p.height));
+        const table = $("scores");
+        table.replaceChildren();
+        function row(a, head = false) {
+          const r = document.createElement("tr");
+          for (const v of a) {
+            const c = document.createElement(head ? "th" : "td");
+            c.textContent = v;
+            r.append(c);
+          }
+          table.append(r);
+        }
+        row(["方案", ...Object.values(columns)], true);
+        docs.forEach(({ stats: m, blueprint }, i) => {
+          const s = elements[i],
+            name = i ? "候选" : "原版";
+          s.querySelector("b").textContent = name + "　" + m.depth + " × " + m.interface_width;
+          s.querySelector("span").textContent =
+            "带 " + fmt(m.belt_tiles) + "　管 " + fmt(m.pipe_tiles) + "　最长 " + m.longest_beacon_run + " 塔";
+          s.querySelector("button").onclick = () => {
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(new Blob([blueprint + "\n"], { type: "text/plain" }));
+            a.download =
+              "factorithm-" + m.depth + "x" + m.interface_width + "-" + m.sha256.slice(0, 8) + ".txt";
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+          };
+          row([name, ...Object.keys(columns).map((k) => fmt(m[k]))]);
+        });
+        $("order").textContent = Object.entries(docs[0].outputs_s)
+          .map(([k, r]) => label(k) + " " + fmt(r * 60) + " / 分钟")
+          .join(" · ");
+        $("levels").textContent =
+          "生产力研究　" +
+          Object.entries(docs[0].levels || {})
+            .map(([k, r]) => label(k) + " " + r)
+            .join(" · ");
+        $("sha").textContent = "蓝图摘要　" + docs.map((d) => d.stats.sha256.slice(0, 16)).join(" → ");
+        $("status").textContent = docs
+          .map((d) => d.stats)
+          .every((m) => m.withdrawals && m.periodic && m.seconds === docs[0].stats.seconds)
+          ? "两图均通过 " + docs[0].stats.seconds + " 秒定量取货实测"
+          : "仅比较几何布局";
+        fit();
+      }
+      $("title").textContent = db.title;
+      document.title = db.title + " · Factorithm";
+      db.pairs.forEach(({ label }, i) => $("pair").add(new Option(label, i)));
+      $("pair").onchange = select;
+      $("fit").onclick = fit;
+      $("focus").onclick = () => focus(false);
+      $("cluster").onclick = () => focus(true);
+      $("product").onchange = (e) => (e.target.value ? focus(false, e.target.value) : fit());
+      $("layer").onchange = () => {
+        highlight = null;
+        request();
+      };
+      $("tunnels").onchange = request;
+      $("mode").onchange = () => {
+        $("view").dataset.mode = $("mode").value;
+        request();
+      };
+      function zoom(f, x = 0, y = 0) {
+        const v = Math.max(0.4, Math.min(70, z * f));
+        cx += x * (1 / z - 1 / v);
+        cy += y * (1 / z - 1 / v);
+        z = v;
+        request();
+      }
+      $("plus").onclick = () => zoom(1.4);
+      $("minus").onclick = () => zoom(1 / 1.4);
+      for (const [i, s] of elements.entries()) {
+        const c = s.querySelector("canvas"),
+          points = new Map();
+        function point(e) {
+          const r = c.getBoundingClientRect();
+          return [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2];
+        }
+        c.addEventListener(
+          "wheel",
+          (e) => {
+            e.preventDefault();
+            zoom(Math.exp(-e.deltaY * 0.0015), ...point(e));
+          },
+          { passive: false },
+        );
+        c.onpointerdown = (e) => {
+          c.setPointerCapture(e.pointerId);
+          points.set(e.pointerId, point(e));
+        };
+        c.onpointerup = c.onpointercancel = c.onlostpointercapture = (e) => points.delete(e.pointerId);
+        c.onpointermove = (e) => {
+          const [x, y] = point(e),
+            prev = points.get(e.pointerId);
+          if (prev) {
+            points.set(e.pointerId, [x, y]);
+            if (points.size === 1) {
+              cx -= (x - prev[0]) / z;
+              cy -= (y - prev[1]) / z;
+              request();
+            } else if (points.size === 2) {
+              const [a, b] = [...points.entries()].find(([id]) => id !== e.pointerId)[1];
+              zoom(
+                Math.hypot(a - x, b - y) / Math.max(1, Math.hypot(a - prev[0], b - prev[1])),
+                (x + a) / 2,
+                (y + b) / 2,
+              );
+            }
+          } else {
+            const u = x / z + cx + anchors[i].x,
+              v = y / z + cy + anchors[i].y;
+            const q = plans[i].units.find(
+              ({ mark: [a, b, w, h] }) => Math.abs(a - u) < w / 2 && Math.abs(b - v) < h / 2,
+            );
+            $("coords").textContent = q
+              ? label(q.mark[5]) +
+                " · " +
+                (q.mark[6] ? label(q.mark[6]) + " · " : "") +
+                "(" +
+                q.mark[0] +
+                ", " +
+                q.mark[1] +
+                ")"
+              : "";
+          }
+        };
+      }
+      window.addEventListener("resize", fit);
+      select();
+    </script>
+  </body>
+</html>

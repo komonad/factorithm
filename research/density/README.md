@@ -25,3 +25,29 @@ python research/density/search.py --case six-75 --attempts 1 --exe target/releas
 ## 其他探针
 
 `run.py` 对同一组公开配置做批量生成和校验。`size.py` 只对可等价重建的生产排增减一台机器并估计造价。`probe.py` 枚举直插关系，`route.py` 对指定配置或预检清单执行完整布线。`networks.py` 按物理连通分量统计带长与端点跨度，忽略速率和车道，不能单独判定替代线路可行。
+
+## 六色科技包的连续生产排
+
+[测量记录](six-lines.csv)按配置和蓝图 SHA-256 区分不同版本的结果。每种科技包目标为每分钟 14,400 个。Factorio 2.1.25 预热 1,800 秒，每秒取货一次，测量 600 秒。版本比较使用相应 Git 标签下的示例和求解器。
+
+- `science-legendary-width` 使用种子 49 和 12 轮自适应搜索。接口宽度上限为 122 格。0.3.1 把蓝瓶的两排各 17 台合为一排 34 台。连续塔排最长 32 座，至少 8 座连排的塔占 27.1%。传送带缩短 515 格，管道缩短 90 格，分流器增加 8 个。
+- `science-75-legendary` 和 `science-lines` 使用相同的 222 × 75 上限和种子 38。0.3.1 的面积优先与整齐度优先方案均为 222 × 71。整齐度优先方案的蓝瓶排从 14 台延长至 28 台，物流用量多 463 格。
+- `six-lines` 从[均衡配置](jobs/six-lines.json)启动原生搜索，再由 CUDA 提议移动生产组。原生程序与模型快照使用提交 `4f285bd`，脚本和任务清单使用 0.3.1。第一代的 `round01-p0158` 得到 29 座连续插件塔。第二代未改善整齐度。GPU 搜索独立于网页生成器。
+
+```powershell
+python research/density/search.py --case six-lines --exe target/release/factorithm.exe --model target/release/examples/floor-model.exe --run output/density/lines --attempts 1 --samples 1048576 --keep 180 --top 6 --generations 2 --workers 4 --rank alignment --verify
+python research/density/compare.py --pair "双车道长排" dist/web/examples/science-75-legendary.json dist/web/examples/science-lines.json -o output/density/compare.html
+```
+
+`compare.py` 内嵌网页预览器和两张蓝图，可叠加图层、同步缩放或按产品分别定位。每组蓝图必须有相同的产量和科技等级。没有关联的取货记录时只展示几何比较。
+
+`long_beacon_share` 是处于至少 8 座连续横排或竖排中的插件塔比例，交叉点只计一次。`beacon_axis_share` 是随机选两座不同插件塔、中心位于同一行或同一列的两种概率中较大的一项，允许中间有空隙。前者反映连续性，后者反映整体对齐。两项都不参与候选排序。
+
+### 带覆盖约束的分组平移
+
+`bands.py` 需要 OR-Tools 9.15。它在一个轴上同时平移生产组，按列约束实体间距，估计接口连线长度。`--protect` 将预估塔排一同纳入模型，并限制塔与受益机器的相对位移。报告中的可行性只反映布线前的覆盖估计，仍需完整布线和游戏测量。CP-SAT 的时间预算会影响找到的候选，报告中保存具体位移用于回放。
+
+```powershell
+python research/density/bands.py output/density/lines/initial/replay.json --exe target/release/examples/floor-model.exe --output output/density/bands --workers 4 --radius 2 5 --clearance 0 1 --price 1 4 12 --budget 0.8 --protect
+python research/density/route.py output/density/bands/report.json --exe target/release/factorithm.exe --run output/density/bands-routed --workers 4 --top 6
+```

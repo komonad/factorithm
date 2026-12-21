@@ -4,7 +4,7 @@ import argparse
 import csv
 import hashlib
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import combinations
 from pathlib import Path
 
@@ -103,6 +103,7 @@ def rows(doc):
     longest = int(bool(sites))
     members = set()
     lengths = []
+    long_members = set()
     for x, y in sites:
         for dx, dy in ((3, 0), (0, 3)):
             if (x - dx, y - dy) in sites:
@@ -117,10 +118,21 @@ def rows(doc):
                 lengths.append(n)
             if n >= 3:
                 members.update(group)
+            if n >= 8:
+                long_members.update(group)
             longest = max(longest, n)
             score += n * (n - 1)
+    # Count collinear pairs across gaps separately from contiguous runs.
+    # The denser axis is invariant under a quarter-turn of the factory.
+    axis_pairs = max(
+        sum(n * (n - 1) for n in Counter(p[axis] for p in sites).values())
+        for axis in (0, 1)
+    )
+    total = len(sites)
     return {
         "beacons_in_rows": len(members),
+        "long_beacon_share": round(len(long_members) / max(total, 1), 6),
+        "beacon_axis_share": round(axis_pairs / max(total * (total - 1), 1), 6),
         "beacon_run_score": score,
         "longest_beacon_run": longest,
         "long_runs": sum(n >= 8 for n in lengths),
@@ -183,6 +195,7 @@ def metrics(doc):
         non_routing_tiles=body,
         machine_tiles=machine,
         non_routing_occupancy=round(body / m["area"], 6),
+        machine_occupancy=round(machine / m["area"], 6),
         logistics_tiles=transfer + belt + pipe,
         compact=m["area"] + transfer + belt + pipe,
         sha256=sha(doc["blueprint"]),

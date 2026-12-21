@@ -1,0 +1,20 @@
+{
+  "spm": 14400,
+  "constraints": {
+    "max_interface_width": 75,
+    "max_depth": 222,
+    "minimum_input_belts": true,
+    "construction": "connected"
+  },
+  "objective": "balanced",
+  "seed": 38,
+  "attempts": 1,
+  "keep": 1,
+  "warmup": 1800,
+  "seconds": 600,
+  "power": {
+    "pole": "substation",
+    "quality": "legendary"
+  },
+  "period": 1
+}
