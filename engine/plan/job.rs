@@ -109,6 +109,7 @@ const FLOOR: &[&str] = &[
     "grid_variant",
     "interlock",
     "sequence_pair",
+    "spatial_inputs",
     "repair",
 ];
 const ALLOCATION: &[&str] = &[

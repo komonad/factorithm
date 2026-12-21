@@ -1081,7 +1081,11 @@ fn build(job: &Job, plan: &Plan, trial: usize, inputs: Inputs) -> Answer<Graph> 
         }
     }
     if inputs == Inputs::External {
-        b.external(&policy)?;
+        if job.floor.get("spatial_inputs").is_some_and(|v| v == true) {
+            b.g.external.extend(b.pending.into_values().flatten());
+        } else {
+            b.external(&policy)?;
+        }
     } else {
         b.g.external.extend(b.pending.into_values().flatten());
         collapse_supply_joins(&mut b.g);

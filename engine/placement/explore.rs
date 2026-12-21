@@ -103,6 +103,13 @@ fn policy(job: &Job, trial: usize, r: &mut Stream) -> Job {
     });
     candidate.design.extend(design.as_object().unwrap().clone());
     if single {
+        if !job
+            .constraints
+            .get("minimum_input_belts")
+            .is_some_and(|v| v == true)
+        {
+            candidate.floor.insert("spatial_inputs".into(), json!(true));
+        }
         candidate.design.insert("hand_use".into(), json!(0.72));
         candidate
             .design

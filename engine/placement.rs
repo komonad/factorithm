@@ -538,7 +538,11 @@ fn mount_cells(
         )?;
     }
     if capacity > 0. {
-        feeds::pair_sources(g, &mut offsets, capacity, saving, balanced)?;
+        if setting(job, "spatial_inputs", false)? && inlets.is_empty() {
+            feeds::forest::connect(g, &mut offsets, capacity, saving)?;
+        } else {
+            feeds::pair_sources(g, &mut offsets, capacity, saving, balanced)?;
+        }
         if through == "full" {
             feeds::cascade(g, &mut b, size, &mut offsets, true)?;
         }

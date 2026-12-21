@@ -8,6 +8,7 @@ use crate::plan::EPS;
 use crate::synthesis::Block;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+pub(super) mod forest;
 mod pairing;
 mod residual;
 pub(super) use pairing::{bundle, pair_sources};
