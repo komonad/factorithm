@@ -29,7 +29,7 @@ FIELDS = (
 )
 
 
-def job(path, seed, attempts):
+def job(path, seed, attempts, area_only=False, seconds=None):
     request = json.loads(path.read_bytes())
     for k in ("floor", "allocation", "design"):
         if request.get(k):
@@ -39,6 +39,10 @@ def job(path, seed, attempts):
         "optimize",
         [{"underground": 0.25}, {"belts": 0.06}, "open_area", "belt_backtrack"],
     )
+    if area_only:
+        request.update(objective="area", optimize=["area"])
+    if seconds is not None:
+        request["seconds"] = seconds
     return dict(request, seed=seed, attempts=attempts)
 
 
@@ -102,7 +106,11 @@ def run(args, seed):
     folder.mkdir(parents=True, exist_ok=False)
     request = folder / "input.json"
     request.write_text(
-        json.dumps(job(args.job, seed, args.attempts), indent=2, ensure_ascii=False)
+        json.dumps(
+            job(args.job, seed, args.attempts, args.area_only, args.seconds),
+            indent=2,
+            ensure_ascii=False,
+        )
         + "\n",
         encoding="utf-8",
     )
@@ -138,15 +146,23 @@ def main():
     parser.add_argument("--seeds", type=int, default=36)
     parser.add_argument("--attempts", type=int, default=10)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument(
+        "--area-only", action="store_true", help="rank layouts by footprint"
+    )
+    parser.add_argument("--seconds", type=int, help="measurement duration in the job")
     args = parser.parse_args()
     if min(args.attempts, args.seeds, args.workers) < 1 or args.start < 0:
         parser.error("invalid job range")
+    if args.seconds is not None and args.seconds <= 0:
+        parser.error("measurement duration must be positive")
     args.out.mkdir(parents=True, exist_ok=False)
     manifest = {
         "binary_sha256": hashlib.sha256(args.exe.read_bytes()).hexdigest(),
         "start": args.start,
         "seeds": args.seeds,
         "attempts": args.attempts,
+        "area_only": args.area_only,
+        "seconds": args.seconds,
         "model_sha256": hashlib.sha256(args.model.read_bytes()).hexdigest()
         if args.model
         else None,

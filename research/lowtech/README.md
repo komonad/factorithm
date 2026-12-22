@@ -22,6 +22,18 @@ target/release/factorithm.exe validate output/lowtech/batch/s919/layout.json --n
 
 游戏验证需要本地 Factorio 和测试环境。预热后每四秒各取三个科技包，一小时每种请求 2700 个。报告保留累计取货、最大欠量、末尾欠量和库存变化。生成成功率和实测交付分别统计。
 
+### 最小面积与合流位置
+
+下面的任务将 `objective` 和 `optimize` 分别设为 `"area"` 和 `["area"]`。同面积时仍按生成器的通用次序比较布线等指标。`--seconds` 写入任务的取货测量时长，生成阶段只计算布局。
+
+```powershell
+python research/lowtech/sweep.py --exe target/release/factorithm.exe --out output/lowtech/area --area-only --start 925 --seeds 1 --attempts 16 --seconds 3600
+target/release/factorithm.exe generate output/lowtech/area/s925/input.json --threads 8 -o output/lowtech/repeat925
+target/release/factorithm.exe validate output/lowtech/area/s925/layout.json --native --job area925 --warmup 1800 --seconds 3600 --period 4 -o output/lowtech/game925
+```
+
+种子 906 至 929 的对照使用 `--start 906 --seeds 24`，其余参数保持一致。两次生成的可复现性按 `layout.json` 的 `blueprint` 和 `metrics` 比较。带长展开地下跨度，两种物料占用同一条传送带时只计一次。
+
 ## 整厂指标
 
 - `area` 使用生产实体的外接矩形。`open_area` 统计能容纳 4×4 空方块的空地并集。往空隙里塞更多传送带也能降低空地数，因此同时记录带长、管长和地下带对数。
@@ -45,6 +57,17 @@ python research/lowtech/references.py output/lowtech/batch/s919/layout.json
 - [Undertow 的化学科技包方案](https://github.com/abucnasty/factorio-benchmarks/blob/master/competitions/2025-Q1-Nauvis/chemical-science/blueprints/design_01_undertow.txt) 使用不同的设备和工艺条件。带段折返共 16 格，最大 6 格。
 
 ## 对照记录
+
+- `2400908` 和 `49a6735` 使用相同的最小面积任务，种子 906 至 929 各搜索 16 轮。两组均有 23 个种子得到布局，种子 910 在预算内未解出。按配对结果统计，20 张图带长降低，2 张持平，种子 923 增加 5 格并减少 117 格占地。占地中位数从 9558 降至 9462，带长从 3694 降至 3620，地下带对数从 167 降至 162，折返从 440 降至 390。连续空地中位数从 583 增至 608。这组数据只比较布局几何。
+- 种子 925 的成品从 114×76 收至 114×75。带长 3611 → 3364，管长 635 → 615，地下带 176 → 161 对，最长单段折返 72 → 26。最大空矩形 99 → 78 格，`open_area` 306 → 424 格。`49a6735` 的测试蓝图字符串 SHA-256 为 `dca060a4169fcf7258ad81050b21cce7a172fa34c1c8b879cb1879199c00d1b6`。Factorio 2.1.28 预热 1800 秒后按 4 秒周期取货 900 次，每种科技包累计取出 2700 个，期末欠量均为零。
+
+### 供料与位置的联动
+
+无塔、未使用堆叠机械臂的双边排布会检查两路相对侧入。每种物料的流量必须装得下一条车道。若生产排的侧入口已被占用，先选合流位置，再让两段支线和共用段一同参与布线。对已布通的图，求解器可收回两段原路径，比较不同合流位置与接入方向。只有整排均为取料点且没有其他注入、出料或控制连接时，才允许反向供料。若需调整相邻传送带，计入替代路径的开销后再决定是否接受。
+
+布线后暴露出的长条空地可容纳相邻生产排的移动。空地接触外边界时，还会尝试把同一边上其他生产排一起内移一格。位置变化会重新生成接口、分支和走线。候选按原任务的排序规则竞争。
+
+### 早期实验
 
 - `5a3b1f7` 与 `d56dce2` 使用同一批 36 个种子和默认优化顺序。两组均得到 36 个布局。占地中位数分别为 10134.5 和 9816，带长为 3972 和 3615.5，管长为 698.5 和 670，地下带对数为 162.5 和 147，折返为 425 和 324。32 对布局的带长降低。这里比较生成几何，未对全部种子进行游戏测量。
 - `dba017e` 在 `699aea4` 上加入单带原料从上边或下边进入的几何实验。用 `constraints.side_inputs=true` 启用。同批 36 个种子的带长中位数从 3756 变为 3693.5，占地中位数从 9979.5 变为 10363。该分支只用于几何筛选，标准接口验证仍要求两个相对边上的连续物料分组。
