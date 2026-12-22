@@ -6,7 +6,7 @@ FBG 把这类问题拆成三步。先确定这块场地允许哪些机器和配�
 
 ## 生产地表与外部输入
 
-[纯本体](../resources/base.json)和[太空时代](../resources/rules.json)的数据来自 Factorio 2.1.25，分别收录 217 和 662 个配方原型。总数包含隐藏配方、参数占位和随机产物。`recipes --all` 显示这些条目和无法参加当前规划的原因。默认查询只显示当前设置下的可用配方。
+[纯本体](../resources/base.json)和[太空时代](../resources/rules.json)的数据来自 Factorio 2.1.28，分别收录 217 和 662 个配方原型。总数包含隐藏配方、参数占位和随机产物。`recipes --all` 显示这些条目和无法参加当前规划的原因。默认查询只显示当前设置下的可用配方。
 
 ```shell
 factorithm recipes --game base --produces steel-plate

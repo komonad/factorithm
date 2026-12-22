@@ -1,6 +1,6 @@
 {
   "game": "space-age",
-  "version": "2.1.25",
+  "version": "2.1.28",
   "surfaces": {
     "nauvis": {
       "gravity": 10,
