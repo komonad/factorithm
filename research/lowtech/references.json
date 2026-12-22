@@ -1,0 +1,44 @@
+[
+  {
+    "key": "timq",
+    "page": "https://factoriobin.com/post/I9-elsRW/8",
+    "source": "https://cdn.factoriobin.com/perma/bp/i/9/I9-elsRW-hxq2al/fbin-I9-elsRW-0.txt",
+    "sha256": "47bf71012fc592e2cf4bf62ca071005da8e307459dffee88d76f3cfc0a995ca4",
+    "indices": [
+      7
+    ]
+  },
+  {
+    "key": "neovortex",
+    "page": "https://factorio.tech/b/mX0BecJJQR",
+    "source": "https://factorio.tech/b/mX0BecJJQR",
+    "sha256": "63cb4f157baf7454e8737f16e0b8eadaf1b1e2afe357441c85e6e533733c1ac2",
+    "indices": [
+      4,
+      5,
+      6
+    ]
+  },
+  {
+    "key": "master-key",
+    "page": "https://factoriobin.com/post/rrjpz1",
+    "source": "https://cdn.factoriobin.com/perma/bp/r/r/rrjpz1-t3tvt4/fbin-rrjpz1-0.txt",
+    "sha256": "7b0acd0b02ca03cede12e1d76973cd5cf0eecd5c943e17f2470c68fecd1ad769",
+    "indices": [
+      29,
+      30,
+      31,
+      32,
+      33
+    ]
+  },
+  {
+    "key": "undertow-chemical",
+    "page": "https://github.com/abucnasty/factorio-benchmarks/blob/master/competitions/2025-Q1-Nauvis/chemical-science/blueprints/design_01_undertow.txt",
+    "source": "https://raw.githubusercontent.com/abucnasty/factorio-benchmarks/master/competitions/2025-Q1-Nauvis/chemical-science/blueprints/design_01_undertow.txt",
+    "sha256": "bbfd0e9fa4bd901a40574aba6ac5a18e6dc73c26443098d944119e718f0d1f1a",
+    "indices": [
+      0
+    ]
+  }
+]
