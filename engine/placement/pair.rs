@@ -484,7 +484,9 @@ pub(super) fn place(
             }
         });
     let result = match packing {
-        "front" => front::solve(t, &mut search, &mut random),
+        "front" | "dense_front" => {
+            front::solve(t, &mut search, &mut random, packing == "dense_front")
+        }
         "bands" => Some(bands::solve(t, &mut search, &mut random)),
         "slicing" => Some(slicing::solve(
             t,
@@ -611,7 +613,7 @@ mod tests {
                             .iter()
                             .map(crate::placement::strips::core)
                             .collect::<Vec<_>>();
-                        for packing in ["pair", "front", "slicing", "bands"] {
+                        for packing in ["pair", "front", "dense_front", "slicing", "bands"] {
                             let mut cfg = job.clone();
                             cfg.floor
                                 .insert("packing".into(), serde_json::json!(packing));
@@ -650,7 +652,7 @@ mod tests {
                                     );
                                 }
                             }
-                            if packing == "front" {
+                            if matches!(packing, "front" | "dense_front") {
                                 let nets = Nets::collect(&cfg, &plan, &t, &cells, &f);
                                 let far = order.iter().map(|&i| end(i).0).max().unwrap();
                                 assert_eq!(nets.sinks.len(), 6);

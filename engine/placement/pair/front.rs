@@ -19,6 +19,8 @@ struct Planar {
 
 struct Frame {
     gap: P,
+    exit_gap: i32,
+    area_weight: f64,
     height: i32,
     order: Vec<usize>,
     nearby: Vec<Vec<usize>>,
@@ -29,7 +31,7 @@ impl Frame {
         let mut y = 0;
         for &id in &state.outputs {
             state.y[id] = y;
-            y += c[id].height + self.gap.1;
+            y += c[id].height + self.exit_gap;
         }
         let mut y = 0;
         for (k, &i) in state.inputs.iter().enumerate() {
@@ -219,7 +221,7 @@ impl Frame {
     fn price(&mut self, s: &mut Search<'_>, state: &Planar) -> f64 {
         let span = self.project(s, state);
         let mut cost = s.cost(&self.order, span).0;
-        cost += 0.74 * f64::from(span.0) * f64::from(span.1);
+        cost += self.area_weight * f64::from(span.0) * f64::from(span.1);
         let (mut lo, mut hi) = (span, P::default());
         for net in &s.nets.pipes {
             for tap in &net.taps {
@@ -291,7 +293,12 @@ fn intake(s: &Search<'_>, ids: &mut Vec<usize>, height: i32, pitch: i32) -> Vec<
     out
 }
 
-pub(super) fn solve(t: &Topology, s: &mut Search<'_>, r: &mut Twister) -> Option<(P, Vec<usize>)> {
+pub(super) fn solve(
+    t: &Topology,
+    s: &mut Search<'_>,
+    r: &mut Twister,
+    dense: bool,
+) -> Option<(P, Vec<usize>)> {
     let mut outputs = s.nets.sinks.iter().map(|c| c.block).collect::<Vec<_>>();
     outputs.sort_unstable();
     outputs.dedup();
@@ -304,12 +311,23 @@ pub(super) fn solve(t: &Topology, s: &mut Search<'_>, r: &mut Twister) -> Option
     if outputs.len() < 2 || free.is_empty() || outputs.len() + free.len() != t.shelves.len() {
         return None;
     }
-    let gap = P(s.padding.0 - 1, 2);
+    // Independent output belts can leave side by side. The approach
+    // channels feeding the rows still need room for transverse routes.
+    let gap = if dense {
+        P(s.padding.0 - 1, 1)
+    } else {
+        P(s.padding.0 - 1, 2)
+    };
+    let exit_gap = if dense {
+        i32::from(s.settings.aisle >= 5)
+    } else {
+        gap.1
+    };
     let height = outputs
         .iter()
-        .map(|&i| s.cells[i].height + gap.1)
+        .map(|&i| s.cells[i].height + exit_gap)
         .sum::<i32>()
-        - gap.1;
+        - exit_gap;
     let area = t
         .shelves
         .iter()
@@ -343,6 +361,8 @@ pub(super) fn solve(t: &Topology, s: &mut Search<'_>, r: &mut Twister) -> Option
         })
         .collect();
     let mut frame = Frame {
+        exit_gap,
+        area_weight: if dense { 2.1 } else { 0.74 },
         feeders,
         gap,
         height,
@@ -388,7 +408,8 @@ pub(super) fn solve(t: &Topology, s: &mut Search<'_>, r: &mut Twister) -> Option
         candidate.lean.clone_from(&current.lean);
         frame.mutate(s, &mut candidate, r);
         let value = frame.price(s, &candidate);
-        let temperature = 590. * (-6.4 * k as f64 / iters as f64).exp();
+        let temperature =
+            (if dense { 1020. } else { 590. }) * (-6.4 * k as f64 / iters as f64).exp();
         if value <= price || r.draw() < ((price - value) / temperature).exp() {
             std::mem::swap(&mut current, &mut candidate);
             price = value;

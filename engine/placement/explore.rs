@@ -55,6 +55,14 @@ impl Stream {
     }
 }
 
+fn area_only(job: &Job) -> bool {
+    match job.optimize.as_slice() {
+        [] => job.objective == "area",
+        [key] => key == "area" || key.get("area").and_then(Value::as_f64) == Some(0.),
+        _ => false,
+    }
+}
+
 fn prefers(job: &Job, key: &str) -> bool {
     job.objective == key
         || (key == "area" && job.objective == "compact")
@@ -239,9 +247,15 @@ fn fit(job: &mut Job, g: &Graph, trial: usize, r: &mut Stream) -> bool {
                 _ => "pair",
             }
         };
-        job.floor.insert("packing".into(), json!(packing));
+        let compact = packing == "front" && area_only(job) && !trial.is_multiple_of(4);
+        job.floor.insert(
+            "packing".into(),
+            json!(if compact { "dense_front" } else { packing }),
+        );
         if packing == "front" {
-            let crop = if trial.is_multiple_of(3) {
+            let crop = if compact {
+                [1, 1, border, 1]
+            } else if trial.is_multiple_of(3) {
                 [0, 1, border, 1]
             } else {
                 [0, 0, border, 0]

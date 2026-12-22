@@ -348,7 +348,11 @@ pub(super) fn assess(
     }
     rank += arms * if prefers(job, "arms") { 12. } else { 4. };
     let mut pressure = BTreeMap::<String, usize>::new();
-    if job.floor.get("packing").is_some_and(|v| v == "front") {
+    if job
+        .floor
+        .get("packing")
+        .is_some_and(|v| v == "front" || v == "dense_front")
+    {
         let mut longest = 0;
         let mut turns = 0;
         let mut buried = 0;
@@ -371,6 +375,9 @@ pub(super) fn assess(
         rank += area * 0.12 + void_cost(p, &preview.occupied);
         rank += extra as f64 * 2.4 + longest as f64 * 5. + turns as f64 * 1.25 + buried as f64 * 3.;
         rank += preview.pipe_tiles as f64 * 0.72;
+        if super::area_only(job) {
+            rank = area;
+        }
     }
     Ok((
         rank + 4. * loss + cost + 18. * preview.hot.len() as f64,

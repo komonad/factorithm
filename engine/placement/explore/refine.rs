@@ -160,6 +160,11 @@ impl Refinement {
         }
         let replay = &candidate.replay;
         let floor = &replay["floor"];
+        if matches!(floor["packing"].as_str(), Some("front" | "dense_front"))
+            && super::area_only(base)
+        {
+            return None;
+        }
         if floor.get("rotations").is_some() || floor.get("sequence").is_some() {
             // Block indices belong to one specific decomposition.
             return None;
