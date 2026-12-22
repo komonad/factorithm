@@ -1708,6 +1708,7 @@ pub(crate) fn solve(
         paths: vec![Vec::new(); nets.len()],
         limit,
     };
+    g.seed_lanes(merges, &mut nets);
     let mut best_nets = Vec::new();
     let adjustments: Vec<_> = protected.iter().map(|&p| (p, g.slots[p].history)).collect();
     let mut order: Vec<usize> = (0..nets.len()).collect();
@@ -1825,6 +1826,9 @@ pub(crate) fn solve(
                 }
             }
         }
+        if !preview && (round % 6 == 5 || stalled) {
+            g.flip_lanes(merges, &mut nets, &mut routes, &mut archive, false);
+        }
         misses.clear();
         let mut count = 0;
         for s in &mut g.slots {
@@ -1881,6 +1885,7 @@ pub(crate) fn solve(
                 && crate::inserters::allowed(crate::inserters::LONG)
             {
                 g.shorten_detours(&nets, &mut routes, &protected);
+                g.flip_lanes(merges, &mut nets, &mut routes, &mut archive, true);
                 g.merge_trunks(&nets, &mut routes, merges, installed);
             }
             let mut buf = String::new();

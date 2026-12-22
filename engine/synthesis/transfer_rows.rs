@@ -261,7 +261,16 @@ impl Pair<'_> {
         let south = y + 1 + self.z.side;
         self.a.install(&mut block, self.plan, &upper, 0)?;
         self.z.install(&mut block, self.plan, &lower, y + 1)?;
-        if local::supply(&mut block, self.plan, self.policy, &self.a, &upper).is_none() {
+        if local::supply(
+            &mut block,
+            self.plan,
+            self.policy,
+            &self.a,
+            &upper,
+            south + 3,
+        )
+        .is_none()
+        {
             self.a.inlet(&mut block, w, m, self.policy, &upper)?;
         }
         self.z.track(&mut block, south + 2, w)?;

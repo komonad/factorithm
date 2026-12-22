@@ -64,6 +64,12 @@ pub(crate) fn flexible_feeds(job: &crate::plan::Job) -> bool {
         )
 }
 
+pub(crate) fn can_swap(draft: &Draft) -> bool {
+    shareable(&draft.b, draft.size, &draft.links, 0)
+        .iter()
+        .any(|m| m.swappable)
+}
+
 pub(super) fn shareable(
     b: &Board,
     size: P,
@@ -111,6 +117,7 @@ pub(super) fn shareable(
                 .map(|end| end.index(size.0));
             Some(crate::router::Merge {
                 far,
+                swappable: far.is_some() || survey.pickup_line(p, [a, z]).is_some(),
                 inputs: [a + base, z + base],
                 heading: e.d as usize,
             })

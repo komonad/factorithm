@@ -2,6 +2,7 @@
 //! Reversing a pickup row can also displace one neighboring connection.
 use super::*;
 use crate::board::{Pin, P};
+mod lanes;
 
 impl Probe {
     /// A blocked side of a row can force a junction before congestion routing.
@@ -41,6 +42,8 @@ impl Probe {
 pub(crate) struct Merge {
     pub inputs: [usize; 2],
     pub heading: usize,
+    /// Both lanes terminate at inserters without another belt consumer.
+    pub swappable: bool,
     /// The far end is available only on a reversible pickup row. In an
     /// installed merge it records that the row actually changed direction.
     pub far: Option<usize>,
@@ -325,7 +328,23 @@ impl Grid {
         routes: &mut [Route],
         installed: &[Merge],
     ) -> Option<([Route; 3], Merge)> {
-        let forward = self.find_trunk(ends, m.heading, old);
+        let mut forward = self.find_trunk(ends, m.heading, old);
+        if m.swappable {
+            let flipped = ends.map(|l| Leg {
+                arrival: l.arrival ^ 2,
+                ..l
+            });
+            let mut limit = old;
+            if let Some(paths) = &forward {
+                limit = Cost::default();
+                for path in paths {
+                    limit.add(path, self);
+                }
+            }
+            if let Some(better) = self.find_trunk(flipped, m.heading, limit) {
+                forward = Some(better);
+            }
+        }
         let face = m.far.and_then(|far| {
             Some((
                 self.step(ends[0].end, m.heading ^ 2)?,
@@ -457,6 +476,7 @@ mod tests {
             Merge {
                 inputs: [0, 1],
                 heading: 1,
+                swappable: false,
                 far: None,
             },
         )

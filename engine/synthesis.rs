@@ -66,6 +66,7 @@ struct Policy {
     bulk_outlets: usize,
     opposed: usize,
     pair_bus: bool,
+    facing_suppliers: bool,
     side_ports: bool,
     independent_feeds: bool,
     flexible: bool,

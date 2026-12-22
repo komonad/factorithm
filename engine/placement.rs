@@ -521,7 +521,7 @@ fn mount_cells(
     }
     let rebalanced = rebalance > 0. && redistribute::reassign(g, &offsets, plan, job, rebalance)?;
     if f.pivot && through != false {
-        feeds::cascade(g, &mut b, size, &mut offsets, false)?;
+        feeds::cascade(g, &mut b, size, &mut offsets, false, &BTreeMap::new())?;
     }
     if trunk > 0. {
         feeds::combine(g, &mut offsets, trunk)?;
@@ -541,13 +541,14 @@ fn mount_cells(
         )?;
     }
     if capacity > 0. {
+        let spans = setting(job, "source_span", BTreeMap::new())?;
         if setting(job, "spatial_inputs", false)? && inlets.is_empty() {
-            feeds::forest::connect(g, &mut offsets, capacity, saving)?;
+            feeds::forest::connect(g, &mut offsets, capacity, saving, &spans)?;
         } else {
             feeds::pair_sources(g, &mut offsets, capacity, saving, balanced)?;
         }
         if through == "full" {
-            feeds::cascade(g, &mut b, size, &mut offsets, true)?;
+            feeds::cascade(g, &mut b, size, &mut offsets, true, &spans)?;
         }
     }
     g.audit(plan)?;

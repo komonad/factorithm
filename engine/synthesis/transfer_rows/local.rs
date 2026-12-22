@@ -112,6 +112,75 @@ fn common(
     Some(axis)
 }
 
+// Two rows share both the stock belt and the discharge belt. The long
+// hands cross the intervening line, so each product occupies its own lane.
+fn facing(
+    b: &mut Block,
+    plan: &Plan,
+    policy: &Policy,
+    below: &Part<'_>,
+    above: &Part<'_>,
+) -> Option<i32> {
+    let (raw, q) = below.line.feeds[0];
+    let (other, p) = above.line.feeds[0];
+    if raw != other
+        || below.line.count != 1
+        || q + p > data().belt_rate(raw).min(policy.lane) + EPS
+        || !inserters::allowed(LONG)
+    {
+        return None;
+    }
+    let west = -1 - 3 * above.line.count as i32;
+    let starts = (west..-1).step_by(3).collect::<Vec<_>>();
+    let n = starts.len() as f64;
+    let take = (1..=2).find(|&i| {
+        inserters::long_feed(
+            p * policy.margin / (n * i as f64 * policy.hand_use),
+            data().stack(raw),
+        )
+    })?;
+    let batch = inserters::hand_capacity(LONG).min(data().stack(below.name));
+    let rate = inserters::belt_service(LONG, below.name, false, batch) * policy.hand_use;
+    let give = (1..=2).find(|&i| below.qty * policy.margin <= rate * i as f64 + EPS)?;
+    let group = hands::pickup(&[(raw, q)], 3 - give, policy)?;
+    above.line.install(b, plan, &starts, 0)?;
+    below.line.install(b, plan, &[-4], 7)?;
+    b.inlet(raw, p + q, Pin::new(P(west, 5), E), false);
+    let board = &mut b.cell.board;
+    let goods = [above.name, below.name];
+    for x in west..-1 {
+        lay(board, P(x, 5), E, &[raw])?;
+        lay(board, P(x, 4), E, &goods)?;
+    }
+    board.reserved.insert(P(-1, 5));
+    for y in -1..=4 {
+        lay(board, P(-1, y), N, &goods)?;
+    }
+    for x in starts {
+        let pads = [P(x + 1, 3), P(x, 3), P(x + 2, 3)];
+        for &pos in &pads[..take] {
+            board.add(LONG, pos, S, json!({})).ok()?;
+            board.tag(pos, raw);
+        }
+        hands::transfer(
+            board,
+            &pads[take..],
+            S,
+            above.name,
+            above.qty / n,
+            policy,
+            Some(plan),
+        )?;
+    }
+    let pads = [P(-3, 6), P(-4, 6), P(-2, 6)];
+    for &pos in &pads[..give] {
+        board.add(LONG, pos, S, json!({})).ok()?;
+        board.tag(pos, below.name);
+    }
+    hands::place(board, &pads[give..], S, &group, &[raw])?;
+    Some(-1)
+}
+
 fn mixed(
     b: &mut Block,
     r: &Line<'_>,
@@ -162,6 +231,7 @@ pub(super) fn supply(
     policy: &Policy,
     r: &Line<'_>,
     starts: &[i32],
+    depth: i32,
 ) -> Option<()> {
     if r.side != 3 || r.feeds.len() != 3 || starts.len() < 3 || policy.contact.is_some() {
         return None;
@@ -177,24 +247,31 @@ pub(super) fn supply(
             let Some(right) = part(plan, policy, r.feeds[j]) else {
                 continue;
             };
-            let mut copy = b.clone();
-            let Some(x) = common(&mut copy, plan, policy, &left, &right) else {
-                continue;
-            };
-            let near = [r.feeds[i], r.feeds[j]];
-            if mixed(
-                &mut copy,
-                r,
-                policy,
-                starts,
-                &near,
-                Some(r.feeds[3 - i - j]),
-                x,
-            )
-            .is_some()
-            {
-                *b = copy;
-                return Some(());
+            let folded = policy.facing_suppliers && depth >= 10;
+            for fold in [true, false] {
+                if fold && !folded {
+                    continue;
+                }
+                let place = if fold { facing } else { common };
+                let mut copy = b.clone();
+                let Some(x) = place(&mut copy, plan, policy, &left, &right) else {
+                    continue;
+                };
+                let near = [r.feeds[i], r.feeds[j]];
+                if mixed(
+                    &mut copy,
+                    r,
+                    policy,
+                    starts,
+                    &near,
+                    Some(r.feeds[3 - i - j]),
+                    x,
+                )
+                .is_some()
+                {
+                    *b = copy;
+                    return Some(());
+                }
             }
         }
     }
@@ -216,7 +293,7 @@ pub(super) fn select(
     let mut b = Block::new("transfer", step);
     r.install(&mut b, plan, &starts, 0)?;
     match r.feeds.len() {
-        3 => supply(&mut b, plan, policy, &r, &starts)?,
+        3 => supply(&mut b, plan, policy, &r, &starts, 5)?,
         2 => {
             let (i, s) = r
                 .feeds

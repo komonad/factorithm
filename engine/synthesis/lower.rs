@@ -107,6 +107,7 @@ impl Policy {
             bulk_outlets: num("bulk_outlets", 5.).clamp(2., 6.) as usize,
             opposed: num("opposed", 1.).clamp(0., 2.) as usize,
             pair_bus: flag("pair_bus", true),
+            facing_suppliers: flag("facing_suppliers", false),
             side_ports: flag("side_ports", true),
             independent_feeds: flag("independent_feeds", true),
             flexible: flag("flexible", true),
@@ -1400,6 +1401,69 @@ mod tests {
                         );
                         assert!(shells.board.tunnels.is_empty());
                         assert_eq!(crate::fabric::express_lane_capacity("iron-plate"), 3.75);
+                        Ok(())
+                    })
+                })
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn opposing_suppliers_share_stock_and_put_products_on_distinct_lanes() {
+        let mut job = Job::parse(include_str!("../../research/lowtech/plates.json")).unwrap();
+        job.design.insert("objective".into(), json!("cost"));
+        job.design.insert("shared".into(), json!(true));
+        job.design.insert("facing_suppliers".into(), json!(true));
+        let plan = crate::plan::for_layout(&job).unwrap();
+        job.inserters
+            .scope(|| {
+                job.quality.build(job.modules, || {
+                    crate::inserters::supply(&plan, || {
+                        let g = lower(&job, &plan, 0)?;
+                        g.audit(&plan)?;
+                        for recipe in ["chemical-science-pack", "electric-engine-unit"] {
+                            let c = &g
+                                .blocks
+                                .iter()
+                                .find(|b| b.details["item"] == recipe)
+                                .unwrap()
+                                .cell;
+                            let iron = c.inputs.iter().find(|f| f.name == "iron-plate").unwrap();
+                            let mut stock = BTreeSet::new();
+                            let mut drops = BTreeSet::new();
+                            for hand in c
+                                .board
+                                .entities
+                                .iter()
+                                .filter(|e| e.name.ends_with("inserter"))
+                            {
+                                let reach = if hand.name == crate::inserters::LONG {
+                                    2
+                                } else {
+                                    1
+                                };
+                                let take = hand.pos.step(hand.d, reach);
+                                let give = hand.pos.step(hand.d, -reach);
+                                let Some(src) = c.board.get(take) else {
+                                    continue;
+                                };
+                                let Some(dest) = c.board.get(give) else {
+                                    continue;
+                                };
+                                if matches!(dest.recipe.as_str(), "iron-gear-wheel" | "pipe") {
+                                    assert_eq!(take.1, iron.pin.p.1);
+                                    assert!(src.cargo.iter().any(|k| k == "iron-plate"));
+                                    stock.insert(dest.recipe.as_str());
+                                }
+                                if matches!(src.recipe.as_str(), "iron-gear-wheel" | "pipe") {
+                                    assert_eq!(give.1, iron.pin.p.1 - 1);
+                                    assert!(dest.cargo.contains(&src.recipe));
+                                    drops.insert(hand.d);
+                                }
+                            }
+                            assert_eq!(stock, BTreeSet::from(["pipe", "iron-gear-wheel"]));
+                            assert_eq!(drops, BTreeSet::from([N, S]));
+                        }
                         Ok(())
                     })
                 })

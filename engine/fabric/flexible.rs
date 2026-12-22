@@ -4,6 +4,7 @@ use crate::plan::Job;
 
 pub(super) struct Rules {
     pub share: bool,
+    pub swap_lanes: bool,
     pub compact: bool,
     pub rounds: usize,
     pub turns: bool,
@@ -27,6 +28,7 @@ impl Rules {
             .clamp(1, 100_000) as usize;
         Self {
             share: !probe && job.is_some_and(lanes::flexible_feeds),
+            swap_lanes: flag("swap_lanes", false) != 0,
             compact: job
                 .and_then(|j| j.design.get("compact"))
                 .and_then(|v| v.as_bool())

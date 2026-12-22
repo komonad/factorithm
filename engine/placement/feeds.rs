@@ -213,6 +213,7 @@ pub(super) fn cascade(
     size: P,
     offsets: &mut Vec<P>,
     sources: bool,
+    spans: &BTreeMap<String, i32>,
 ) -> Answer<()> {
     let mut targets = vec![Vec::new(); g.blocks.len()];
     let mut parents = vec![None; g.blocks.len()];
@@ -245,7 +246,13 @@ pub(super) fn cascade(
         {
             continue;
         }
-        if parents[i].is_some_and(|a| sources || junction(g.blocks[a.owner].kind)) {
+        let nested = parents[i].is_some_and(|a| {
+            sources
+                && g.blocks[a.owner].kind == "fork"
+                && spans.contains_key(&incoming.name)
+                && incoming.rate * 2. <= data().belt_rate(&incoming.name) + EPS
+        });
+        if !nested && parents[i].is_some_and(|a| sources || junction(g.blocks[a.owner].kind)) {
             continue;
         }
         for (first, second) in [(l, r), (r, l)] {
@@ -258,6 +265,7 @@ pub(super) fn cascade(
             let u = real(g, first, false, offsets);
             let v = real(g, second, false, offsets);
             let a = parents[i]
+                .filter(|_| !nested)
                 .map(|p| real(g, p, true, offsets))
                 .unwrap_or(Pin::new(P(0, u.p.1), E));
             let dist = f64::from(span([a, u, v]));

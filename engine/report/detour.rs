@@ -4,6 +4,15 @@
 use super::*;
 
 pub(super) fn measure(b: &Board) -> (i64, i32) {
+    let (mut total, mut worst) = (0i64, 0i32);
+    runs(b, |_, _, extra| {
+        total += i64::from(extra);
+        worst = worst.max(extra);
+    });
+    (total, worst)
+}
+
+pub(crate) fn runs(b: &Board, mut visit: impl FnMut(P, P, i32)) {
     let n = b.entities.len();
     let mut contacts = vec![false; n];
     let mut next = vec![n; n];
@@ -43,7 +52,6 @@ pub(super) fn measure(b: &Board) -> (i64, i32) {
             degree[j] += 1;
         }
     }
-    let (mut total, mut worst) = (0i64, 0i32);
     for i in 0..n {
         if next[i] == n || degree[i] == 1 {
             continue;
@@ -70,10 +78,8 @@ pub(super) fn measure(b: &Board) -> (i64, i32) {
         // the full interval twice, less the distance between its endpoints.
         let baseline = 2 * lo.distance(hi) - first.distance(p);
         let extra = length - baseline;
-        total += i64::from(extra);
-        worst = worst.max(extra);
+        visit(first, p, extra);
     }
-    (total, worst)
 }
 
 #[cfg(test)]

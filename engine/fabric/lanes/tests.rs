@@ -321,3 +321,15 @@ fn a_mixed_row_with_an_injection_or_a_wire_keeps_its_direction() {
     d.b.wire(d.b.occ[&P(24, 7)], hand, 1);
     assert!(!reversible(&d));
 }
+
+#[test]
+fn lane_order_is_free_only_on_an_unobserved_terminal_row() {
+    let mut d = westbound_pickups();
+    assert!(can_swap(&d));
+    let id = d.b.occ[&P(15, 8)];
+    d.b.entities[id].d = S;
+    assert!(!can_swap(&d));
+    d.b.entities[id].d = N;
+    d.b.wire(id, d.b.occ[&P(22, 7)], 1);
+    assert!(!can_swap(&d));
+}

@@ -441,12 +441,21 @@ fn compact(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
             Ok(candidate)
         };
         let rows = crate::placement::explore::clearance::Rows::capture(&settings, &g, &p);
+        let sources = rows.as_ref().map(|_| p.links.clone());
         let mut result = solve(&settings, g, p);
         if let Some((cfg, graph, placed)) = alternative {
             return choose(job, plan, result, solve(&cfg, graph, placed));
         }
         if let (Some(rows), Ok(base)) = (rows, &result) {
-            for proposal in rows.proposals(&settings, &base.b).unwrap_or_default() {
+            let local = sources.and_then(|links| {
+                crate::placement::explore::local_supply(&settings, &demand, &base.b, &links)
+            });
+            for proposal in rows
+                .proposals(&settings, &base.b)
+                .unwrap_or_default()
+                .into_iter()
+                .chain(local)
+            {
                 let other = compact(&proposal, plan, trial);
                 result = choose(job, plan, result, other);
             }
@@ -545,13 +554,36 @@ pub(crate) fn finish(
     draft: floor::Draft,
     joint: bool,
 ) -> Answer<Candidate> {
+    let try_lanes = joint
+        && plan.recycle_s.is_empty()
+        && fabric::lanes::flexible_feeds(job)
+        && !job.allocation.contains_key("swap_lanes")
+        && fabric::lanes::can_swap(&draft);
+    if try_lanes {
+        let mut cfg = job.clone();
+        cfg.allocation.insert("swap_lanes".into(), json!(true));
+        let fixed = route_set(job, plan, trial, &cells, draft.clone(), joint);
+        let swapped = route_set(&cfg, plan, trial, &cells, draft, joint);
+        return choose(job, plan, fixed, swapped);
+    }
+    route_set(job, plan, trial, &cells, draft, joint)
+}
+
+fn route_set(
+    job: &Job,
+    plan: &Plan,
+    trial: usize,
+    cells: &[cell::Cell],
+    draft: floor::Draft,
+    joint: bool,
+) -> Answer<Candidate> {
     let alternatives = if data().heating.contains(&plan.surface) {
         vec![]
     } else {
         fabric::lanes::alternatives(&draft, trial)
     };
     let route = |settings: &Job, draft| {
-        let candidate = routed(settings, plan, trial, &cells, draft, joint)?;
+        let candidate = routed(settings, plan, trial, cells, draft, joint)?;
         candidate.b.check_belt_spans()?;
         crate::pipeline::check(&candidate.b, crate::pipeline::LIMIT)?;
         Ok(candidate)
@@ -701,6 +733,8 @@ fn routed(
                     "area" | "compact" | "belts" | "belt_backtrack" | "belt_turns"
                 )
             });
+            fabric::access::trim_tips(b);
+            fabric::access::forward(b, size, &draft.links);
             fabric::access::straighten(b, extra);
         }
         power::extend_lightning(b, size, job, &plan.surface)?;

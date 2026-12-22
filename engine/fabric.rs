@@ -466,7 +466,13 @@ fn solve_once(
         Vec::new()
     };
     let merges = if rules.is_some_and(|r| r.share) {
-        lanes::shareable(b, size, links, fluid_count)
+        let mut sites = lanes::shareable(b, size, links, fluid_count);
+        if !rules.is_some_and(|r| r.swap_lanes) {
+            for site in &mut sites {
+                site.swappable = false;
+            }
+        }
+        sites
     } else {
         Vec::new()
     };

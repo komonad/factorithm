@@ -4,6 +4,8 @@ use super::*;
 use crate::catalog::Rates;
 
 mod crossings;
+mod series;
+pub(crate) use series::forward;
 mod path;
 pub(crate) use crossings::straighten;
 mod tips;

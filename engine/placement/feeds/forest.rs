@@ -47,7 +47,7 @@ fn partitions(mask: usize) -> impl Iterator<Item = usize> {
     })
 }
 
-fn select(ports: &[(P, f64)], cap: f64, tariff: i32) -> (Vec<Tree>, Vec<usize>) {
+fn select(ports: &[(P, f64)], cap: f64, tariff: i32, span: i32) -> (Vec<Tree>, Vec<usize>) {
     let mut ys = ports.iter().map(|t| t.0 .1).collect::<Vec<_>>();
     ys.sort_unstable();
     let mid = ys[ys.len() / 2];
@@ -73,7 +73,10 @@ fn select(ports: &[(P, f64)], cap: f64, tariff: i32) -> (Vec<Tree>, Vec<usize>) 
                 rate,
                 left: 0,
             };
-        } else if mask.count_ones() <= 6 {
+        } else if mask.count_ones() <= 6
+            && (ports[mask.ilog2() as usize].0 .1 - ports[mask.trailing_zeros() as usize].0 .1)
+                <= span
+        {
             for left in partitions(mask) {
                 let (a, z) = (trees[left], trees[mask ^ left]);
                 if a.cost == i32::MAX || z.cost == i32::MAX || a.rate + z.rate > cap + EPS {
@@ -145,6 +148,7 @@ pub(in crate::placement) fn connect(
     offsets: &mut Vec<P>,
     budget: f64,
     threshold: f64,
+    spans: &BTreeMap<String, i32>,
 ) -> Answer<()> {
     let mut groups = BTreeMap::<String, Vec<Endpoint>>::new();
     for pin in std::mem::take(&mut g.external) {
@@ -165,7 +169,12 @@ pub(in crate::placement) fn connect(
                 .iter()
                 .map(|&t| (real(g, t, false, offsets).p, g.sink(t).rate))
                 .collect::<Vec<_>>();
-            let (trees, roots) = select(&ends, cap, threshold.clamp(1., 40.).round() as i32 + 4);
+            let (trees, roots) = select(
+                &ends,
+                cap,
+                threshold.clamp(1., 40.).round() as i32 + 4,
+                spans.get(&item).copied().unwrap_or(i32::MAX),
+            );
             let wiring = Wiring {
                 item: &item,
                 ports: chunk,
@@ -185,16 +194,34 @@ mod tests {
     use super::*;
     #[test]
     fn a_pair_of_adjacent_receivers_can_share_a_distant_branch() {
-        let (_, mut roots) = select(&[(P(4, 40), 5.), (P(96, 44), 3.), (P(98, 42), 3.)], 10., 9);
+        let (_, mut roots) = select(
+            &[(P(4, 40), 5.), (P(96, 44), 3.), (P(98, 42), 3.)],
+            10.,
+            9,
+            i32::MAX,
+        );
         roots.sort_unstable();
         assert_eq!(roots, [1, 6]);
     }
+    #[test]
+    fn a_limited_span_regroups_terminals_across_the_feed_edge() {
+        let ends = [
+            (P(75, 2), 2.),
+            (P(77, 5), 3.),
+            (P(21, 37), 1.5),
+            (P(78, 43), 0.75),
+        ];
+        let (_, mut groups) = select(&ends, 14., 6, 6);
+        groups.sort_unstable();
+        assert_eq!(groups, [3, 12]);
+    }
+
     #[test]
     fn each_terminal_appears_once_and_each_combined_load_fits() {
         let ends = (0..12)
             .map(|i| (P(40 + i, 2 * i), if i == 1 { 15. } else { 2.25 }))
             .collect::<Vec<_>>();
-        let (trees, roots) = select(&ends, 13.95, 7);
+        let (trees, roots) = select(&ends, 13.95, 7, i32::MAX);
         let mut served = 0;
         for root in roots {
             assert!(root.is_power_of_two() || trees[root].rate <= 13.95);

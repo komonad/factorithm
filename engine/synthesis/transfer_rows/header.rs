@@ -80,7 +80,7 @@ fn build(pair: &Pair<'_>) -> Option<Block> {
     }
     let starts = (0..n).map(|i| 3 * i as i32).collect::<Vec<_>>();
     pair.a.install(&mut block, pair.plan, &starts, 0)?;
-    local::supply(&mut block, pair.plan, pair.policy, &pair.a, &starts)?;
+    local::supply(&mut block, pair.plan, pair.policy, &pair.a, &starts, 11)?;
     block.inlet(extra, load, Pin::new(P(0, 10), E), false);
     let mut centers = Vec::new();
     let mut drops = Vec::new();

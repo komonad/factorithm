@@ -87,6 +87,12 @@ pub(super) struct Pickups {
 }
 impl Survey<'_> {
     pub(super) fn pickups(&self, p: P, ids: [usize; 2]) -> Option<Pickups> {
+        let d = self.b.get(p)?.d;
+        self.pickup_line(p, ids)
+            .filter(|line| line.pickups.len() >= 4 && self.free(p.step(d, -1)))
+    }
+
+    pub(super) fn pickup_line(&self, p: P, ids: [usize; 2]) -> Option<Pickups> {
         let b = self.b;
         let trunk = b.get(p)?;
         let tier = BeltTier::by_name(&trunk.name)?;
@@ -100,7 +106,6 @@ impl Survey<'_> {
                     || l.item.contains('|')
                     || l.rate * 2. > data().belt_rate(&l.item) + EPS
             })
-            || !self.free(p.step(d, -1))
         {
             return None;
         }
@@ -142,11 +147,10 @@ impl Survey<'_> {
             q = q.step(d, 1);
         }
         let toward = toward?;
-        if pickups.len() < 4
-            || self
-                .links
-                .iter()
-                .any(|l| row.contains(&l.from.p) || l.from.next() == p.step(d, -1))
+        if self
+            .links
+            .iter()
+            .any(|l| row.contains(&l.from.p) || l.from.next() == p.step(d, -1))
         {
             return None;
         }

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::sync::OnceLock;
 
 mod description;
-mod detour;
+pub(crate) mod detour;
 pub(crate) mod physical;
 
 pub(crate) fn cost(bill: &Map<usize>, overrides: &Rates) -> (f64, Rates) {

@@ -56,6 +56,58 @@ impl Stream {
     }
 }
 
+// A distant pair on one inlet can force a run around several entire rows.
+// Retry its commodity with the span of a closer, capacity-compatible tap.
+pub(crate) fn local_supply(
+    job: &Job,
+    plan: &Plan,
+    b: &crate::board::Board,
+    links: &[crate::fabric::Link],
+) -> Option<Job> {
+    if job.floor.get("spatial_inputs")?.as_bool() != Some(true)
+        || job.floor.contains_key("source_span")
+        || !crate::fabric::lanes::flexible_feeds(job)
+    {
+        return None;
+    }
+    let mut best = None;
+    crate::report::detour::runs(b, |first, _, extra| {
+        if extra < 24 {
+            return;
+        }
+        let Some(l) = links.iter().find(|l| {
+            l.from.next() == first
+                && plan.inputs_s.contains_key(&l.item)
+                && b.get(l.from.p)
+                    .is_some_and(|e| e.name.ends_with("splitter"))
+        }) else {
+            return;
+        };
+        let room = job.belts.input.rate(data(), &l.item) * 0.93 - l.rate;
+        let span = links
+            .iter()
+            .filter(|other| {
+                other.item == l.item
+                    && other.to.p != l.to.p
+                    && other.rate <= room + EPS
+                    && b.get(other.to.p)
+                        .is_some_and(|e| e.name.ends_with("transport-belt"))
+            })
+            .map(|other| (l.to.p.1 - other.to.p.1).abs())
+            .min();
+        if let Some(n) = span.filter(|&n| n < (l.to.p.1 - l.from.p.1).abs()) {
+            let next = (extra, std::cmp::Reverse(n), l.item.as_str());
+            if best.is_none_or(|v| next > v) {
+                best = Some(next);
+            }
+        }
+    });
+    let (_, std::cmp::Reverse(span), item) = best?;
+    let mut cfg = job.clone();
+    cfg.floor.insert("source_span".into(), json!({(item):span}));
+    Some(cfg)
+}
+
 fn area_only(job: &Job) -> bool {
     match job.optimize.as_slice() {
         [] => job.objective == "area",
@@ -120,6 +172,19 @@ fn policy(job: &Job, trial: usize, r: &mut Stream) -> Job {
             candidate.floor.insert("spatial_inputs".into(), json!(true));
         }
         candidate.design.insert("hand_use".into(), json!(0.72));
+        if area_only(job) && job.per_min.len() >= 3 && matches!(trial % 4, 1 | 2) {
+            candidate
+                .design
+                .insert("facing_suppliers".into(), json!(true));
+            if trial % 4 == 1 && !job.design.contains_key("choices") {
+                let choices: Vec<_> = job
+                    .per_min
+                    .keys()
+                    .map(|item| json!([item, "reserve", 0.]))
+                    .collect();
+                candidate.design.insert("choices".into(), json!(choices));
+            }
+        }
         candidate
             .design
             .insert("reserve".into(), json!(r.choose(&[0.04, 0.06, 0.06, 0.08])));

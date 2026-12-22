@@ -47,6 +47,7 @@ const DESIGN: &[&str] = &[
     "opposed",
     "pool_capacity",
     "pair_bus",
+    "facing_suppliers",
     "independent_feeds",
     "feed_mode",
 ];
@@ -91,6 +92,7 @@ const FLOOR: &[&str] = &[
     "escape",
     "source_capacity",
     "source_saving",
+    "source_span",
     "crop",
     "compact_sinks",
     "inlets",
@@ -127,6 +129,7 @@ const ALLOCATION: &[&str] = &[
     "single",
     "share",
     "turns",
+    "swap_lanes",
     "polish",
     "express",
     "simplify",
