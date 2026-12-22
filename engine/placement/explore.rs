@@ -230,9 +230,16 @@ fn fit(job: &mut Job, g: &Graph, trial: usize, r: &mut Stream) -> bool {
     job.floor.extend(floor.as_object().unwrap().clone());
     if !job.beacons && !crate::inserters::allowed(crate::board::STACK) && !sample::aligned(job) {
         let dense = trial % 5 != 4;
-        job.floor.insert("sequence_pair".into(), json!(true));
-        job.floor.insert("slicing".into(), json!(true));
-        job.floor.insert("banded".into(), json!(true));
+        let packing = if g.blocks.iter().filter(|b| b.kind == "goal").count() >= 3 {
+            "front"
+        } else {
+            match trial % 4 {
+                1 => "slicing",
+                2 => "bands",
+                _ => "pair",
+            }
+        };
+        job.floor.insert("packing".into(), json!(packing));
         job.allocation.extend(json!({"bend_price":r.choose(&[3,6,9,12]),"early_bend":5,"polish":100,"pipe_passes":3,"archive":4}).as_object().unwrap().clone());
         let floor = json!({"contour":dense, "align":dense && trial.is_multiple_of(2),"gap":r.choose(&[3,3,4,5]),"aisle":r.choose(&[4,5,5]),"spines":r.choose(&[0.5,1.,1.65]),"inset":0.15,"locality":0.94,
         "trunk":r.choose(&[6.,10.,14.]),"residual":"tight","inlet_reserve":0.07,"source_capacity":r.choose(&[22.,60.,240.]),"source_saving":r.choose(&[2.,6.]),"bundle":0.});

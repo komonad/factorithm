@@ -3,9 +3,9 @@ use crate::board::P;
 use crate::plan::Answer;
 use crate::synthesis::{Block, Graph};
 
-pub(super) fn turnable(b: &Block) -> bool {
+pub(in crate::placement) fn turnable(b: &Block) -> bool {
     let c = &b.cell;
-    matches!(b.kind, "row" | "coupled")
+    matches!(b.kind, "row" | "coupled" | "transfer")
         && !c.services.is_empty()
         && c.board.wires.is_empty()
         && c.board.ports.is_empty()
@@ -38,7 +38,7 @@ fn quarter_turn(b: &mut Block) -> Answer<()> {
     Ok(())
 }
 
-pub(super) fn apply(graph: &mut Graph, rotations: &[(usize, u8)]) -> Answer<()> {
+pub(in crate::placement) fn apply(graph: &mut Graph, rotations: &[(usize, u8)]) -> Answer<()> {
     for &(id, turns) in rotations {
         let b = graph
             .blocks

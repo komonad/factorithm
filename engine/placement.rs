@@ -314,7 +314,10 @@ impl Outline {
 
     fn frame(job: &Job, plan: &Plan, g: &mut Graph, f: &Settings) -> Answer<Self> {
         let initial = Topology::new(g)?;
-        let (size, mut offsets, order, minimum) = strips::initial(job, plan, &initial, f)?;
+        let mut turns = Vec::new();
+        let (size, mut offsets, order, minimum) =
+            strips::initial(job, plan, &initial, f, Some(&mut turns))?;
+        adaptive::pose::apply(g, &turns)?;
         if f.reverse {
             orientation::choose(g, &order, &mut offsets, size.0)?;
         }

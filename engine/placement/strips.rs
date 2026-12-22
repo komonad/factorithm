@@ -202,7 +202,7 @@ fn split(
 }
 
 pub(super) fn arrange(job: &Job, plan: &Plan, t: &Topology, f: &Settings) -> Answer<(P, Vec<P>)> {
-    let (size, offsets, _, minimum) = initial(job, plan, t, f)?;
+    let (size, offsets, _, minimum) = initial(job, plan, t, f, None)?;
     finish(t, f, size, offsets, minimum)
 }
 
@@ -211,6 +211,7 @@ pub(super) fn initial(
     plan: &Plan,
     t: &Topology,
     f: &Settings,
+    turns: Option<&mut Vec<(usize, u8)>>,
 ) -> Answer<(P, Vec<P>, Vec<usize>, i32)> {
     let g = t.g;
     let n = g.blocks.len();
@@ -304,8 +305,8 @@ pub(super) fn initial(
     } + 2 * plan.inputs_s.keys().filter(|k| data().is_fluid(k)).count() as i32
         + 1;
     let min_height = inlet_height.max(t.goals.len() as i32 * 4 + 4).max(5);
-    if super::setting(job, "sequence_pair", false)? {
-        if let Some(floor) = super::pair::place(job, plan, t, f, &dims, min_height) {
+    if job.floor.contains_key("packing") || super::setting(job, "sequence_pair", false)? {
+        if let Some(floor) = super::pair::place(job, plan, t, f, &dims, min_height, turns) {
             return Ok(floor);
         }
     }

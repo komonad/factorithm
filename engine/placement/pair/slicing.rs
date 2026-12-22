@@ -8,6 +8,7 @@ struct Node {
     parent: usize,
     vertical: bool,
     align: u8,
+    angle: u8,
 }
 
 #[derive(Clone)]
@@ -61,6 +62,7 @@ impl Tree {
                 parent,
                 vertical: r.next() & 1 == 1,
                 align: (r.next() % 3) as u8,
+                angle: 0,
             };
             active.push(parent);
         }
@@ -88,11 +90,15 @@ impl Tree {
         true
     }
 
-    fn mutate(&mut self, r: &mut Twister, links: &[Link]) -> bool {
+    fn mutate(&mut self, r: &mut Twister, links: &[Link], rotatable: &[usize]) -> bool {
         let n = self.n;
         let cut = n + index(r, n - 1);
         let span = 2 * n - 2;
-        match r.next() % 12 {
+        match r.next() % 15 {
+            12..=14 if !rotatable.is_empty() => {
+                let id = rotatable[index(r, rotatable.len())];
+                self.nodes[id].angle = (self.nodes[id].angle + 1 + index(r, 3) as u8) % 4;
+            }
             0 | 1 => self.nodes[cut].vertical ^= true,
             2 | 3 => self.nodes[cut].children.swap(0, 1),
             4 | 5 => self.nodes[cut].align = (self.nodes[cut].align + 1 + index(r, 2) as u8) % 3,
@@ -130,10 +136,18 @@ struct Layout<'a> {
     traversal: Vec<usize>,
     order: Vec<usize>,
     gap: P,
+    poses: Vec<[Cell; 4]>,
 }
 
 impl Layout<'_> {
     fn measure(&mut self, t: &Tree, s: &mut Search<'_>) -> (P, f64) {
+        for (i, &id) in self.ids.iter().enumerate() {
+            let angle = t.nodes[i].angle;
+            s.turns[id] = angle;
+            let c = self.poses[i][angle as usize];
+            s.cells[id] = c;
+            self.size[i] = P(c.width, c.height);
+        }
         self.traversal.clear();
         let root = t.nodes.len() - 1;
         self.traversal.push(root);
@@ -235,7 +249,12 @@ impl Layout<'_> {
     }
 }
 
-pub(super) fn solve(t: &Topology, s: &mut Search<'_>, r: &mut Twister) -> (P, Vec<usize>) {
+pub(super) fn solve(
+    t: &Topology,
+    s: &mut Search<'_>,
+    r: &mut Twister,
+    rotate: bool,
+) -> (P, Vec<usize>) {
     let ids = &t.shelves;
     let n = ids.len();
     let mut map = vec![usize::MAX; t.g.blocks.len()];
@@ -273,7 +292,31 @@ pub(super) fn solve(t: &Topology, s: &mut Search<'_>, r: &mut Twister) -> (P, Ve
             }
         }
     }
+    let mut rotatable = Vec::new();
+    let mut poses = Vec::new();
+    for (i, &id) in ids.iter().enumerate() {
+        let b = &t.g.blocks[id];
+        let c = s.cells[id];
+        if rotate && super::super::adaptive::pose::turnable(b) && b.quarter_turns == 0 {
+            rotatable.push(i);
+        }
+        let mut pose = [c; 4];
+        let mut origin = b.cell.origin;
+        let mut size = b.cell.size;
+        for p in &mut pose[1..] {
+            origin = P(-origin.1 - size.1, origin.0);
+            size = P(size.1, size.0);
+            *p = Cell {
+                left: origin.0,
+                top: origin.1,
+                width: size.0,
+                height: size.1,
+            };
+        }
+        poses.push(pose);
+    }
     let mut layout = Layout {
+        poses,
         ids,
         links,
         size: sizes,
@@ -291,7 +334,7 @@ pub(super) fn solve(t: &Topology, s: &mut Search<'_>, r: &mut Twister) -> (P, Ve
     let iterations = (s.settings.anneal / 2).clamp(9000, 22000);
     for k in 0..iterations {
         test.nodes.clone_from(&state.nodes);
-        if !test.mutate(r, &layout.links) {
+        if !test.mutate(r, &layout.links, &rotatable) {
             continue;
         }
         let next = layout.score(&test, s);

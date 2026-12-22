@@ -11,6 +11,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 mod bands;
+mod front;
 mod slicing;
 
 #[derive(Clone)]
@@ -21,7 +22,7 @@ struct State {
 #[derive(Clone, Copy)]
 struct Contact {
     block: usize,
-    pins: [Pin; 2],
+    pins: [Pin; 5],
     n: usize,
     demand: f64,
 }
@@ -36,7 +37,13 @@ impl Contact {
         let alt = lanes::available(b, input, port);
         Self {
             block: owner,
-            pins: [p, alt.unwrap_or(p)],
+            pins: [
+                p,
+                alt.unwrap_or(p),
+                p.rotate_cw(),
+                p.rotate_cw().rotate_cw(),
+                p.rotate_cw().rotate_cw().rotate_cw(),
+            ],
             n: 1 + usize::from(alt.is_some()),
             demand: if input {
                 let flow = &b.cell.inputs[port];
@@ -46,11 +53,20 @@ impl Contact {
             },
         }
     }
+    fn choices(&self, turns: &[u8]) -> &[Pin] {
+        let n = turns[self.block] as usize;
+        if n == 0 {
+            &self.pins[..self.n]
+        } else {
+            &self.pins[n + 1..n + 2]
+        }
+    }
 }
 struct Connection {
     from: Contact,
     to: Contact,
     weight: f64,
+    proximity: f64,
 }
 #[derive(Clone, Copy)]
 struct Header {
@@ -153,6 +169,8 @@ impl Nets {
                             from,
                             to,
                             weight: link.weight,
+                            proximity: link.weight
+                                * (1. + t.g.sink(dest).rate.clamp(0., 10.).sqrt()),
                         });
                     }
                 }
@@ -181,7 +199,8 @@ impl Nets {
 }
 
 struct Search<'a> {
-    cells: &'a [Cell],
+    cells: Vec<Cell>,
+    turns: Vec<u8>,
     settings: &'a Settings,
     nets: Nets,
     paths: Vec<P>,
@@ -192,6 +211,7 @@ struct Search<'a> {
     widths: Vec<P>,
     rows: Vec<i32>,
     skylines: [Vec<i32>; 2],
+    across: Vec<usize>,
 }
 impl Search<'_> {
     fn project(&mut self, state: &State) -> P {
@@ -252,9 +272,9 @@ impl Search<'_> {
         let (a, b) = (edge.from, edge.to);
         let shift = |i: usize| P(self.pos[i].0, self.pos[i].1);
         let mut cost = f64::INFINITY;
-        for &src in &a.pins[..a.n] {
+        for &src in a.choices(&self.turns) {
             let u = src.shift(shift(a.block));
-            for &dest in &b.pins[..b.n] {
+            for &dest in b.choices(&self.turns) {
                 let z = dest.shift(shift(b.block));
                 let p = u.next();
                 let q = z.before();
@@ -272,6 +292,10 @@ impl Search<'_> {
                         if y < lo.1 && s >= lo.1 + d.height && x >= lo.0 && r < lo.0 + d.width {
                             let to_side = (x - lo.0 + 1).min(lo.0 + d.width - r);
                             detour = detour.max(to_side * 2);
+                        }
+                        if x < lo.0 && r >= lo.0 + d.width && y >= lo.1 && s < lo.1 + d.height {
+                            let to_end = (y - lo.1 + 1).min(lo.1 + d.height - s);
+                            detour = detour.max(to_end * 2);
                         }
                     }
                     length += detour;
@@ -312,6 +336,16 @@ impl Search<'_> {
                 add(y - *bottom);
                 *bottom = b;
             }
+        }
+        let across = if self.across.is_empty() {
+            order
+        } else {
+            &self.across
+        };
+        for &i in across {
+            let P(x, y) = self.paths[i];
+            let c = self.cells[i];
+            let (r, b) = (x + c.width, y + c.height);
             for right in &mut rows[y as usize..b as usize] {
                 add(x - *right);
                 *right = r;
@@ -329,6 +363,17 @@ impl Search<'_> {
         let p = self.project(state);
         self.cost(&state.order, p)
     }
+    fn frontage(&self, e: &Connection) -> f64 {
+        let (a, z) = (e.from.block, e.to.block);
+        let (p, q) = (self.paths[a], self.paths[z]);
+        let (x, y) = (self.cells[a], self.cells[z]);
+        let dx = (q.0 - p.0 - x.width).max(p.0 - q.0 - y.width);
+        let dy = (q.1 - p.1 - x.height).max(p.1 - q.1 - y.height);
+        let span = (dx.max(0) + dy.max(0) - 3).max(0);
+        let dist = f64::from(span);
+        let corner = if dx >= 0 && dy >= 0 { 17. } else { 0. };
+        e.proximity * (3.25 * dist + 0.018 * dist * dist + corner)
+    }
     fn cost(&mut self, order: &[usize], p: P) -> (f64, P) {
         let width = f64::from(p.0);
         let height = f64::from(p.1);
@@ -337,17 +382,18 @@ impl Search<'_> {
         score += self.clearance(order, p) * 0.011;
         score += f64::from((p.0 - self.demand.0).max(0) + (p.1 - self.demand.1).max(0)) * 90.;
         for e in &self.nets.edges {
-            score += self.wire(e) * 2.15;
+            score += self.wire(e) * 2.15 + self.frontage(e);
         }
         for row in &self.nets.inputs {
             self.rows.clear();
             let mut far = 0;
             for c in row {
                 let (x, y) = self.pos[c.block];
-                let x = x + c.pins[..c.n].iter().map(|pin| pin.p.0).min().unwrap();
+                let pins = c.choices(&self.turns);
+                let x = x + pins.iter().map(|pin| pin.p.0).min().unwrap();
                 far = far.max(x);
                 score += f64::from(x) * (0.52 + c.demand);
-                self.rows.push(y + c.pins[0].p.1);
+                self.rows.push(y + pins[0].p.1);
             }
             score += f64::from(far) * 0.9;
             self.rows.sort_unstable();
@@ -356,11 +402,12 @@ impl Search<'_> {
             }
         }
         for c in &self.nets.sinks {
-            let right = c.pins[..c.n].iter().map(|p| p.p.0).max().unwrap() + self.pos[c.block].0;
+            let right =
+                c.choices(&self.turns).iter().map(|p| p.p.0).max().unwrap() + self.pos[c.block].0;
             let reach = f64::from(p.0 - right);
-            score += reach * 2.8 + 0.015 * reach * reach;
+            score += reach * 5. + 0.065 * reach * reach;
         }
-        score += self.nets.fluid.price(self.cells, &self.pos);
+        score += self.nets.fluid.price(&self.cells, &self.pos);
         for net in &self.nets.pipes {
             score += net.price(&self.pos) * 1.6;
         }
@@ -375,6 +422,7 @@ pub(super) fn place(
     f: &Settings,
     cells: &[Cell],
     minimum: i32,
+    turns: Option<&mut Vec<(usize, u8)>>,
 ) -> Option<(P, Vec<P>, Vec<usize>, i32)> {
     let n = t.shelves.len();
     if !(4..=64).contains(&n) || f.anneal == 0 || job.beacons || !f.supplies.ports.is_empty() {
@@ -389,7 +437,8 @@ pub(super) fn place(
         job.max_interface.unwrap_or(50000),
     ) - boundary;
     let mut search = Search {
-        cells,
+        cells: cells.to_vec(),
+        turns: vec![0; cells.len()],
         settings: f,
         nets: Nets::collect(plan, t, cells, f),
         paths: vec![P::default(); cells.len()],
@@ -407,17 +456,44 @@ pub(super) fn place(
             .collect(),
         rows: Vec::new(),
         skylines: Default::default(),
+        across: Vec::new(),
     };
-    if super::setting(job, "slicing", false).ok()? {
-        let (span, order) = if super::setting(job, "banded", false).ok()? {
-            bands::solve(t, &mut search, &mut random)
-        } else {
-            slicing::solve(t, &mut search, &mut random)
-        };
+    let packing = job
+        .floor
+        .get("packing")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| {
+            if job.floor.get("banded").is_some_and(|v| v == true) {
+                "bands"
+            } else if job.floor.get("slicing").is_some_and(|v| v == true) {
+                "slicing"
+            } else {
+                "pair"
+            }
+        });
+    let result = match packing {
+        "front" => front::solve(t, &mut search, &mut random),
+        "bands" => Some(bands::solve(t, &mut search, &mut random)),
+        "slicing" => Some(slicing::solve(
+            t,
+            &mut search,
+            &mut random,
+            turns.is_some() && !job.floor.contains_key("rotations"),
+        )),
+        _ => None,
+    };
+    if let Some((span, order)) = result {
         let mut size = span + boundary;
         size.1 = size.1.max(minimum);
         crate::fabric::check_grid(size).ok()?;
         let mut offsets = vec![P::default(); cells.len()];
+        if let Some(angles) = turns {
+            angles.extend(
+                order
+                    .iter()
+                    .filter_map(|&i| (search.turns[i] != 0).then_some((i, search.turns[i]))),
+            );
+        }
         for &i in &order {
             offsets[i] = P(search.pos[i].0, search.pos[i].1) + margin;
         }
@@ -523,22 +599,50 @@ mod tests {
                             .iter()
                             .map(crate::placement::strips::core)
                             .collect::<Vec<_>>();
-                        let solve = || place(&job, &plan, &t, &f, &cells, 30).unwrap();
-                        let solution = solve();
-                        assert_eq!(solution, solve());
-                        let (size, offsets, order, _) = solution;
-                        assert_eq!(order.len(), t.shelves.len());
-                        let start = |i: usize| offsets[i] + P(cells[i].left, cells[i].top);
-                        let end = |i| start(i) + P(cells[i].width, cells[i].height);
-                        for (n, &i) in order.iter().enumerate() {
-                            assert!(start(i).inside(size) && (end(i) - P(1, 1)).inside(size));
-                            for &j in &order[..n] {
+                        for packing in ["pair", "front", "slicing", "bands"] {
+                            let mut cfg = job.clone();
+                            cfg.floor
+                                .insert("packing".into(), serde_json::json!(packing));
+                            let solve = || {
+                                let mut turns = Vec::new();
+                                let result =
+                                    place(&cfg, &plan, &t, &f, &cells, 30, Some(&mut turns))
+                                        .unwrap();
+                                (result, turns)
+                            };
+                            let solution = solve();
+                            assert_eq!(solution, solve());
+                            let ((size, offsets, order, _), turns) = solution;
+                            assert_eq!(order.len(), t.shelves.len());
+                            let mut rotated = graph.clone();
+                            crate::placement::adaptive::pose::apply(&mut rotated, &turns)?;
+                            let dims = rotated
+                                .blocks
+                                .iter()
+                                .map(crate::placement::strips::core)
+                                .collect::<Vec<_>>();
+                            let start = |i: usize| offsets[i] + P(dims[i].left, dims[i].top);
+                            let end = |i| start(i) + P(dims[i].width, dims[i].height);
+                            for (n, &i) in order.iter().enumerate() {
                                 assert!(
-                                    end(i).0 <= start(j).0
-                                        || end(j).0 <= start(i).0
-                                        || end(i).1 <= start(j).1
-                                        || end(j).1 <= start(i).1
+                                    start(i).inside(size) && (end(i) - P(1, 1)).inside(size),
+                                    "{packing}: {i}"
                                 );
+                                for &j in &order[..n] {
+                                    assert!(
+                                        end(i).0 <= start(j).0
+                                            || end(j).0 <= start(i).0
+                                            || end(i).1 <= start(j).1
+                                            || end(j).1 <= start(i).1,
+                                        "{packing}: {i} and {j}"
+                                    );
+                                }
+                            }
+                            if packing == "front" {
+                                let nets = Nets::collect(&plan, &t, &cells, &f);
+                                let far = order.iter().map(|&i| end(i).0).max().unwrap();
+                                assert_eq!(nets.sinks.len(), 6);
+                                assert!(nets.sinks.iter().all(|c| end(c.block).0 == far));
                             }
                         }
                         Ok(())

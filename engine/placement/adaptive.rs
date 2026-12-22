@@ -6,7 +6,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 pub(super) mod cut;
-mod pose;
+pub(super) mod pose;
 pub(super) mod sequence;
 pub(crate) mod supply;
 
