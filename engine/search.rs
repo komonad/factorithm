@@ -568,6 +568,17 @@ pub(crate) fn finish(
     } else {
         None
     };
+    let backup = (joint
+        && !job.beacons
+        && matches!(
+            job.floor.get("packing").and_then(Value::as_str),
+            Some("front" | "dense_front")
+        )
+        && !job.platform()
+        && !job.recycle_overflow
+        && plan.recycle_s.is_empty()
+        && !crate::inserters::allowed(crate::board::STACK))
+    .then(|| draft.clone());
     let mut result = route(job, draft);
     if let Some(proposal) = extra {
         result = choose(job, plan, result, proposal);
@@ -575,6 +586,33 @@ pub(crate) fn finish(
     for alternative in alternatives {
         let other = route(job, alternative);
         result = choose(job, plan, result, other);
+    }
+    let grade = |v: &Candidate| {
+        let n = |k: &str| v.metrics[k].as_u64().unwrap_or_default();
+        n("belt_tiles")
+            + n("belt_backtrack")
+            + 2 * n("longest_belt_backtrack")
+            + 2 * n("underground_pairs")
+    };
+    let blocked = result.as_ref().is_ok_and(|v| {
+        v.metrics["longest_belt_backtrack"]
+            .as_u64()
+            .unwrap_or_default()
+            >= 24
+    });
+    if let Some(base) = backup.filter(|_| blocked) {
+        for patch in fabric::lanes::rewire(&base) {
+            let option = route(job, patch);
+            let shorter = match (&result, &option) {
+                (Ok(a), Ok(b)) => grade(b) < grade(a),
+                _ => false,
+            };
+            result = if shorter {
+                choose(job, plan, option, result)
+            } else {
+                choose(job, plan, result, option)
+            };
+        }
     }
     result
 }

@@ -8,6 +8,8 @@ use serde_json::json;
 use std::cmp::Reverse;
 
 mod branch;
+mod upstream;
+pub(crate) use upstream::rewire;
 pub(crate) mod paired;
 #[cfg(test)]
 mod tests;
@@ -49,6 +51,42 @@ impl Supply {
 }
 
 const DIRS: [u8; 4] = [N, E, S, W];
+
+pub(super) fn shareable(b: &Board, links: &[Link], base: usize) -> Vec<crate::router::Merge> {
+    let mut by_site: BTreeMap<P, Vec<usize>> = BTreeMap::new();
+    for (i, l) in links.iter().enumerate() {
+        by_site.entry(l.to.p).or_default().push(i);
+    }
+    by_site
+        .into_iter()
+        .filter_map(|(p, indices)| {
+            let &[a, z] = indices.as_slice() else {
+                return None;
+            };
+            let e = b.get(p)?;
+            let (left, right) = (&links[a], &links[z]);
+            if left.item == right.item
+                || !e.name.ends_with("transport-belt")
+                || e.attrs.get("control_behavior").is_some()
+                || left.to.d != right.to.d ^ 2
+                || left.to.d % 2 == e.d % 2
+                || [left, right].iter().any(|l| {
+                    l.item.contains('|')
+                        || l.rate * 2. > data().belt_rate(&l.item) + EPS
+                        || l.from.next() == p
+                        || l.to.arrivals != 0
+                })
+                || DIRS.into_iter().any(|d| access::feeds(b, p.step(d, -1), d))
+            {
+                return None;
+            }
+            Some(crate::router::Merge {
+                inputs: [a + base, z + base],
+                heading: e.d as usize,
+            })
+        })
+        .collect()
+}
 
 struct Survey<'a> {
     draft: &'a Draft,

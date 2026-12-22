@@ -5,7 +5,9 @@ use std::collections::{BinaryHeap, HashSet};
 use std::fmt::Write;
 mod approach;
 mod exchange;
+mod trunk;
 pub(crate) use approach::Probe;
+pub(crate) use trunk::Merge;
 const INF: i32 = 100_000_000;
 pub(crate) const SURFACE_STEP: i32 = 10;
 
@@ -1570,7 +1572,12 @@ impl Grid {
     }
 }
 
-pub fn solve(input: &str, sockets: &[(usize, u8)]) -> String {
+pub(crate) fn solve(
+    input: &str,
+    sockets: &[(usize, u8)],
+    merges: &[Merge],
+    installed: &mut Vec<[usize; 2]>,
+) -> String {
     let mut it = input.split_ascii_whitespace();
     let mut read = || it.next().unwrap().parse::<usize>().unwrap();
     let (w, h, rounds, compact, seed) = (read(), read(), read(), read(), read());
@@ -1874,9 +1881,10 @@ pub fn solve(input: &str, sockets: &[(usize, u8)]) -> String {
                 && crate::inserters::allowed(crate::inserters::LONG)
             {
                 g.shorten_detours(&nets, &mut routes, &protected);
+                g.merge_trunks(&nets, &mut routes, merges, installed);
             }
             let mut buf = String::new();
-            writeln!(buf, "OK {} {}", round + 1, nets.len()).unwrap();
+            writeln!(buf, "OK {} {}", round + 1, routes.len()).unwrap();
             for route in routes {
                 for e in route.edges {
                     write!(buf, "{} {} {} ", e.kind, e.from, e.to).unwrap();

@@ -3,6 +3,7 @@ use super::*;
 use crate::plan::Job;
 
 pub(super) struct Rules {
+    pub share: bool,
     pub compact: bool,
     pub rounds: usize,
     pub turns: bool,
@@ -25,6 +26,16 @@ impl Rules {
             .unwrap_or(150)
             .clamp(1, 100_000) as usize;
         Self {
+            share: !probe
+                && job.is_some_and(|j| {
+                    !j.beacons
+                        && !j.platform()
+                        && !j.recycle_overflow
+                        && matches!(
+                            j.floor.get("packing").and_then(|v| v.as_str()),
+                            Some("front" | "dense_front")
+                        )
+                }),
             compact: job
                 .and_then(|j| j.design.get("compact"))
                 .and_then(|v| v.as_bool())

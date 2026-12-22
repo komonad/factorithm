@@ -461,7 +461,16 @@ fn solve_once(
     } else {
         Vec::new()
     };
-    let out = router::solve(&spec, &sockets);
+    let merges = if rules.is_some_and(|r| r.share) {
+        lanes::shareable(b, links, fluid_count)
+    } else {
+        Vec::new()
+    };
+    let mut installed = Vec::new();
+    let out = router::solve(&spec, &sockets, &merges, &mut installed);
+    for [a, z] in installed {
+        names.push(format!("{}|{}", names[a], names[z]));
+    }
     let mut lines = out.lines();
     let mut head = lines.next().unwrap_or_default().split_ascii_whitespace();
     let code = head.next().unwrap_or_default();

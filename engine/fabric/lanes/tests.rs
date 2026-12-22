@@ -216,3 +216,19 @@ fn a_filter_pair_crosses_real_equipment_and_keeps_the_two_inputs_separate() {
     assert!(draft.b.tunnels.is_empty());
     assert_eq!(draft.b.get(P(11, 5)).unwrap().name, TURBO);
 }
+
+#[test]
+fn only_two_independent_opposed_lanes_can_move_their_merge() {
+    let mut d = fixture();
+    let list = shareable(&d.b, &d.links, 2);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].inputs, [2, 3]);
+    d.links[1].to.d = d.links[0].to.d;
+    assert!(shareable(&d.b, &d.links, 0).is_empty());
+    d.links[1].to.d ^= 2;
+    d.links[1].rate = data().belt_rate(&d.links[1].item) * 0.5 + 1.;
+    assert!(shareable(&d.b, &d.links, 0).is_empty());
+    d.links[1].rate = 5.;
+    d.links[1].item = "a|b".into();
+    assert!(shareable(&d.b, &d.links, 0).is_empty());
+}
