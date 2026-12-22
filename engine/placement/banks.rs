@@ -548,8 +548,42 @@ pub(super) fn connect(
             });
         }
     }
-    for x in [0, size.0 - 1] {
-        b.reserved.extend((0..size.1).map(|y| P(x, y)));
-    }
+    reserve_edges(b, size);
     Ok(links)
+}
+
+fn reserve_edges(b: &mut Board, size: P) {
+    // Occupied ports already block routing. Reserving a loader itself also
+    // pins it during the final contraction of straight interface extensions.
+    for x in [0, size.0 - 1] {
+        for y in 0..size.1 {
+            let p = P(x, y);
+            if b.get(p).is_none() {
+                b.reserved.insert(p);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn edge_guards_allow_a_common_output_cut() {
+    let mut board = Board::default();
+    for (row, name) in [(1, "iron-plate"), (5, "copper-plate")] {
+        board.port(P(0, row), name, false).unwrap();
+        for x in 1..9 {
+            board.belt(P(x, row), E).unwrap();
+        }
+        board.port(P(9, row), name, true).unwrap();
+    }
+    board.reserved.insert(P(3, 1));
+    board.reserved.insert(P(5, 5));
+    reserve_edges(&mut board, P(10, 7));
+    assert!(board.reserved.contains(&P(9, 2)));
+    assert!(board.reserved.contains(&P(0, 3)));
+    crate::fabric::access::trim_edges(&mut board);
+    assert!(board.ports.iter().filter(|p| p.2).all(|p| p.0 .0 == 6));
+    assert!(board.ports.iter().filter(|p| !p.2).all(|p| p.0 .0 == 2));
+    assert!(board.get(P(5, 5)).is_some());
+    assert_eq!(crate::fabric::access::trim_edges(&mut board), 0);
 }
