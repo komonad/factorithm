@@ -441,7 +441,8 @@ pub(super) fn select(
         let rate = amount * work;
         let a = Line::new(plan, policy, source, needs(plan, source, mid, rate), "")?;
         let z = Line::new(plan, policy, step, work, mid)?;
-        if a.count < 2 || z.count < 2 || z.feeds.len() > 2 {
+        let local = z.count == 1 && a.count == 2 && a.feeds.len() == 1 && z.feeds.len() == 1;
+        if (!local && (a.count < 2 || z.count < 2)) || z.feeds.len() > 2 {
             return None;
         }
         Pair {

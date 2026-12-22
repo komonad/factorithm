@@ -59,6 +59,23 @@ fn arms(row: &Block) -> usize {
 }
 
 impl Builder {
+    fn downstream(&self) -> impl Fn(Endpoint) -> BTreeSet<usize> + use<> {
+        let mut exits = vec![Vec::new(); self.g.blocks.len()];
+        for &(a, z) in &self.g.edges {
+            exits[a.owner].push(z.owner);
+        }
+        move |port: Endpoint| {
+            let mut found = BTreeSet::new();
+            let mut pending = vec![port.owner];
+            while let Some(id) = pending.pop() {
+                if found.insert(id) {
+                    pending.extend(exits[id].iter().copied());
+                }
+            }
+            found
+        }
+    }
+
     pub(super) fn external(&mut self, policy: &Policy) -> Answer<()> {
         let mut requests = std::mem::take(&mut self.pending)
             .into_iter()
@@ -142,20 +159,7 @@ impl Supply<'_> {
         let eligible = length > bound || total > self.limit + EPS;
         // Consumers in the same downstream cone can draw from a common
         // outlet without crossing a second production region.
-        let mut exits = vec![Vec::new(); b.g.blocks.len()];
-        for &(a, z) in &b.g.edges {
-            exits[a.owner].push(z.owner);
-        }
-        let cone = |port: Endpoint| {
-            let mut found = BTreeSet::new();
-            let mut pending = vec![port.owner];
-            while let Some(id) = pending.pop() {
-                if found.insert(id) {
-                    pending.extend(exits[id].iter().copied());
-                }
-            }
-            found
-        };
+        let cone = b.downstream();
         let cones = ports.iter().copied().map(cone).collect::<Vec<_>>();
         let mut orders = Vec::new();
         for mask in (1..(1 << ports.len()) - 1).step_by(2) {
@@ -237,6 +241,62 @@ impl Supply<'_> {
         pack(b, ports, self.limit, self.policy.taps, |q| {
             self.row(q).is_some()
         })
+    }
+
+    /// A short direct-insertion line can be repeated at the point of use.
+    /// Keep taps that converge downstream on the same branch.
+    pub(super) fn satellites(&mut self, b: &Builder, groups: VecDeque<Group>) -> VecDeque<Group> {
+        if self.policy.variant.is_multiple_of(2)
+            || self.policy.towers != 0
+            || !self.policy.direct
+            || self.policy.contact.is_some()
+            || self.plan.belts.input.stacked
+            || crate::inserters::allowed(STACK)
+            || self.plan.outputs_s.contains_key(self.item)
+            || !groups.iter().any(|g| (2..=8).contains(&g.endpoints.len()))
+        {
+            return groups;
+        }
+        let cone = b.downstream();
+        let mut result = VecDeque::new();
+        for g in groups {
+            if !(2..=8).contains(&g.endpoints.len())
+                || self
+                    .row(g.rate)
+                    .is_none_or(|r| r.kind != "transfer" || r.cell.size.0 > 16)
+            {
+                result.push_back(g);
+                continue;
+            }
+            let mut parts: Vec<(BTreeSet<usize>, Vec<Endpoint>)> = Vec::new();
+            for &p in &g.endpoints {
+                let mut set = cone(p);
+                let mut taps = vec![p];
+                for i in (0..parts.len()).rev() {
+                    if !set.is_disjoint(&parts[i].0) {
+                        let (found, ports) = parts.remove(i);
+                        set.extend(found);
+                        taps.extend(ports);
+                    }
+                }
+                parts.push((set, taps));
+            }
+            if parts.len() == 2
+                && parts
+                    .iter()
+                    .all(|(_, ports)| self.row(b.sum(ports)).is_some_and(|r| r.kind == "transfer"))
+            {
+                for (_, endpoints) in parts {
+                    result.push_back(Group {
+                        rate: b.sum(&endpoints),
+                        endpoints,
+                    });
+                }
+            } else {
+                result.push_back(g);
+            }
+        }
+        result
     }
 
     /// Adjacent requests are balanced across the minimum number of faces.

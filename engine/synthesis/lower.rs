@@ -843,6 +843,7 @@ impl Supply<'_> {
             self.partition(b, target, &mut ports)?;
         }
         let bins = self.group(b, ports);
+        let bins = self.satellites(b, bins);
         let mut groups = self.share(b, bins)?;
         while !groups.is_empty() {
             if let Some(row) = self.combine(&groups) {
