@@ -694,6 +694,15 @@ fn routed(
     if !cold {
         crate::normalize::pipes::compact(b, job);
         heat::compact_belts(b)?;
+        if fabric::lanes::flexible_feeds(job) {
+            let extra = ranking(job)?.first().is_some_and(|(key, _)| {
+                matches!(
+                    *key,
+                    "area" | "compact" | "belts" | "belt_backtrack" | "belt_turns"
+                )
+            });
+            fabric::access::straighten(b, extra);
+        }
         power::extend_lightning(b, size, job, &plan.surface)?;
     }
     // Moving a whole interface can save more space than replacing its

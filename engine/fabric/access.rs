@@ -3,7 +3,9 @@
 use super::*;
 use crate::catalog::Rates;
 
+mod crossings;
 mod path;
+pub(crate) use crossings::straighten;
 mod tips;
 pub(crate) use tips::trim as trim_tips;
 mod ports;
