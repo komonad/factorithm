@@ -142,7 +142,7 @@ struct Nets {
     barriers: Vec<usize>,
 }
 impl Nets {
-    fn collect(plan: &Plan, t: &Topology, cells: &[Cell], f: &Settings) -> Self {
+    fn collect(job: &Job, plan: &Plan, t: &Topology, cells: &[Cell], f: &Settings) -> Self {
         let mut inputs = BTreeMap::<&str, Vec<Contact>>::new();
         let mut edges = Vec::new();
         let mut sinks = Vec::new();
@@ -165,12 +165,22 @@ impl Nets {
                         sinks.push(from);
                     } else {
                         let to = Contact::new(t, dest.owner, dest.port, true);
+                        let terminal = t.g.sink(dest);
+                        let penalty = job
+                            .floor
+                            .get("route_pressure")
+                            .and_then(|m| m.get(&terminal.name))
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or_default()
+                            .min(100) as f64
+                            / 50.;
                         edges.push(Connection {
                             from,
                             to,
-                            weight: link.weight,
+                            weight: link.weight * (1. + penalty),
                             proximity: link.weight
-                                * (1. + t.g.sink(dest).rate.clamp(0., 10.).sqrt()),
+                                * (1. + terminal.rate.clamp(0., 10.).sqrt())
+                                * (1. + 0.6 * penalty),
                         });
                     }
                 }
@@ -379,7 +389,8 @@ impl Search<'_> {
         let height = f64::from(p.1);
         let aspect = self.settings.aspect.sqrt();
         let mut score = width * height * 0.33 + (width / aspect - height * aspect).abs() * 3.;
-        score += self.clearance(order, p) * 0.011;
+        let spread = if self.across.is_empty() { 0.011 } else { 0.018 };
+        score += self.clearance(order, p) * spread;
         score += f64::from((p.0 - self.demand.0).max(0) + (p.1 - self.demand.1).max(0)) * 90.;
         for e in &self.nets.edges {
             score += self.wire(e) * 2.15 + self.frontage(e);
@@ -436,11 +447,12 @@ pub(super) fn place(
         job.max_depth.unwrap_or(50000),
         job.max_interface.unwrap_or(50000),
     ) - boundary;
+    let nets = Nets::collect(job, plan, t, cells, f);
     let mut search = Search {
         cells: cells.to_vec(),
         turns: vec![0; cells.len()],
         settings: f,
-        nets: Nets::collect(plan, t, cells, f),
+        nets,
         paths: vec![P::default(); cells.len()],
         suffix: vec![P::default(); cells.len()],
         pos: vec![(0, 0); cells.len()],
@@ -639,7 +651,7 @@ mod tests {
                                 }
                             }
                             if packing == "front" {
-                                let nets = Nets::collect(&plan, &t, &cells, &f);
+                                let nets = Nets::collect(&cfg, &plan, &t, &cells, &f);
                                 let far = order.iter().map(|&i| end(i).0).max().unwrap();
                                 assert_eq!(nets.sinks.len(), 6);
                                 assert!(nets.sinks.iter().all(|c| end(c.block).0 == far));

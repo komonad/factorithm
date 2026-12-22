@@ -169,6 +169,24 @@ struct Grid {
 }
 
 impl Route {
+    /// Count both mouths and the span between them. Belt pins already
+    /// belong to the production cells and never enter the route's edge list.
+    fn estimate(&self, grid: &Grid) -> [usize; 4] {
+        let mut length = self.edges.len();
+        let mut tunnels = 0;
+        for e in &self.edges {
+            if !matches!(e.kind, 0..=3 | 8) {
+                tunnels += 1;
+                length += grid.distance(e.from, e.to) as usize;
+            }
+        }
+        let conflicts = self
+            .resources
+            .iter()
+            .filter(|&&i| grid.slots[i].usage > 1)
+            .count();
+        [length, tunnels, self.bends, conflicts]
+    }
     fn count_bends(&mut self, start: usize, finish: usize) {
         let mut heading = start;
         self.bends = 0;
@@ -1834,7 +1852,14 @@ pub fn solve(input: &str, sockets: &[(usize, u8)]) -> String {
                 .enumerate()
                 .filter_map(|(p, s)| (s.usage > 1).then_some(p % g.n))
                 .collect();
-            return format!("PROBE {} [{:?},{:?}]\n", round + 1, used, hot);
+            let estimates = routes.iter().map(|r| r.estimate(&g)).collect::<Vec<_>>();
+            return format!(
+                "PROBE {} [{:?},{:?},{:?}]\n",
+                round + 1,
+                used,
+                hot,
+                estimates
+            );
         }
         if count == 0 {
             g.bend = bend;
@@ -1937,6 +1962,22 @@ mod tests {
             }
             assert_eq!(queue.pop(), None);
         }
+    }
+
+    #[test]
+    fn preview_charges_buried_tiles_once_and_keeps_pin_tiles_outside() {
+        let mut g = Grid::new(13, 3, false);
+        let (a, z) = (13 + 1, 13 + 11);
+        g.slots[z].blocked = true;
+        let surface = g.belt(a, 1, z, 1).unwrap();
+        assert_eq!(surface.estimate(&g), [9, 0, 0, 0]);
+        for i in 0..3 {
+            g.slots[i * 13 + 6].blocked = true;
+        }
+        let tunnel = g.belt(a, 1, z, 1).unwrap();
+        assert_eq!(tunnel.estimate(&g), [9, 1, 0, 0]);
+        g.slots[tunnel.resources[0]].usage = 2;
+        assert_eq!(tunnel.estimate(&g), [9, 1, 0, 1]);
     }
 
     #[test]

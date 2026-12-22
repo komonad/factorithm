@@ -240,6 +240,14 @@ fn fit(job: &mut Job, g: &Graph, trial: usize, r: &mut Stream) -> bool {
             }
         };
         job.floor.insert("packing".into(), json!(packing));
+        if packing == "front" {
+            let crop = if trial.is_multiple_of(3) {
+                [0, 1, border, 1]
+            } else {
+                [0, 0, border, 0]
+            };
+            job.floor.insert("crop".into(), json!(crop));
+        }
         job.allocation.extend(json!({"bend_price":r.choose(&[3,6,9,12]),"early_bend":5,"polish":100,"pipe_passes":3,"archive":4}).as_object().unwrap().clone());
         let floor = json!({"contour":dense, "align":dense && trial.is_multiple_of(2),"gap":r.choose(&[3,3,4,5]),"aisle":r.choose(&[4,5,5]),"spines":r.choose(&[0.5,1.,1.65]),"inset":0.15,"locality":0.94,
         "trunk":r.choose(&[6.,10.,14.]),"residual":"tight","inlet_reserve":0.07,"source_capacity":r.choose(&[22.,60.,240.]),"source_saving":r.choose(&[2.,6.]),"bundle":0.});
@@ -430,10 +438,17 @@ fn alternate(job: &Job, demand: &Plan, trial: usize) -> Answer<Draft> {
     let (candidate, graph, mut rng) = process_graph(job, demand, trial)?;
     let mut winner = None;
     let mut last = String::new();
+    let mut pressure = BTreeMap::new();
+    let mut retry = false;
     for variant in 0..3 {
         let mut proposal = candidate.clone();
         let mut g = graph.clone();
         let broad = fit(&mut proposal, &g, trial.wrapping_add(variant), &mut rng);
+        if !pressure.is_empty() {
+            proposal
+                .floor
+                .insert("route_pressure".into(), json!(pressure));
+        }
         let attempt = layout(&proposal, demand, &mut g, trial).and_then(|p| {
             if broad
                 && (!screen::feasible(&proposal, &p)
@@ -441,7 +456,9 @@ fn alternate(job: &Job, demand: &Plan, trial: usize) -> Answer<Draft> {
             {
                 return Err("分带后的生产单元没有足够的插件塔空间".into());
             }
-            let score = screen::score(&proposal, demand, &g, &p, trial)?;
+            let (score, loads) = screen::assess(&proposal, demand, &g, &p, trial)?;
+            retry = loads.values().any(|&q| q >= 28);
+            pressure = loads;
             Ok((score, (proposal, g, p)))
         });
         match attempt {
@@ -455,7 +472,7 @@ fn alternate(job: &Job, demand: &Plan, trial: usize) -> Answer<Draft> {
             }
             Err(e) => last = e,
         }
-        if variant >= 1 && winner.is_some() {
+        if variant >= 1 && winner.is_some() && !retry {
             break;
         }
     }

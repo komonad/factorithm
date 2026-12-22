@@ -126,7 +126,14 @@ pub fn priced(
 
 enum Run {
     Routed(usize),
-    Preview(BTreeSet<P>, BTreeSet<P>),
+    Preview(Preview),
+}
+
+pub(crate) struct Preview {
+    pub occupied: BTreeSet<P>,
+    pub hot: BTreeSet<P>,
+    pub pipe_tiles: usize,
+    pub belts: Vec<[usize; 4]>,
 }
 
 pub(crate) fn preview(
@@ -136,9 +143,20 @@ pub(crate) fn preview(
     seed: u32,
     prices: &BTreeMap<P, i32>,
 ) -> Answer<(BTreeSet<P>, BTreeSet<P>)> {
+    let view = inspect(b, size, links, seed, prices)?;
+    Ok((view.occupied, view.hot))
+}
+
+pub(crate) fn inspect(
+    b: &Board,
+    size: P,
+    links: &[Link],
+    seed: u32,
+    prices: &BTreeMap<P, i32>,
+) -> Answer<Preview> {
     let opts = Rules::new(None, true);
     match solve(&mut b.clone(), size, links, seed, prices, Some(&opts))? {
-        Run::Preview(occupied, hot) => Ok((occupied, hot)),
+        Run::Preview(view) => Ok(view),
         Run::Routed(_) => Err("预布线没有返回占用图".into()),
     }
 }
@@ -454,12 +472,19 @@ fn solve_once(
     let point = |i: usize| P(i as i32 % w, i as i32 / w);
     if code == "PROBE" {
         let body = head.collect::<String>();
-        let [occupied, hot] = serde_json::from_str::<[Vec<usize>; 2]>(&body)
-            .map_err(|e| format!("无效的预布线占用图 {e}"))?;
-        return Ok(Run::Preview(
-            occupied.into_iter().map(point).collect(),
-            hot.into_iter().map(point).collect(),
-        ));
+        type Packet = (Vec<usize>, Vec<usize>, Vec<[usize; 4]>);
+        let (occupied, hot, mut loads) =
+            serde_json::from_str::<Packet>(&body).map_err(|e| format!("无效的预布线占用图 {e}"))?;
+        if loads.len() != fluid_count + links.len() {
+            return Err("预布线网络数量不一致".into());
+        }
+        let belts = loads.split_off(fluid_count);
+        return Ok(Run::Preview(Preview {
+            occupied: occupied.into_iter().map(point).collect(),
+            hot: hot.into_iter().map(point).collect(),
+            pipe_tiles: loads.iter().map(|t| t[0]).sum(),
+            belts,
+        }));
     }
     if code == "NO" {
         let pin = n

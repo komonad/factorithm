@@ -234,8 +234,56 @@ pub(super) fn routable(job: &Job, p: &Placement) -> bool {
 }
 
 pub(super) fn score(job: &Job, plan: &Plan, g: &Graph, p: &Placement, trial: usize) -> Answer<f64> {
-    let (occupied, hot) = probe(job, p, trial)?;
-    let cost = congestion(plan, g, p, &occupied);
+    assess(job, plan, g, p, trial).map(|v| v.0)
+}
+
+fn void_cost(p: &Placement, occupied: &BTreeSet<P>) -> f64 {
+    let mut sites = vec![false; p.size.0 as usize * p.size.1 as usize];
+    for &q in p.b.occ.keys().chain(occupied) {
+        if q.inside(p.size) {
+            sites[q.index(p.size.0)] = true;
+        }
+    }
+    // For each bottom-right corner the largest empty square includes
+    // exactly one 4x4 opening when its side is at least four.
+    let mut last = vec![0i32; p.size.0 as usize + 1];
+    let mut open = 0;
+    let mut largest = 0;
+    for y in 0..p.size.1 {
+        let mut diag = 0;
+        for x in 1..p.size.0 - 1 {
+            let i = x as usize;
+            let prev = last[i];
+            let width = if sites[P(x, y).index(p.size.0)] {
+                0
+            } else {
+                1 + last[i].min(last[i - 1]).min(diag)
+            };
+            open += i32::from(width >= 4);
+            largest = largest.max(width);
+            last[i] = width;
+            diag = prev;
+        }
+    }
+    f64::from(open) * 0.6 + f64::from(largest).powi(2) * 1.8
+}
+
+pub(super) fn assess(
+    job: &Job,
+    plan: &Plan,
+    g: &Graph,
+    p: &Placement,
+    trial: usize,
+) -> Answer<(f64, BTreeMap<String, usize>)> {
+    let seed = job.floor["seed"].as_u64().unwrap_or_default() as u32;
+    let preview = fabric::inspect(
+        &p.b,
+        p.size,
+        &p.links,
+        seed.wrapping_add(trial as u32),
+        &BTreeMap::new(),
+    )?;
+    let cost = congestion(plan, g, p, &preview.occupied);
     let height = f64::from(p.size.1);
     let width = f64::from(p.size.0 - 2);
     let area = width * height;
@@ -299,7 +347,35 @@ pub(super) fn score(job: &Job, plan: &Plan, g: &Graph, p: &Placement, trial: usi
         rank += height * 24.;
     }
     rank += arms * if prefers(job, "arms") { 12. } else { 4. };
-    Ok(rank + 4. * loss + cost + 18. * hot.len() as f64)
+    let mut pressure = BTreeMap::<String, usize>::new();
+    if job.floor.get("packing").is_some_and(|v| v == "front") {
+        let mut longest = 0;
+        let mut turns = 0;
+        let mut buried = 0;
+        let mut extra = 0;
+        for (link, [tiles, ug, bends, hot]) in p.links.iter().zip(preview.belts) {
+            let base = (link.from.p.distance(link.to.p) - 1).max(0) as usize;
+            let waste = tiles.saturating_sub(base);
+            longest = longest.max(waste);
+            turns += bends;
+            buried += ug;
+            extra += waste;
+            if !plan.inputs_s.contains_key(&link.item) && !plan.outputs_s.contains_key(&link.item) {
+                let weight = waste + tiles.saturating_sub(34) / 2 + hot * 6;
+                if weight >= 8 {
+                    let value = pressure.entry(link.item.clone()).or_default();
+                    *value = (*value + weight).min(100);
+                }
+            }
+        }
+        rank += area * 0.12 + void_cost(p, &preview.occupied);
+        rank += extra as f64 * 2.4 + longest as f64 * 5. + turns as f64 * 1.25 + buried as f64 * 3.;
+        rank += preview.pipe_tiles as f64 * 0.72;
+    }
+    Ok((
+        rank + 4. * loss + cost + 18. * preview.hot.len() as f64,
+        pressure,
+    ))
 }
 
 #[cfg(test)]
