@@ -10,6 +10,8 @@ use crate::{
     plan::{Job, Plan},
 };
 use std::collections::BTreeMap;
+mod bands;
+mod slicing;
 
 #[derive(Clone)]
 struct State {
@@ -288,7 +290,7 @@ impl Search<'_> {
     }
     // Each ordering is topological along both axes for any fixed scanline.
     // Charge continuous gaps before wiring, when a detour cannot mask a hole.
-    fn clearance(&mut self, state: &State, size: P) -> f64 {
+    fn clearance(&mut self, order: &[usize], size: P) -> f64 {
         if size.0 > 1024 || size.1 > 1024 {
             return 0.;
         }
@@ -302,7 +304,7 @@ impl Search<'_> {
             let open = i64::from((gap - 3).max(0));
             sum += open * open;
         };
-        for &i in &state.order {
+        for &i in order {
             let P(x, y) = self.paths[i];
             let c = self.cells[i];
             let (r, b) = (x + c.width, y + c.height);
@@ -325,11 +327,14 @@ impl Search<'_> {
     }
     fn score(&mut self, state: &State) -> (f64, P) {
         let p = self.project(state);
+        self.cost(&state.order, p)
+    }
+    fn cost(&mut self, order: &[usize], p: P) -> (f64, P) {
         let width = f64::from(p.0);
         let height = f64::from(p.1);
         let aspect = self.settings.aspect.sqrt();
         let mut score = width * height * 0.33 + (width / aspect - height * aspect).abs() * 3.;
-        score += self.clearance(state, p) * 0.011;
+        score += self.clearance(order, p) * 0.011;
         score += f64::from((p.0 - self.demand.0).max(0) + (p.1 - self.demand.1).max(0)) * 90.;
         for e in &self.nets.edges {
             score += self.wire(e) * 2.15;
@@ -403,6 +408,21 @@ pub(super) fn place(
         rows: Vec::new(),
         skylines: Default::default(),
     };
+    if super::setting(job, "slicing", false).ok()? {
+        let (span, order) = if super::setting(job, "banded", false).ok()? {
+            bands::solve(t, &mut search, &mut random)
+        } else {
+            slicing::solve(t, &mut search, &mut random)
+        };
+        let mut size = span + boundary;
+        size.1 = size.1.max(minimum);
+        crate::fabric::check_grid(size).ok()?;
+        let mut offsets = vec![P::default(); cells.len()];
+        for &i in &order {
+            offsets[i] = P(search.pos[i].0, search.pos[i].1) + margin;
+        }
+        return Some((size, offsets, order, minimum));
+    }
     let mut state = State {
         order: t.shelves.clone(),
         rank: vec![0; cells.len()],

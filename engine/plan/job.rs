@@ -109,6 +109,8 @@ const FLOOR: &[&str] = &[
     "grid_variant",
     "interlock",
     "sequence_pair",
+    "slicing",
+    "banded",
     "spatial_inputs",
     "repair",
 ];
