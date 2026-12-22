@@ -70,15 +70,50 @@ impl Rows {
             .map(|(_, _, id, dx, dy)| (id, dx, dy))
     }
 
-    pub(crate) fn shift(&self, job: &Job, b: &Board) -> Option<Job> {
+    fn contract(
+        &self,
+        step: (usize, i32, i32),
+        lo: P,
+        hi: P,
+        hole: P,
+        extent: P,
+    ) -> Vec<(usize, i32, i32)> {
+        let (i, dx, dy) = step;
+        let n = P(dx.signum(), dy.signum());
+        let project = |p: P| p.0 * n.0 + p.1 * n.1;
+        let outer = |a: P, z: P| project(a).max(project(z));
+        let edge = outer(lo, hi);
+        if outer(hole, hole + extent) != edge {
+            return vec![];
+        }
+        // Sliding the row releases a track along the outside edge.
+        // All other cells touching that edge must retreat together.
+        let mut moves = vec![(i, dx - n.0, dy - n.1)];
+        for &(id, a, z) in &self.0 {
+            if id != i && outer(a, z) == edge {
+                moves.push((id, -n.0, -n.1));
+            }
+        }
+        moves
+    }
+    pub(crate) fn proposals(&self, job: &Job, b: &Board) -> Option<Vec<Job>> {
         let (lo, hi) = b.production_bounds()?;
         let (a, d) = crate::report::largest_void(b, lo, hi);
         let step = self.step(a, d)?;
-        let mut proposal = job.clone();
-        proposal
-            .floor
-            .insert("refit".into(), json!({"moves":[step]}));
-        Some(proposal)
+        let edits = [vec![step], self.contract(step, lo, hi, a, d)];
+        Some(
+            edits
+                .into_iter()
+                .filter(|v| !v.is_empty())
+                .map(|moves| {
+                    let mut proposal = job.clone();
+                    proposal
+                        .floor
+                        .insert("refit".into(), json!({"moves":moves}));
+                    proposal
+                })
+                .collect(),
+        )
     }
 }
 
@@ -93,5 +128,25 @@ mod tests {
         assert_eq!(rows.step(P(31, 9), P(25, 5)), None);
         let rotated = Rows(vec![(5, P(10, 4), P(18, 25))]);
         assert_eq!(rotated.step(P(3, 3), P(6, 24)), Some((5, -5, 0)));
+    }
+
+    #[test]
+    fn contraction_requires_an_open_edge_and_moves_all_its_occupants() {
+        let rows = Rows(vec![
+            (0, P(5, 1), P(26, 8)),
+            (1, P(2, 7), P(4, 14)),
+            (2, P(32, 7), P(38, 14)),
+            (3, P(35, 1), P(38, 6)),
+        ]);
+        let hole = P(5, 9);
+        let size = P(25, 5);
+        let step = rows.step(hole, size).unwrap();
+        assert!(rows
+            .contract(step, P(0, 0), P(38, 16), hole, size)
+            .is_empty());
+        assert_eq!(
+            rows.contract(step, P(0, 0), P(38, 14), hole, size),
+            vec![(0, 0, 3), (1, 0, -1), (2, 0, -1)]
+        );
     }
 }

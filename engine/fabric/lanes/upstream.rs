@@ -2,6 +2,52 @@
 //! to cross an entire production line before returning to a nearby inlet.
 use super::*;
 
+fn place(draft: &mut Draft, ids: [usize; 2], d: u8) -> Option<()> {
+    let [a, b] = ids.map(|i| &draft.links[i]);
+    let sink = Pin::new(a.to.p, d);
+    let mut probe = crate::router::Probe::new(&draft.b, draft.size);
+    for (i, l) in draft.links.iter().enumerate() {
+        if !ids.contains(&i) {
+            probe.commit(l.from.next());
+            if l.to.arrivals == 0 {
+                probe.commit(l.to.before());
+            }
+        }
+    }
+    let site = probe.junction([(a.from, a.to), (b.from, b.to)], d)?;
+    let joint = Link {
+        from: site,
+        to: sink,
+        item: format!("{}|{}", a.item, b.item),
+        rate: a.rate + b.rate,
+    };
+    draft.b.belt(site.p, site.d).ok()?;
+    for i in ids {
+        let l = &mut draft.links[i];
+        draft.b.tag(site.p, &l.item);
+        l.to = Pin::new(site.p, (l.to.d + site.d + 4 - d) % 4);
+    }
+    draft.links.push(joint);
+    Some(())
+}
+
+pub(crate) fn prepare(draft: &mut Draft) {
+    let eligible = shareable(&draft.b, &draft.links, 0);
+    for m in eligible {
+        if m.inputs.iter().any(|&i| {
+            let p = draft.links[i].to.before();
+            !p.inside(draft.size)
+                || draft.b.reserved.contains(&p)
+                || draft
+                    .b
+                    .get(p)
+                    .is_some_and(|e| !e.name.ends_with("inserter"))
+        }) {
+            let _ = place(draft, m.inputs, m.heading as u8);
+        }
+    }
+}
+
 fn swap(d: &mut Draft, i: usize, j: usize) {
     let (a, b) = (d.links[i].from, d.links[j].from);
     d.links[i].from = b;

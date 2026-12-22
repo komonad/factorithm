@@ -441,14 +441,14 @@ fn compact(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
             Ok(candidate)
         };
         let rows = crate::placement::explore::clearance::Rows::capture(&settings, &g, &p);
-        let result = solve(&settings, g, p);
+        let mut result = solve(&settings, g, p);
         if let Some((cfg, graph, placed)) = alternative {
             return choose(job, plan, result, solve(&cfg, graph, placed));
         }
         if let (Some(rows), Ok(base)) = (rows, &result) {
-            if let Some(proposal) = rows.shift(&settings, &base.b) {
+            for proposal in rows.proposals(&settings, &base.b).unwrap_or_default() {
                 let other = compact(&proposal, plan, trial);
-                return choose(job, plan, result, other);
+                result = choose(job, plan, result, other);
             }
         }
         return result;
@@ -575,7 +575,7 @@ pub(crate) fn finish(
     } else {
         None
     };
-    let backup = (joint
+    let allow = joint
         && !job.beacons
         && matches!(
             job.floor.get("packing").and_then(Value::as_str),
@@ -584,8 +584,12 @@ pub(crate) fn finish(
         && !job.platform()
         && !job.recycle_overflow
         && plan.recycle_s.is_empty()
-        && !crate::inserters::allowed(crate::board::STACK))
-    .then(|| draft.clone());
+        && !crate::inserters::allowed(crate::board::STACK);
+    let mut draft = draft;
+    if allow {
+        fabric::lanes::prepare(&mut draft);
+    }
+    let backup = allow.then(|| draft.clone());
     let mut result = route(job, draft);
     if let Some(proposal) = extra {
         result = choose(job, plan, result, proposal);

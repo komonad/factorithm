@@ -5,7 +5,7 @@ use super::{Grid, SURFACE_STEP};
 use crate::board::{Board, Pin, P};
 
 pub(crate) struct Probe {
-    grid: Grid,
+    pub(super) grid: Grid,
     closed: Vec<usize>,
     size: P,
 }

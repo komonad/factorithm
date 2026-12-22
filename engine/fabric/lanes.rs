@@ -9,7 +9,7 @@ use std::cmp::Reverse;
 
 mod branch;
 mod upstream;
-pub(crate) use upstream::rewire;
+pub(crate) use upstream::{prepare, rewire};
 pub(crate) mod paired;
 #[cfg(test)]
 mod tests;

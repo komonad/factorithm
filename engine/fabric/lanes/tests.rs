@@ -232,3 +232,35 @@ fn only_two_independent_opposed_lanes_can_move_their_merge() {
     d.links[1].item = "a|b".into();
     assert!(shareable(&d.b, &d.links, 0).is_empty());
 }
+
+#[test]
+fn an_occupied_side_accepts_a_single_shared_approach() {
+    let mut d = fixture();
+    d.b.belt(P(11, 4), E).unwrap();
+    let sides = d
+        .links
+        .iter()
+        .map(|l| (4 + l.to.d - E) % 4)
+        .collect::<Vec<_>>();
+    prepare(&mut d);
+    assert_eq!(d.links.len(), 3);
+    let trunk = &d.links[2];
+    assert_eq!(trunk.item, "iron-plate|copper-plate");
+    assert_eq!(trunk.to.p, P(11, 5));
+    assert_eq!(trunk.to.d, E);
+    for (l, side) in d.links[..2].iter().zip(sides) {
+        assert_eq!(l.to.p, trunk.from.p);
+        assert_eq!((4 + l.to.d - trunk.from.d) % 4, side);
+    }
+    let options = Rules::new(None, false);
+    solve(
+        &mut d.b,
+        d.size,
+        &d.links,
+        0,
+        &BTreeMap::new(),
+        Some(&options),
+    )
+    .unwrap();
+    d.b.check_belt_spans().unwrap();
+}

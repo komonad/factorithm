@@ -1,6 +1,41 @@
 //! Reconnect two feeds as two single-material approaches and a shared trunk.
 //! During the search the rest of the negotiated floor stays occupied.
 use super::*;
+use crate::board::{Pin, P};
+
+impl Probe {
+    /// A blocked side of a row can force a junction before congestion routing.
+    /// Only the junction is fixed. All three paths remain negotiable.
+    pub(crate) fn junction(&mut self, sources: [(Pin, Pin); 2], heading: u8) -> Option<Pin> {
+        let g = &mut self.grid;
+        let size = P(g.w as i32, g.height as i32);
+        if sources
+            .iter()
+            .any(|(a, z)| !a.p.inside(size) || !a.next().inside(size) || !z.p.inside(size))
+        {
+            return None;
+        }
+        let legs = sources.map(|(a, z)| Leg {
+            start: a.p.index(size.0),
+            dir: a.d as usize,
+            end: z.p.index(size.0),
+            arrival: z.d as usize,
+        });
+        let limit = Cost {
+            score: usize::MAX,
+            length: g.n + 3,
+            turns: g.n,
+            pairs: g.n,
+        };
+        let weight = g.weight;
+        g.weight = INF;
+        let result = g.find_trunk(legs, heading as usize, limit);
+        g.weight = weight;
+        let site = result?[2].edges[0];
+        let [x, y] = g.coords[site.from];
+        Some(Pin::new(P(x, y), site.kind as u8))
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Merge {
