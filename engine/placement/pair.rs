@@ -387,6 +387,19 @@ pub(super) fn place(
             }
         }
     }
+    // Keep the selected separations while releasing one tile of the
+    // tentative clearance. A lane and its turn still fit side by side.
+    for &i in &winner.order {
+        let dim = &mut search.widths[i];
+        if dim.0 - search.cells[i].width > 2 {
+            dim.0 -= 1;
+        }
+        if dim.1 - search.cells[i].height > 2 {
+            dim.1 -= 1;
+        }
+    }
+    search.padding.0 = (search.padding.0 - 1).max(2);
+    search.padding.1 = (search.padding.1 - 1).max(2);
     let mut size = search.project(&winner) + boundary;
     size.1 = size.1.max(minimum);
     crate::fabric::check_grid(size).ok()?;

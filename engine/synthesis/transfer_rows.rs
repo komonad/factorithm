@@ -335,7 +335,8 @@ impl Pair<'_> {
                     .max(self.z.count.div_ceil(bottom));
                 let count = (top + bottom) * repeat;
                 let pitch = (top as i32 * self.a.side).max(bottom as i32 * self.z.side);
-                if count > self.a.count + self.z.count + 2
+                let required = self.a.count + self.z.count;
+                if count > required + 2.max(required.div_ceil(6))
                     || pitch * repeat as i32 > 80
                     || (top == 1 && bottom > 2)
                     || (bottom == 1 && top > 2)
