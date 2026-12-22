@@ -3,7 +3,7 @@ use super::{explore, Graph, Job, Plan};
 use crate::catalog::data;
 use crate::plan::{Answer, PlacementMode};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) mod cut;
 pub(super) mod pose;
@@ -46,7 +46,7 @@ fn room(cap: Option<i32>, border: i32) -> i32 {
 }
 
 /// Rank opposing producer/consumer rows by the rate removed from the belt network.
-fn direct(job: &mut Job, plan: &Plan, trial: usize) -> bool {
+fn direct(job: &mut Job, plan: &Plan, trial: usize, separate: &BTreeSet<String>) -> bool {
     if job.beacons || trial % 3 == 1 {
         return false;
     }
@@ -55,7 +55,10 @@ fn direct(job: &mut Job, plan: &Plan, trial: usize) -> bool {
         let Some((output, _)) = op.solid_output() else {
             continue;
         };
-        if op.inputs.len() > 2 || data().machines[&op.machine].size != 3 {
+        if separate.contains(output)
+            || op.inputs.len() > 2
+            || data().machines[&op.machine].size != 3
+        {
             continue;
         }
         for (k, &q) in &op.inputs {
@@ -144,17 +147,48 @@ fn floor_value(job: &Job, key: &str) -> i32 {
     job.floor[key].as_i64().unwrap() as i32
 }
 
+fn fits_cell(job: &Job, block: &crate::synthesis::Block) -> bool {
+    let s = block.cell.size;
+    let fits = |width, height| {
+        job.max_depth.is_none_or(|w| width <= w) && job.max_interface.is_none_or(|h| height <= h)
+    };
+    fits(s.0, s.1) || (pose::turnable(block) && fits(s.1, s.0))
+}
+
 pub(crate) fn proposal(base: &Job, demand: &Plan, trial: usize) -> Answer<Job> {
     let (mut job, mut g) = explore::seed_floor(base, demand, trial)?;
+    // A transfer fixes the distance between production rows. If neither
+    // orientation fits, give those stages independent positions and rebuild
+    // their supply graph before assigning any block indices to the floor.
+    let split_transfers = g
+        .blocks
+        .iter()
+        .filter(|b| matches!(b.kind, "transfer" | "coupled") && !fits_cell(base, b))
+        .filter_map(|b| b.details["item"].as_str().map(str::to_owned))
+        .collect::<BTreeSet<_>>();
+    if !split_transfers.is_empty() {
+        let choices = job
+            .design
+            .entry("choices".to_owned())
+            .or_insert_with(|| json!([]));
+        choices
+            .as_array_mut()
+            .ok_or("生产单元策略需要数组")?
+            .extend(
+                split_transfers
+                    .iter()
+                    .map(|item| json!([item, "direct", false])),
+            );
+        g = decompose(&job, demand, trial)?;
+    }
     let mut coupled = job.clone();
-    if direct(&mut coupled, demand, trial) {
+    if direct(&mut coupled, demand, trial, &split_transfers) {
         if let Ok(candidate) = decompose(&coupled, demand, trial) {
-            if !candidate.blocks.iter().any(|b| {
-                b.kind == "coupled"
-                    && base.max_interface.is_some_and(|h| {
-                        b.cell.size.1 > h && (b.cell.size.0 > h || !pose::turnable(b))
-                    })
-            }) {
+            if !candidate
+                .blocks
+                .iter()
+                .any(|b| matches!(b.kind, "transfer" | "coupled") && !fits_cell(base, b))
+            {
                 job = coupled;
                 g = candidate;
             }
@@ -223,4 +257,30 @@ pub(crate) fn proposal(base: &Job, demand: &Plan, trial: usize) -> Answer<Job> {
         job.floor.insert("rotations".into(), json!(rotations));
     }
     Ok(job)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::P;
+    #[test]
+    fn a_bound_must_allow_both_dimensions_in_the_same_pose() {
+        let mut job =
+            Job::parse(r#"{"per_min":{"iron-gear-wheel":90},"raw":["iron-plate"]}"#).unwrap();
+        let mut block = crate::synthesis::Block::new("transfer", 0);
+        block.cell.size = P(21, 8);
+        block.cell.services.push(crate::cell::Service {
+            step: 0,
+            required: 1.,
+            centers: vec![P(1, 1)],
+        });
+        job.max_depth = Some(9);
+        assert!(fits_cell(&job, &block));
+        job.max_interface = Some(20);
+        assert!(!fits_cell(&job, &block));
+        job.max_interface = Some(21);
+        assert!(fits_cell(&job, &block));
+        block.cell.board.pipes.insert("water".into(), vec![P(0, 0)]);
+        assert!(!fits_cell(&job, &block));
+    }
 }
