@@ -1360,6 +1360,44 @@ mod tests {
                             e.name == "long-handed-inserter" && e.pos.step(e.d, 2).1 == 0
                         });
                         assert_eq!(shared.count(), circuits.count);
+                        let chemical = &row("chemical-science-pack").cell;
+                        let iron = chemical
+                            .inputs
+                            .iter()
+                            .find(|f| f.name == "iron-plate")
+                            .unwrap();
+                        assert!((iron.rate - 3.).abs() < EPS);
+                        assert!(chemical.inputs.iter().all(|f| !matches!(
+                            f.name.as_str(),
+                            "pipe" | "iron-gear-wheel" | "engine-unit"
+                        )));
+                        let rates = |c: &Cell| {
+                            c.services
+                                .iter()
+                                .map(|s| (plan.processes[s.step].recipe.as_str(), s.centers.len()))
+                                .collect::<BTreeMap<_, _>>()
+                        };
+                        let stations = rates(chemical);
+                        assert_eq!(stations["iron-gear-wheel"], 1);
+                        assert_eq!(stations["pipe"], 2);
+                        let electric = &row("electric-engine-unit").cell;
+                        assert_eq!(
+                            rates(electric)["engine-unit"],
+                            rates(electric)["electric-engine-unit"]
+                        );
+                        assert_eq!(electric.board.pipes["lubricant"].len(), 10);
+                        let rail = &row("rail").cell;
+                        assert_eq!((rates(rail)["rail"], rates(rail)["iron-stick"]), (3, 2));
+                        assert!(!rail.inputs.iter().any(|f| f.name == "iron-stick"));
+                        let shells = &row("piercing-rounds-magazine").cell;
+                        assert_eq!(
+                            (
+                                rates(shells)["piercing-rounds-magazine"],
+                                rates(shells)["firearm-magazine"]
+                            ),
+                            (2, 1)
+                        );
+                        assert!(shells.board.tunnels.is_empty());
                         assert_eq!(crate::fabric::express_lane_capacity("iron-plate"), 3.75);
                         Ok(())
                     })

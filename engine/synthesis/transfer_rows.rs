@@ -4,6 +4,9 @@ use super::*;
 use crate::inserters::{self, LONG};
 mod cascade;
 mod facing;
+mod header;
+mod interleaved;
+mod local;
 pub(super) use facing::select as facing_rows;
 mod paths;
 mod side;
@@ -258,7 +261,9 @@ impl Pair<'_> {
         let south = y + 1 + self.z.side;
         self.a.install(&mut block, self.plan, &upper, 0)?;
         self.z.install(&mut block, self.plan, &lower, y + 1)?;
-        self.a.inlet(&mut block, w, m, self.policy, &upper)?;
+        if local::supply(&mut block, self.plan, self.policy, &self.a, &upper).is_none() {
+            self.a.inlet(&mut block, w, m, self.policy, &upper)?;
+        }
         self.z.track(&mut block, south + 2, w)?;
         for (i, &x) in upper.iter().enumerate() {
             // [i/m,(i+1)/m) and [j/n,(j+1)/n) in units of 1/(mn).
@@ -390,6 +395,15 @@ pub(super) fn select(
             }
         }
         if let Some(b) = cascade::select(plan, policy, step, name, qty) {
+            return Some(b);
+        }
+        if let Some(b) = header::select(plan, policy, step, name, qty) {
+            return Some(b);
+        }
+        if let Some(b) = interleaved::select(plan, policy, step, name, qty) {
+            return Some(b);
+        }
+        if let Some(b) = local::select(plan, policy, step, name, qty) {
             return Some(b);
         }
     }
