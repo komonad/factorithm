@@ -52,20 +52,38 @@ impl Supply {
 
 const DIRS: [u8; 4] = [N, E, S, W];
 
-pub(super) fn shareable(b: &Board, links: &[Link], base: usize) -> Vec<crate::router::Merge> {
-    let mut by_site: BTreeMap<P, Vec<usize>> = BTreeMap::new();
-    for (i, l) in links.iter().enumerate() {
-        by_site.entry(l.to.p).or_default().push(i);
-    }
-    by_site
-        .into_iter()
-        .filter_map(|(p, indices)| {
+pub(crate) fn flexible_feeds(job: &crate::plan::Job) -> bool {
+    !job.beacons
+        && !job.platform()
+        && !job.recycle_overflow
+        && !crate::inserters::allowed(STACK)
+        && !job.allocation.get("turns").is_some_and(|v| v == false)
+        && matches!(
+            job.floor.get("packing").and_then(|v| v.as_str()),
+            Some("front" | "dense_front")
+        )
+}
+
+pub(super) fn shareable(
+    b: &Board,
+    size: P,
+    links: &[Link],
+    base: usize,
+) -> Vec<crate::router::Merge> {
+    let Some(survey) = Survey::read(b, size, links) else {
+        return vec![];
+    };
+    survey
+        .incoming
+        .iter()
+        .filter_map(|(&p, indices)| {
             let &[a, z] = indices.as_slice() else {
                 return None;
             };
             let e = b.get(p)?;
             let (left, right) = (&links[a], &links[z]);
-            if left.item == right.item
+            if survey.protected.contains(&p)
+                || left.item == right.item
                 || !e.name.ends_with("transport-belt")
                 || e.attrs.get("control_behavior").is_some()
                 || left.to.d != right.to.d ^ 2
@@ -80,7 +98,19 @@ pub(super) fn shareable(b: &Board, links: &[Link], base: usize) -> Vec<crate::ro
             {
                 return None;
             }
+            let far = survey
+                .pickups(p, [a, z])
+                .and_then(|line| line.row.last().copied())
+                .filter(|&end| {
+                    let gain = [left, right]
+                        .into_iter()
+                        .map(|l| l.from.next().distance(p) - l.from.next().distance(end))
+                        .sum::<i32>();
+                    gain >= 6 && end.inside(size)
+                })
+                .map(|end| end.index(size.0));
             Some(crate::router::Merge {
+                far,
                 inputs: [a + base, z + base],
                 heading: e.d as usize,
             })
@@ -89,7 +119,9 @@ pub(super) fn shareable(b: &Board, links: &[Link], base: usize) -> Vec<crate::ro
 }
 
 struct Survey<'a> {
-    draft: &'a Draft,
+    b: &'a Board,
+    links: &'a [Link],
+    size: P,
     incoming: BTreeMap<P, Vec<usize>>,
     exits: BTreeMap<P, P>,
     protected: BTreeSet<P>,
@@ -97,9 +129,11 @@ struct Survey<'a> {
 
 impl<'a> Survey<'a> {
     fn new(draft: &'a Draft) -> Option<Self> {
-        let b = &draft.b;
+        Self::read(&draft.b, draft.size, &draft.links)
+    }
+    fn read(b: &'a Board, size: P, links: &'a [Link]) -> Option<Self> {
         let mut incoming = BTreeMap::<P, Vec<usize>>::new();
-        for (i, l) in draft.links.iter().enumerate() {
+        for (i, l) in links.iter().enumerate() {
             incoming.entry(l.to.p).or_default().push(i);
         }
         if !incoming.values().any(|v| v.len() == 2) {
@@ -122,7 +156,9 @@ impl<'a> Survey<'a> {
             protected.insert(t.drop);
         }
         Some(Self {
-            draft,
+            b,
+            size,
+            links,
             incoming,
             exits,
             protected,
@@ -140,7 +176,7 @@ impl<'a> Survey<'a> {
     // A splitter preserves lane identity. The total draw bound keeps a
     // blocked lane on one output from starving the other output.
     fn uniform_splitter(&self, splitter: &Entity, item: &str) -> bool {
-        let b = &self.draft.b;
+        let b = self.b;
         if splitter.attrs.get("filter").is_some() || splitter.attrs.get("output_priority").is_some()
         {
             return false;
@@ -149,7 +185,7 @@ impl<'a> Survey<'a> {
         for p in splitter.tiles() {
             if let Some(ids) = self.incoming.get(&p) {
                 for &i in ids {
-                    let link = &self.draft.links[i];
+                    let link = &self.links[i];
                     if link.item != item
                         || link.to.d != splitter.d
                         || !b
@@ -175,7 +211,6 @@ impl<'a> Survey<'a> {
         }
         let mut total = 0.;
         for link in self
-            .draft
             .links
             .iter()
             .filter(|l| splitter.tiles().any(|p| p == l.from.p))
@@ -189,7 +224,7 @@ impl<'a> Survey<'a> {
     }
 
     fn producer(&self, link: &Link) -> Option<Supply> {
-        let b = &self.draft.b;
+        let b = self.b;
         let mut p = link.from.p;
         let mut lane = None;
         let mut seen = BTreeSet::new();
@@ -253,30 +288,30 @@ impl<'a> Survey<'a> {
     }
 
     fn free(&self, p: P) -> bool {
-        p.inside(self.draft.size)
+        p.inside(self.size)
             && p.0 > 0
-            && p.0 < self.draft.size.0 - 1
+            && p.0 < self.size.0 - 1
             && !self.protected.contains(&p)
-            && self.draft.b.get(p).is_none()
+            && self.b.get(p).is_none()
     }
 
     fn port(&self, index: usize, dest: Pin) -> bool {
-        let link = &self.draft.links[index];
+        let link = &self.links[index];
         if link.from.next() == dest.p {
             return link.from.d == dest.d;
         }
         self.free(dest.before())
-            && !self.draft.links.iter().enumerate().any(|(i, v)| {
+            && !self.links.iter().enumerate().any(|(i, v)| {
                 i != index && (v.from.next() == dest.before() || v.to.before() == dest.before())
             })
     }
 
     fn options(&self, p: P, pair: [usize; 2], trial: usize) -> Option<Options> {
-        let b = &self.draft.b;
+        let b = self.b;
         let trunk = b.get(p)?;
         let tier = BeltTier::by_name(&trunk.name)?;
         let d = trunk.d;
-        let [first, second] = pair.map(|i| &self.draft.links[i]);
+        let [first, second] = pair.map(|i| &self.links[i]);
         if trunk.name != tier.ground
             || self.protected.contains(&p)
             || trunk.attrs.get("control_behavior").is_some()
@@ -287,19 +322,17 @@ impl<'a> Survey<'a> {
                 .any(|l| l.rate * 2. > data().belt_rate(&l.item) + EPS || l.item.contains('|'))
             || DIRS.into_iter().any(|v| {
                 access::feeds(b, p.step(v, -1), v)
-                    && !pair
-                        .iter()
-                        .any(|&i| self.draft.links[i].from.p == p.step(v, -1))
+                    && !pair.iter().any(|&i| self.links[i].from.p == p.step(v, -1))
             })
         {
             return None;
         }
         let mut through = Vec::new();
         let mut spans = Vec::new();
-        let sources = pair.map(|i| self.producer(&self.draft.links[i]));
+        let sources = pair.map(|i| self.producer(&self.links[i]));
         for side in 0..2 {
             let index = pair[side];
-            let l = &self.draft.links[index];
+            let l = &self.links[index];
             let old = l.from.next().distance(l.to.before());
             let straight = Pin::new(p, d);
             if sources[side] == Some(Supply::Single(Lane::deposited(d, l.to.d)?))
@@ -309,7 +342,7 @@ impl<'a> Survey<'a> {
             }
             let Some(a) = sources[side] else { continue };
             let Some(z) = sources[side ^ 1] else { continue };
-            let other = &self.draft.links[pair[side ^ 1]];
+            let other = &self.links[pair[side ^ 1]];
             if l.from.next() == p
                 || !a.accepts(Lane::admitted(l.to.d, d, true)?)
                 || !z.accepts(Lane::admitted(other.to.d, d, false)?)
@@ -322,7 +355,7 @@ impl<'a> Survey<'a> {
                 if !self.free(start)
                     || !self.port(index, tap)
                     || access::feeds(b, start.step(d, -1), d)
-                    || self.draft.links.iter().enumerate().any(|(i, v)| {
+                    || self.links.iter().enumerate().any(|(i, v)| {
                         i != index && (v.from.next() == start || v.to.before() == start)
                     })
                 {

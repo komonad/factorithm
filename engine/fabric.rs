@@ -238,6 +238,9 @@ pub(crate) fn pickup_turn(b: &Board, pin: Pin) -> Option<u8> {
 fn isolate_ends(b: &mut Board, ends: &[Pin]) -> BTreeSet<P> {
     let mut cuts = BTreeSet::new();
     for &pin in ends {
+        if b.get(pin.p).is_some_and(|e| e.d != pin.d) {
+            continue;
+        }
         let contact = pin.next();
         let Some(downstream) = b.get(contact) else {
             continue;
@@ -271,6 +274,7 @@ fn solve(
         return solve_once(b, size, links, seed, prices, rules);
     }
     let mut draft = b.clone();
+    let mut reserved = b.reserved.clone();
     loop {
         let run = solve_once(&mut draft, size, links, seed, prices, rules)?;
         if let Run::Preview(..) = run {
@@ -281,14 +285,14 @@ fn solve(
             *b = draft;
             return Ok(run);
         }
-        let mut reserved = std::mem::take(&mut draft.reserved);
+        // Roll back any released row ends together with the provisional paths.
         let n = reserved.len();
         reserved.extend(cuts);
         if reserved.len() == n {
             return Err("独立供料带形成意外侧入".into());
         }
         draft = b.clone();
-        draft.reserved = reserved;
+        draft.reserved.clone_from(&reserved);
     }
 }
 
@@ -462,13 +466,25 @@ fn solve_once(
         Vec::new()
     };
     let merges = if rules.is_some_and(|r| r.share) {
-        lanes::shareable(b, links, fluid_count)
+        lanes::shareable(b, size, links, fluid_count)
     } else {
         Vec::new()
     };
     let mut installed = Vec::new();
     let out = router::solve(&spec, &sockets, &merges, &mut installed);
-    for [a, z] in installed {
+    for m in installed {
+        let [a, z] = m.inputs;
+        if let Some(far) = m.far {
+            let start = links[a - fluid_count].to.p;
+            let end = P(far as i32 % w, far as i32 / w);
+            let d = m.heading as u8;
+            for k in 0..=start.distance(end) {
+                let p = start.step(d, k);
+                b.entities[b.occ[&p]].d = d ^ 2;
+            }
+            b.reserved.remove(&end.step(d, 1));
+            b.reserved.insert(start.step(d, -1));
+        }
         names.push(format!("{}|{}", names[a], names[z]));
     }
     let mut lines = out.lines();

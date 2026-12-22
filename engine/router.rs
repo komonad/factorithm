@@ -1576,7 +1576,7 @@ pub(crate) fn solve(
     input: &str,
     sockets: &[(usize, u8)],
     merges: &[Merge],
-    installed: &mut Vec<[usize; 2]>,
+    installed: &mut Vec<Merge>,
 ) -> String {
     let mut it = input.split_ascii_whitespace();
     let mut read = || it.next().unwrap().parse::<usize>().unwrap();

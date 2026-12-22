@@ -1,5 +1,4 @@
-//! Supply columns carry identical items, but their order can force a belt
-//! to cross an entire production line before returning to a nearby inlet.
+//! Reassign independent inlets and reserve junctions for crowded row ends.
 use super::*;
 
 fn place(draft: &mut Draft, ids: [usize; 2], d: u8) -> Option<()> {
@@ -32,7 +31,10 @@ fn place(draft: &mut Draft, ids: [usize; 2], d: u8) -> Option<()> {
 }
 
 pub(crate) fn prepare(draft: &mut Draft) {
-    let eligible = shareable(&draft.b, &draft.links, 0);
+    if check_grid(draft.size).is_err() {
+        return;
+    }
+    let eligible = shareable(&draft.b, draft.size, &draft.links, 0);
     for m in eligible {
         if m.inputs.iter().any(|&i| {
             let p = draft.links[i].to.before();
@@ -65,14 +67,17 @@ fn swap(d: &mut Draft, i: usize, j: usize) {
 pub(crate) fn rewire(draft: &Draft) -> Vec<Draft> {
     let mut groups: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     let mut pairs = Vec::new();
+    let mut unique = BTreeMap::new();
+    for l in &draft.links {
+        *unique.entry(l.from.p).or_insert(0usize) += 1;
+    }
     for (i, l) in draft.links.iter().enumerate() {
         if l.from.p.0 == 0
             && l.from.d == E
+            && unique[&l.from.p] == 1
             && !l.item.contains('|')
             && draft.b.get(l.from.p).is_some_and(|e| {
-                e.name == LOAD
-                    && e.attrs["type"] == "output"
-                    && e.attrs.get("control_behavior").is_none()
+                Survey::homogeneous(e, &l.item) && e.attrs.get("control_behavior").is_none()
             })
         {
             groups.entry(&l.item).or_default().push(i);
@@ -144,5 +149,7 @@ mod tests {
         for l in &alt.links {
             assert_eq!(alt.b.feeder_load[&l.from.p], l.rate * 16.);
         }
+        draft.links.push(draft.links[1].clone());
+        assert!(rewire(&draft).is_empty());
     }
 }

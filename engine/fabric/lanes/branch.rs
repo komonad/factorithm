@@ -80,13 +80,18 @@ impl Branch {
     }
 }
 
+pub(super) struct Pickups {
+    pub row: Vec<P>,
+    pickups: Vec<usize>,
+    toward: u8,
+}
 impl Survey<'_> {
-    pub(super) fn branch(&self, p: P, ids: [usize; 2]) -> Option<Branch> {
-        let b = &self.draft.b;
+    pub(super) fn pickups(&self, p: P, ids: [usize; 2]) -> Option<Pickups> {
+        let b = self.b;
         let trunk = b.get(p)?;
         let tier = BeltTier::by_name(&trunk.name)?;
         let d = trunk.d;
-        let links = ids.map(|i| &self.draft.links[i]);
+        let links = ids.map(|i| &self.links[i]);
         if links[0].to.d != (links[1].to.d ^ 2)
             || links[0].to.d % 2 == d % 2
             || links[0].item == links[1].item
@@ -139,13 +144,30 @@ impl Survey<'_> {
         let toward = toward?;
         if pickups.len() < 4
             || self
-                .draft
                 .links
                 .iter()
                 .any(|l| row.contains(&l.from.p) || l.from.next() == p.step(d, -1))
         {
             return None;
         }
+        Some(Pickups {
+            row,
+            pickups,
+            toward,
+        })
+    }
+
+    pub(super) fn branch(&self, p: P, ids: [usize; 2]) -> Option<Branch> {
+        let Pickups {
+            row,
+            pickups,
+            toward,
+        } = self.pickups(p, ids)?;
+        let b = self.b;
+        let trunk = b.get(p)?;
+        let tier = BeltTier::by_name(&trunk.name)?;
+        let d = trunk.d;
+        let links = ids.map(|i| &self.links[i]);
         let old = links
             .iter()
             .map(|l| l.from.next().distance(l.to.before()))
@@ -160,13 +182,12 @@ impl Survey<'_> {
         for extra in 0..=3 {
             let tap = last.step(d, extra);
             if extra > 0 {
-                if !tap.inside(self.draft.size)
+                if !tap.inside(self.size)
                     || tap.0 == 0
-                    || tap.0 >= self.draft.size.0 - 1
+                    || tap.0 >= self.size.0 - 1
                     || b.get(tap).is_some()
                     || (extra != 1 && self.protected.contains(&tap))
                     || self
-                        .draft
                         .links
                         .iter()
                         .any(|l| l.from.next() == tap || l.to.before() == tap)
@@ -189,7 +210,7 @@ impl Survey<'_> {
                 let cost = extra
                     + feeds
                         .iter()
-                        .map(|&(i, p)| self.draft.links[i].from.next().distance(p.before()))
+                        .map(|&(i, p)| self.links[i].from.next().distance(p.before()))
                         .sum::<i32>();
                 if cost >= threshold {
                     continue;
@@ -225,7 +246,6 @@ impl Survey<'_> {
                 || !self.free(row[k + 1].step(toward, -1))
                 || access::feeds(b, tap.step(toward, -1), toward)
                 || self
-                    .draft
                     .links
                     .iter()
                     .any(|l| l.from.next() == tap || l.to.before() == tap)
@@ -243,7 +263,7 @@ impl Survey<'_> {
                 let mut length = 0;
                 let mut longest = 0;
                 for (i, z) in feeds {
-                    let a = self.draft.links[i].from;
+                    let a = self.links[i].from;
                     let distance = a.next().distance(z.before());
                     length += distance;
                     longest = longest.max(distance);

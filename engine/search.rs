@@ -575,16 +575,7 @@ pub(crate) fn finish(
     } else {
         None
     };
-    let allow = joint
-        && !job.beacons
-        && matches!(
-            job.floor.get("packing").and_then(Value::as_str),
-            Some("front" | "dense_front")
-        )
-        && !job.platform()
-        && !job.recycle_overflow
-        && plan.recycle_s.is_empty()
-        && !crate::inserters::allowed(crate::board::STACK);
+    let allow = joint && plan.recycle_s.is_empty() && fabric::lanes::flexible_feeds(job);
     let mut draft = draft;
     if allow {
         fabric::lanes::prepare(&mut draft);

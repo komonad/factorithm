@@ -8,12 +8,8 @@ pub(crate) struct Rows(Vec<(usize, P, P)>);
 
 impl Rows {
     pub(crate) fn capture(job: &Job, g: &Graph, p: &Placement) -> Option<Self> {
-        if job.beacons
-            || job.platform()
-            || job.recycle_overflow
+        if !crate::fabric::lanes::flexible_feeds(job)
             || job.floor.contains_key("refit")
-            || !matches!(job.floor.get("packing")?.as_str()?, "front" | "dense_front")
-            || crate::inserters::allowed(crate::board::STACK)
             || p.size.0.max(p.size.1) > crate::pipeline::LIMIT
         {
             return None;

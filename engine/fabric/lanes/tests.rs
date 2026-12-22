@@ -220,17 +220,17 @@ fn a_filter_pair_crosses_real_equipment_and_keeps_the_two_inputs_separate() {
 #[test]
 fn only_two_independent_opposed_lanes_can_move_their_merge() {
     let mut d = fixture();
-    let list = shareable(&d.b, &d.links, 2);
+    let list = shareable(&d.b, d.size, &d.links, 2);
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].inputs, [2, 3]);
     d.links[1].to.d = d.links[0].to.d;
-    assert!(shareable(&d.b, &d.links, 0).is_empty());
+    assert!(shareable(&d.b, d.size, &d.links, 0).is_empty());
     d.links[1].to.d ^= 2;
     d.links[1].rate = data().belt_rate(&d.links[1].item) * 0.5 + 1.;
-    assert!(shareable(&d.b, &d.links, 0).is_empty());
+    assert!(shareable(&d.b, d.size, &d.links, 0).is_empty());
     d.links[1].rate = 5.;
     d.links[1].item = "a|b".into();
-    assert!(shareable(&d.b, &d.links, 0).is_empty());
+    assert!(shareable(&d.b, d.size, &d.links, 0).is_empty());
 }
 
 #[test]
@@ -263,4 +263,61 @@ fn an_occupied_side_accepts_a_single_shared_approach() {
     )
     .unwrap();
     d.b.check_belt_spans().unwrap();
+}
+
+fn westbound_pickups() -> Draft {
+    let mut d = fixture();
+    d.size = P(36, 16);
+    d.b = Board::default();
+    for l in &mut d.links {
+        l.to.p = P(31, 7);
+        l.from.p.1 = if l.to.d == S { 4 } else { 10 };
+        d.b.port(l.from.p, &l.item, false).unwrap();
+    }
+    for x in 10..=31 {
+        d.b.belt(P(x, 7), W).unwrap();
+    }
+    for x in [10, 15, 21, 30] {
+        d.b.add("inserter", P(x, 8), N, json!({})).unwrap();
+    }
+    d.b.reserved.insert(P(9, 7));
+    d
+}
+
+#[test]
+fn upstream_suppliers_feed_the_near_end_of_a_pickup_row() {
+    let allowed: crate::inserters::Allowed =
+        serde_json::from_value(json!(["inserter", "long-handed-inserter"])).unwrap();
+    allowed.scope(|| {
+        let mut d = westbound_pickups();
+        let mut opts = Rules::new(None, false);
+        opts.share = true;
+        solve(&mut d.b, d.size, &d.links, 0, &BTreeMap::new(), Some(&opts)).unwrap();
+        assert!((10..=31).all(|x| d.b.get(P(x, 7)).unwrap().d == E));
+        assert!(d.b.reserved.contains(&P(32, 7)));
+        assert!(!d.b.reserved.contains(&P(9, 7)));
+        assert!(d
+            .b
+            .entities
+            .iter()
+            .any(|e| e.cargo.iter().any(|s| s.contains('|'))));
+        d.b.check_belt_spans().unwrap();
+    });
+}
+
+#[test]
+fn a_mixed_row_with_an_injection_or_a_wire_keeps_its_direction() {
+    let mut d = westbound_pickups();
+    let reversible = |d: &Draft| {
+        shareable(&d.b, d.size, &d.links, 0)
+            .into_iter()
+            .any(|m| m.far.is_some())
+    };
+    assert!(reversible(&d));
+    let hand = d.b.occ[&P(15, 8)];
+    d.b.entities[hand].d = S;
+    assert!(!reversible(&d));
+    d.b.entities[hand].d = N;
+    d.b.wire(d.b.occ[&P(24, 7)], hand, 1);
+    assert!(!reversible(&d));
 }

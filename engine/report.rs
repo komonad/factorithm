@@ -46,7 +46,7 @@ pub(crate) fn cost(bill: &Map<usize>, overrides: &Rates) -> (f64, Rates) {
     (index, totals)
 }
 
-/// The histogram rectangle uses a half-open origin and a positive extent.
+/// Return the top-left tile and extent of a largest empty rectangle.
 pub(crate) fn largest_void(b: &Board, start: P, end: P) -> (P, P) {
     let n = (end.0 - start.0) as usize;
     let mut best = (start, P::default());
