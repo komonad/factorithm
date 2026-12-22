@@ -50,11 +50,76 @@ struct Connection {
     to: Contact,
     weight: f64,
 }
+#[derive(Clone, Copy)]
+struct Header {
+    block: usize,
+    min: P,
+    max: P,
+}
+
+struct PipeNet {
+    taps: Vec<Header>,
+    external: bool,
+}
+
+impl PipeNet {
+    fn collect(plan: &Plan, t: &Topology) -> Vec<Self> {
+        let mut by_name = BTreeMap::<&str, Vec<Header>>::new();
+        for &block in &t.shelves {
+            let b = &t.g.blocks[block].cell.board;
+            for (key, row) in &b.terminals {
+                let Some(&first) = row.first() else {
+                    continue;
+                };
+                let mut min = first;
+                let mut max = first;
+                for &P(x, y) in row {
+                    min = P(min.0.min(x), min.1.min(y));
+                    max = P(max.0.max(x), max.1.max(y));
+                }
+                by_name
+                    .entry(key)
+                    .or_default()
+                    .push(Header { block, min, max });
+            }
+        }
+        by_name
+            .into_iter()
+            .filter_map(|(key, taps)| {
+                let external = plan.inputs_s.contains_key(key);
+                (external || taps.len() > 1).then_some(Self { taps, external })
+            })
+            .collect()
+    }
+    fn price(&self, pos: &[(i32, i32)]) -> f64 {
+        let mut length = 0.;
+        for axis in 0..2 {
+            let mut high = i32::MIN;
+            let mut low = i32::MAX;
+            for h in &self.taps {
+                let (x, y) = pos[h.block];
+                let (a, b) = if axis == 0 {
+                    (h.min.0 + x, h.max.0 + x)
+                } else {
+                    (h.min.1 + y, h.max.1 + y)
+                };
+                high = high.max(a);
+                low = low.min(b);
+            }
+            if axis == 0 && self.external {
+                low = 0;
+            }
+            length += f64::from((high - low).max(0));
+        }
+        length * (1. + 0.012 * length)
+    }
+}
 struct Nets {
     edges: Vec<Connection>,
     inputs: Vec<Vec<Contact>>,
     sinks: Vec<Contact>,
     fluid: Connections,
+    pipes: Vec<PipeNet>,
     anchors: Vec<i32>,
     barriers: Vec<usize>,
 }
@@ -107,6 +172,7 @@ impl Nets {
             inputs: inputs.into_values().collect(),
             anchors,
             fluid,
+            pipes: PipeNet::collect(plan, t),
             barriers,
         }
     }
@@ -262,8 +328,8 @@ impl Search<'_> {
         let width = f64::from(p.0);
         let height = f64::from(p.1);
         let aspect = self.settings.aspect.sqrt();
-        let mut score = width * height * 0.29 + (width / aspect - height * aspect).abs() * 4.;
-        score += self.clearance(state, p) * 0.005;
+        let mut score = width * height * 0.33 + (width / aspect - height * aspect).abs() * 3.;
+        score += self.clearance(state, p) * 0.011;
         score += f64::from((p.0 - self.demand.0).max(0) + (p.1 - self.demand.1).max(0)) * 90.;
         for e in &self.nets.edges {
             score += self.wire(e) * 2.15;
@@ -287,9 +353,12 @@ impl Search<'_> {
         for c in &self.nets.sinks {
             let right = c.pins[..c.n].iter().map(|p| p.p.0).max().unwrap() + self.pos[c.block].0;
             let reach = f64::from(p.0 - right);
-            score += reach * 3.6 + 0.025 * reach * reach;
+            score += reach * 2.8 + 0.015 * reach * reach;
         }
         score += self.nets.fluid.price(self.cells, &self.pos);
+        for net in &self.nets.pipes {
+            score += net.price(&self.pos) * 1.6;
+        }
         (score, p)
     }
 }
@@ -394,13 +463,14 @@ pub(super) fn place(
         if dim.0 - search.cells[i].width > 2 {
             dim.0 -= 1;
         }
-        if dim.1 - search.cells[i].height > 2 {
+        if dim.1 - search.cells[i].height > 2 || (f.align && search.cells[i].width >= 25) {
             dim.1 -= 1;
         }
     }
     search.padding.0 = (search.padding.0 - 1).max(2);
     search.padding.1 = (search.padding.1 - 1).max(2);
     let mut size = search.project(&winner) + boundary;
+    size.1 -= (f.border - 2).clamp(0, 1);
     size.1 = size.1.max(minimum);
     crate::fabric::check_grid(size).ok()?;
     let mut offsets = vec![P::default(); cells.len()];

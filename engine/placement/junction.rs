@@ -228,9 +228,17 @@ impl Space<'_> {
         Some((100. * score).round() as i64)
     }
 
-    fn choose(&self, center: P, target: &[Pin], shapes: &[Shape]) -> Option<(P, usize)> {
+    fn choose(
+        &self,
+        center: P,
+        target: &[Pin],
+        shapes: &[Shape],
+        fixed: &[bool],
+        probe: Option<&mut crate::router::Probe>,
+    ) -> Option<(P, usize)> {
         let mid = median(target);
         let mut best = None;
+        let mut shortlist = Vec::new();
         for r in [5, 11, 24, 50, self.size.0 + self.size.1] {
             for anchor in [center, mid] {
                 let low = 2.max(anchor.0 - r);
@@ -248,6 +256,9 @@ impl Space<'_> {
                             };
                             let key = (cost + 12 * i64::from(p.distance(center)), p, id);
                             best = Some(best.map_or(key, |prev: (i64, P, usize)| prev.min(key)));
+                            if probe.is_some() {
+                                shortlist.push(key);
+                            }
                         }
                     }
                 }
@@ -256,6 +267,38 @@ impl Space<'_> {
                 }
             }
             if let Some((_, p, id)) = best {
+                if let Some(probe) = probe {
+                    shortlist.sort_unstable();
+                    shortlist.dedup();
+                    let mut pins = Vec::with_capacity(3);
+                    let mut winner = None;
+                    for &(cost, p, id) in shortlist.iter().take(28) {
+                        if winner.is_some_and(|(v, _, _)| v <= cost) {
+                            break;
+                        }
+                        let s = &shapes[id];
+                        pins.clear();
+                        for (i, (&here, &end)) in
+                            s.inputs.iter().chain(&s.outputs).zip(target).enumerate()
+                        {
+                            if !fixed[i] {
+                                continue;
+                            }
+                            let port = here.shift(p);
+                            pins.push(if i < s.inputs.len() {
+                                (end, port)
+                            } else {
+                                (port, end)
+                            });
+                        }
+                        let closed = s.body.iter().copied().chain(s.blocked).map(|v| v + p);
+                        let extra = probe.price(closed, &mut pins);
+                        let score = (cost + i64::from(extra) * 100, p, id);
+                        winner =
+                            Some(winner.map_or(score, |prior: (i64, P, usize)| prior.min(score)));
+                    }
+                    return winner.map(|(_, p, id)| (p, id));
+                }
                 return Some((p, id));
             }
             if r >= self.size.0 + self.size.1 {
@@ -328,6 +371,11 @@ pub(super) fn place(
         shapes(true, f.pivot),
         mergers(f.pivot),
     ];
+    let mut probe = (f.reverse
+        && f.contour
+        && !crate::inserters::allowed(crate::board::STACK)
+        && size.area() <= 30000)
+        .then(|| crate::router::Probe::new(b, size));
     for id in order {
         let block = &t.g.blocks[id];
         let fork = block.kind == "fork";
@@ -345,8 +393,15 @@ pub(super) fn place(
             thermal: Clearance::new(b, size, &guard),
             escape: f.escape,
         };
+        let ns = &neighbors[id];
+        let fixed = ns
+            .input
+            .iter()
+            .chain(&ns.output)
+            .map(|e| e.is_some_and(|p| !pending[p.owner]))
+            .collect::<Vec<_>>();
         let (offset, choice) = space
-            .choose(offsets[id], &targets, patterns)
+            .choose(offsets[id], &targets, patterns, &fixed, probe.as_mut())
             .ok_or_else(|| format!("没有可用的分合流位置 {id}"))?;
         let shape = &patterns[choice];
         let c = &mut cells[id];
@@ -391,6 +446,11 @@ pub(super) fn place(
         c.origin = lo;
         c.size = hi - lo;
         b.append(&c.board, offset)?;
+        if let Some(q) = probe.as_mut() {
+            for &p in c.board.occ.keys().chain(&c.board.reserved) {
+                q.commit(p + offset);
+            }
+        }
         isolate(&mut guard, c, offset);
         offsets[id] = offset;
         pending[id] = false;

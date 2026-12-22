@@ -180,8 +180,13 @@ impl Supply<'_> {
                     }
                 }
             }
+            let cross = if op.inputs.len() == 3 && self.policy.variant.is_multiple_of(2) {
+                0
+            } else {
+                2 * split
+            };
             let score = (
-                count(a).max(count(z)) + split * 2,
+                count(a).max(count(z)) + cross,
                 count(a) + count(z),
                 ((a - z).abs() * 10000.).round() as i64,
             );

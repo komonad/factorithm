@@ -3,7 +3,9 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 use std::fmt::Write;
+mod approach;
 mod exchange;
+pub(crate) use approach::Probe;
 const INF: i32 = 100_000_000;
 pub(crate) const SURFACE_STEP: i32 = 10;
 
@@ -418,6 +420,16 @@ impl Grid {
         }
     }
     fn belt(&mut self, start: usize, d: usize, finish: usize, end_d: usize) -> Option<Route> {
+        self.belt_until(start, d, finish, end_d, i32::MAX)
+    }
+    fn belt_until(
+        &mut self,
+        start: usize,
+        d: usize,
+        finish: usize,
+        end_d: usize,
+        limit: i32,
+    ) -> Option<Route> {
         self.driver = start + 1;
         let flex = end_d & 4 != 0;
         // Bits 4..7 restrict flexible endpoints to lane-compatible headings.
@@ -441,7 +453,10 @@ impl Grid {
         self.reset();
         self.push(origin, origin, 0, 0, 0);
         let mut route = Route::default();
-        while let Some(Reverse((_, neg, i))) = self.queue.pop() {
+        while let Some(Reverse((estimate, neg, i))) = self.queue.pop() {
+            if estimate > limit {
+                return None;
+            }
             let v = -neg;
             if self.dist[i] != v {
                 continue;
