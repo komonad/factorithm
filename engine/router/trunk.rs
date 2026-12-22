@@ -157,7 +157,7 @@ impl Grid {
                             start: p,
                             dir,
                             end: sink,
-                            arrival: heading | 4,
+                            arrival: heading | 4 | (a.arrival & b.arrival & 8),
                         },
                     ];
                     if !self.step(p, dir).is_some_and(free)
@@ -183,9 +183,11 @@ impl Grid {
         places.sort_unstable_by_key(|p| p.0);
         let mut best = old;
         let mut chosen = None;
-        for (_, legs) in places.into_iter().take(25) {
+        for (_, legs) in places.into_iter().take(36) {
             for order in [[2, 0, 1], [0, 1, 2], [1, 0, 2]] {
-                if let Some((routes, cost)) = self.triplet(legs, order, best.length) {
+                if let Some((routes, cost)) =
+                    self.triplet(legs, order, (best.length + 3).min(old.length))
+                {
                     if cost.better(old) && cost < best {
                         best = cost;
                         chosen = Some(routes);
@@ -207,7 +209,16 @@ impl Grid {
         self.weight = INF;
         self.bend = 6;
         self.polish = 24;
-        for m in eligible {
+        let mut order = eligible.to_vec();
+        order.sort_by_key(|m| {
+            Reverse(
+                m.inputs
+                    .iter()
+                    .map(|&i| routes[i].estimate(self)[0])
+                    .sum::<usize>(),
+            )
+        });
+        for m in order {
             let [a, b] = m.inputs;
             let (Some(x), Some(y)) = (Leg::read(&nets[a]), Leg::read(&nets[b])) else {
                 continue;

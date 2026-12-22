@@ -46,9 +46,10 @@ pub(crate) fn cost(bill: &Map<usize>, overrides: &Rates) -> (f64, Rates) {
     (index, totals)
 }
 
-fn void(b: &Board, start: P, end: P) -> i32 {
+/// The histogram rectangle uses a half-open origin and a positive extent.
+pub(crate) fn largest_void(b: &Board, start: P, end: P) -> (P, P) {
     let n = (end.0 - start.0) as usize;
-    let mut best = 0;
+    let mut best = (start, P::default());
     let mut heights = vec![0; n + 1];
     for y in start.1..end.1 {
         let mut stack = Vec::<usize>::new();
@@ -64,7 +65,10 @@ fn void(b: &Board, start: P, end: P) -> i32 {
             while stack.last().is_some_and(|&j| heights[j] > heights[i]) {
                 let top = stack.pop().unwrap();
                 let left = stack.last().map_or(0, |k| k + 1);
-                best = best.max((i - left) as i32 * heights[top]);
+                let size = P((i - left) as i32, heights[top]);
+                if size.area() > best.1.area() {
+                    best = (P(start.0 + left as i32, y + 1 - size.1), size);
+                }
             }
             stack.push(i);
         }
@@ -168,7 +172,7 @@ pub(crate) fn body(b: &Board, prices: &Rates, platform: bool) -> Value {
     let mut m = json!({"width":size.0,"depth":size.0,"height":size.1,"interface_width":size.1,"area":size.area(),
         "aspect_ratio":size.0.max(size.1)as f64/size.0.min(size.1)as f64,
         "used":used,"empty_tiles":size.area()-used,"occupancy":used as f64/size.area()as f64,
-        "used_fraction":used as f64/size.area()as f64,"largest_void":void(b,lo,hi),
+        "used_fraction":used as f64/size.area()as f64,"largest_void":largest_void(b,lo,hi).1.area(),
         "arms":total("inserter"),"machines":machines,"beacons":count(BEACON),"roboports":count("roboport"),
         "splitters":total("splitter"),"surface_belts":total("transport-belt"),"underground_pairs":b.tunnels.iter().filter(|t| t.layer != 3).count(),
         "underground_ends":total("underground-belt"),"belt_entities":total("belt")+total("splitter"),

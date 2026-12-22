@@ -440,9 +440,16 @@ fn compact(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
             }
             Ok(candidate)
         };
+        let rows = crate::placement::explore::clearance::Rows::capture(&settings, &g, &p);
         let result = solve(&settings, g, p);
         if let Some((cfg, graph, placed)) = alternative {
             return choose(job, plan, result, solve(&cfg, graph, placed));
+        }
+        if let (Some(rows), Ok(base)) = (rows, &result) {
+            if let Some(proposal) = rows.shift(&settings, &base.b) {
+                let other = compact(&proposal, plan, trial);
+                return choose(job, plan, result, other);
+            }
         }
         return result;
     }
@@ -587,13 +594,6 @@ pub(crate) fn finish(
         let other = route(job, alternative);
         result = choose(job, plan, result, other);
     }
-    let grade = |v: &Candidate| {
-        let n = |k: &str| v.metrics[k].as_u64().unwrap_or_default();
-        n("belt_tiles")
-            + n("belt_backtrack")
-            + 2 * n("longest_belt_backtrack")
-            + 2 * n("underground_pairs")
-    };
     let blocked = result.as_ref().is_ok_and(|v| {
         v.metrics["longest_belt_backtrack"]
             .as_u64()
@@ -602,16 +602,7 @@ pub(crate) fn finish(
     });
     if let Some(base) = backup.filter(|_| blocked) {
         for patch in fabric::lanes::rewire(&base) {
-            let option = route(job, patch);
-            let shorter = match (&result, &option) {
-                (Ok(a), Ok(b)) => grade(b) < grade(a),
-                _ => false,
-            };
-            result = if shorter {
-                choose(job, plan, option, result)
-            } else {
-                choose(job, plan, result, option)
-            };
+            result = choose(job, plan, result, route(job, patch));
         }
     }
     result

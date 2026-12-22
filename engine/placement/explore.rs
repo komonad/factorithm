@@ -7,6 +7,7 @@ use crate::catalog::data;
 use crate::plan::EPS;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+pub(crate) mod clearance;
 mod envelope;
 mod rewrite;
 mod routes;
