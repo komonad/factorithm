@@ -1,0 +1,50 @@
+# 板材六色产线的布局实验
+
+`plates.json` 在新地星生产六种科技包，每种 45 个/分。外供铁板、铜板、钢材、石矿、石砖、煤、水和原油。使用普通品质二级组装机、运量加成 2、普通机械臂、加长机械臂和快速机械臂。允许黄带和红带，所有固体接口使用未堆叠的黄带。炼油、裂解和中间品生产计入占地。
+
+## 重跑
+
+在仓库根目录执行。下面使用 Windows 的可执行文件名。其他系统去掉 `.exe`。
+
+```powershell
+cargo build --release --locked --bin factorithm --example floor-model
+python research/lowtech/sweep.py --exe target/release/factorithm.exe --model target/release/examples/floor-model.exe --out output/lowtech/batch
+```
+
+每个种子独立运行一次 `generate`。默认种子 906 至 941，每次 10 轮。每个进程使用一个求解线程，`--workers` 控制并发进程数。`input.json` 保存公开任务，省略 `design`、`floor` 和 `allocation`。默认优化顺序依次为地下带对数（容差 25%）、带长（容差 6%）、连续空地和带子折返。运行目录必须是新路径。可用 `--start`、`--seeds` 和 `--attempts` 改变扫描范围。
+
+`manifest.json` 记录程序摘要。`results.csv` 每个种子占一行，保留生成失败的退出码。摘要针对带测试接口的蓝图字符串。给定同一代码版本，可以用公开任务直接重跑生成过程，或对指定布局做游戏验证。
+
+```powershell
+target/release/factorithm.exe generate output/lowtech/batch/s919/input.json --threads 8 -o output/lowtech/repeat
+target/release/factorithm.exe validate output/lowtech/batch/s919/layout.json --native --job plate919 --warmup 1800 --seconds 3600 --period 4 -o output/lowtech/game
+```
+
+游戏验证需要本地 Factorio 和测试环境。预热后每四秒各取三个科技包，一小时每种请求 2700 个。报告保留累计取货、最大欠量、末尾欠量和库存变化。生成成功率和实测交付分别统计。
+
+## 整厂指标
+
+- `area` 使用生产实体的外接矩形。`open_area` 统计能容纳 4×4 空方块的空地并集。往空隙里塞更多传送带也能降低空地数，因此同时记录带长、管长和地下带对数。
+- `--model` 让同一版本的 `floor-model` 在已完成的搜索上读取 `replay.json`，提取工序块、展开分支后的供需关系和接口。这个步骤只用于分析，不参与生成。
+- `mean_gap` 取两个工序块矩形在两轴上间隔的和，权重为目的端流量的平方根。`near_pct` 是间隔不超过五格的加权比例。省略外供、直接出厂和同块连接。它们量化生产区的相邻程度，不能推断两个具体接口之间存在直达线路。
+- `longest_exit` 取目标物料连接的最大端点曼哈顿距离。终端计量带由出口单元提供。多源合流时同一目标可包含分支连接。
+- `walk.py` 将分流、合入和终端处分开的有向带段逐条测量。展开地下带，保留起终点和机械臂接触点。在每条坐标轴上，最少行程是覆盖范围的两倍减去两端坐标差的绝对值。`backtrack` 累加实际行程超过该下界的部分，`worst` 取单段最大值，`runs_ge16` 为超出至少 16 格的段数。这个下界忽略障碍、接触顺序和车道要求。纯环路没有起点，更多分流器也会切短可测量的连续段。
+
+## 公开蓝图
+
+```powershell
+python research/lowtech/references.py --fetch output/lowtech/batch/s919/layout.json
+python research/lowtech/references.py output/lowtech/batch/s919/layout.json
+```
+
+`references.json` 固定交换字符串的 SHA-256 和展平后的页号（从 0 开始）。首次抓取时校验摘要，后续读取本地缓存。按 1.x 或 2.x 的方向编码还原地面带、同级地下带配对和机械臂接触位置。各书的外供边界、设备等级和产量不同，适合比较几何特征。带长总数不能直接用作等任务的性能排名。
+
+- [Timq 的六色整厂](https://factoriobin.com/post/I9-elsRW/8) 采用外供炼化产品。连续带段折返共 30 格，最大 10 格，包含 84 台分流器。
+- [NeoVortex 的科技包产线](https://factorio.tech/b/mX0BecJJQR) 将齿轮、管道安排在引擎线头，铁棒和铁轨机器交错排列，邻接机械臂向两侧分配中间品。
+- [Nilaus Master Key](https://factoriobin.com/post/rrjpz1) 的蓝瓶和黄瓶生产区可用于研究短程供料和多级直插。
+- [Undertow 的化学科技包方案](https://github.com/abucnasty/factorio-benchmarks/blob/master/competitions/2025-Q1-Nauvis/chemical-science/blueprints/design_01_undertow.txt) 使用不同的设备和工艺条件。带段折返共 16 格，最大 6 格。
+
+## 对照记录
+
+- `5a3b1f7` 与 `d56dce2` 使用同一批 36 个种子和默认优化顺序。两组均得到 36 个布局。占地中位数分别为 10134.5 和 9816，带长为 3972 和 3615.5，管长为 698.5 和 670，地下带对数为 162.5 和 147，折返为 425 和 324。32 对布局的带长降低。这里比较生成几何，未对全部种子进行游戏测量。
+- `dba017e` 在 `699aea4` 上加入单带原料从上边或下边进入的几何实验。用 `constraints.side_inputs=true` 启用。同批 36 个种子的带长中位数从 3756 变为 3693.5，占地中位数从 9979.5 变为 10363。该分支只用于几何筛选，标准接口验证仍要求两个相对边上的连续物料分组。
