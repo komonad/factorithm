@@ -6,10 +6,11 @@ fn main() -> io::Result<()> {
         [] => fbg_core::floor_model,
         [mode] if mode == "--quote" => fbg_core::floor_quote,
         [mode] if mode == "--compose" => fbg_core::compose,
+        [mode] if mode == "--outlets" => fbg_core::outlets,
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "floor-model [--quote|--compose]",
+                "floor-model [--quote|--compose|--outlets]",
             ))
         }
     };

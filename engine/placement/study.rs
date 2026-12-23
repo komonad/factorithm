@@ -4,7 +4,9 @@ use super::{strips, topology::Origin, Answer, Graph, Job, Outline, Plan, Setting
 use crate::{board::Flow, plan, search, synthesis};
 use serde_json::{json, Value};
 mod compose;
+mod outlets;
 pub use compose::compose;
+pub use outlets::outlets;
 
 fn intake(p: &super::Placement) -> Value {
     let mut items = std::collections::BTreeMap::<&str, Vec<f64>>::new();

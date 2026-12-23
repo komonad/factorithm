@@ -27,7 +27,7 @@ fn tier(name: &str) -> Option<&'static str> {
     BeltTier::by_name(name).map(|t| t.ground)
 }
 
-pub(super) fn feeds(b: &Board, p: P, d: u8) -> bool {
+pub(crate) fn feeds(b: &Board, p: P, d: u8) -> bool {
     b.get(p).is_some_and(|e| {
         e.d == d
             && e.attrs["type"] != "input"

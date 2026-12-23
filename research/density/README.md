@@ -51,3 +51,29 @@ python research/density/compare.py --pair "双车道长排" dist/web/examples/sc
 python research/density/bands.py output/density/lines/initial/replay.json --exe target/release/examples/floor-model.exe --output output/density/bands --workers 4 --radius 2 5 --clearance 0 1 --price 1 4 12 --budget 0.8 --protect
 python research/density/route.py output/density/bands/report.json --exe target/release/factorithm.exe --run output/density/bands-routed --workers 4 --top 6
 ```
+
+### 合流与出口联合搜索
+
+`outlets.py` 对已经完成供料和生产区布置的蓝图重排出货。输入为同目录下的 `input.json` 和 `layout.json`。研究程序仅处理向右出货、两个相向分支汇入同一物料的绿带。它沿预览图回溯到不可移动的端点，固定机器、机械臂接触点、供电和电路。一个状态包含带子所在格与出带方向。地上带占一个表面格，地下带占两端以及相应方向的地下区间。
+
+CUDA 计算从各分支出发和从各可用出口反向出发的最短距离，按两个入口方向、合流格、共享主干和出口行组合计价。只有能推断上游单侧落料的分支可以直行受侧载。自交路径在冲突处分别禁用一种走法后重算。CPU 从各产品的候选树中选择资源互斥的组合。评分每格 10、每次转向 5、每对地下带 2。搜索只保留部分低价树并限制分支数，不提供全局最优性证明。
+
+[测量记录](outlet-runs.csv)使用基础生成器 `4522a3b`，三个示例均为每色 14,400 个/分。59 格、75 格、整齐度优先的基础进深为 254、216、222，目标进深为 253、215、222。统一使用 16 轮预算和 7 格支路余量。三张图的带长分别减少 192、101、191 格。整齐度优先方案中，能容纳 4 × 4 方块的空地从 80 格增至 239 格。GPU 布线和基础生成器是两个独立步骤。
+
+`--reserve` 限制无法证明任一分支只用单车道时的合流位置。两端到合流点的曼哈顿距离下限取该值和原有较短支路长度的最小值。余量为零的 59 格对照组带长为 7,385，但 600 秒内少取了 4 个生产科技包。余量为 7 时带长为 7,390，按固定速率取满六种科技包。这两个观测值只适用于表中的布局和测量窗口。
+
+重跑使用 Python 3.12、NumPy 2.5.5、CuPy 14.3.0（CUDA 13）和 RTX 5090。以下示例使用 Windows PowerShell，每次指定新输出目录。其他两组直接复制对应示例，保留 1 轮，调整 `--depth`。
+
+```powershell
+cargo build --locked --release --bin factorithm --example floor-model
+$root = 'output/outlet-study'
+New-Item -ItemType Directory "$root/base" -Force
+$job = Get-Content -Raw examples/science-legendary.json | ConvertFrom-Json
+$job.attempts = 2
+$job | ConvertTo-Json -Depth 32 | Set-Content -Encoding utf8NoBOM "$root/base/input.json"
+target/release/factorithm.exe generate "$root/base/input.json" --threads 2 -o "$root/base"
+python research/density/outlets.py --source "$root/base" --model target/release/examples/floor-model.exe --depth 253 --passes 16 --reserve 7 --out "$root/gpu"
+target/release/factorithm.exe validate "$root/gpu/layout.json" --native --job outlets --warmup 1800 --seconds 600 --period 1 -o "$root/game"
+```
+
+`routes.json` 保存基础蓝图摘要、搜索预算、各轮松弛步数和选中路线。组合计数包括不同轮次中重复计价的坐标，不等于独立蓝图数。使用 `--replay "$root/gpu/routes.json"` 和新的 `--out` 可在没有 GPU 的机器上重建所选路线。重建器检查两个来源、接触点、连通性、地下带配对和输出计量带。交付能力以对应蓝图的游戏实测为准。设置 `FACTORITHM_CUDA_TEST=1` 后运行 `python research/density/test_outlets.py` 可将小图上所有合流点和出口的 GPU 计价与 Dijkstra 逐项核对。
