@@ -185,10 +185,84 @@ def rows(doc):
     }
 
 
+def cover(sites, gap):
+    """Minimum straight lines to cover all sites, by bipartite matching."""
+
+    def runs(axis):
+        spans = []
+        for i, e in enumerate(sites):
+            span = e[2 + axis] / 2
+            spans.append((e[1 - axis], e[axis] - span, e[axis] + span, i))
+        ids = [None] * len(sites)
+        group = -1
+        prev = None
+        for cross, lo, hi, i in sorted(spans):
+            if prev is None or cross != prev[0] or lo > prev[1] + gap:
+                group += 1
+            ids[i] = group
+            prev = cross, hi
+        return ids
+
+    links = defaultdict(list)
+    for row, col in zip(runs(0), runs(1)):
+        links[row].append(col)
+    horizontal = {}
+    vertical = {}
+    for start in links:
+        queue = [start]
+        came = {}
+        for row in queue:
+            for col in links[row]:
+                if col in came:
+                    continue
+                came[col] = row
+                if col in vertical:
+                    queue.append(vertical[col])
+                    continue
+                while col is not None:
+                    row = came[col]
+                    vertical[col] = row
+                    col, horizontal[row] = horizontal.get(row), col
+                break
+            else:
+                continue
+            break
+    return len(horizontal)
+
+
+def complexity(doc):
+    m = doc["metrics"]
+    e = doc["layout"]["entities"]
+    machines = cover([x for x in e if x[5] in MACHINES or x[6]], 3)
+    towers = cover([x for x in e if x[5] == "beacon"], 0)
+    changes = sum(
+        m.get(k, 0)
+        for k in (
+            "belt_turns",
+            "inline_merges",
+            "opposed_merges",
+            "lane_filters",
+            "splitters",
+            "underground_pairs",
+        )
+    )
+    return {
+        "machine_lines": machines,
+        "beacon_lines": towers,
+        "belt_changes": changes,
+        "layout_complexity": machines + towers + changes,
+    }
+
+
 def metrics(doc):
     m = doc["metrics"]
     v = {k: m[k] for k in FIELDS}
-    geometry = {**rows(doc), **equipment(doc)}
+    geometry = {**rows(doc), **equipment(doc), **complexity(doc)}
+    for key in ("machine_lines", "beacon_lines"):
+        if key in m.get("regularity", {}) and m["regularity"][key] != geometry[key]:
+            raise ValueError(f"{key} differs from geometry")
+    v["underground_pairs"] = m["underground_pairs"]
+    v["belt_backtrack"] = m.get("belt_backtrack", 0)
     v.update(geometry)
     fields = [
         ("beacons", "beacon_run_score"),

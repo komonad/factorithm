@@ -271,6 +271,11 @@
         <p id="order"></p>
         <p id="levels"></p>
         <p>
+          布局复杂度越低，整张图的行列和带路越简单。它等于机器排数、塔排数及传送带变化点数之和。
+          横排竖排可混用，取覆盖全部同类设备的最少排数。同排机器按中心对齐，最多间隔 3 格，塔须紧邻。
+          每个转弯、合流点、分流器、地下带对和侧入地下带的过滤口各算一个变化点。直线延长不会降低复杂度。管网未计入。
+        </p>
+        <p>
           横排和竖排分别计算连续段长度的平方。同一实体的自身分只计一次。生产设备可以沿共同的边或中心线相接，直插可以跨过中间的机械臂。相邻同向机械臂按连续段计分，配对数只计互不重叠的两两组合。传送带、管道长度计入地下段，面积不含外部接口。
         </p>
         <p id="sha"></p>
@@ -287,6 +292,14 @@
       const label = (k) => db.labels[k] || k;
       const fmt = (v) => v.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
       const columns = {
+        layout_complexity: "布局复杂度 ↓",
+        machine_lines: "机器排数",
+        beacon_lines: "塔排数",
+        belt_changes: "带路变化",
+        belt_turns: "转弯",
+        belt_backtrack: "折返",
+        splitters: "分流器",
+        underground_pairs: "地下带对",
         area: "面积",
         belt_tiles: "传送带",
         pipe_tiles: "管道",
@@ -294,12 +307,13 @@
         longest_beacon_run: "最长塔排",
         beacon_run_score: "塔排分",
         machines: "机器",
+        direct: "直插",
         machine_run_score: "机器排分",
         arms: "机械臂",
         arm_pairs: "配对",
         arm_run_score: "臂排分",
         row_score: "成排总分",
-        alignment: "整齐度",
+        alignment: "设备成排分 ↑",
       };
       layer.beacons = (e) => e.family === "beacon";
       layer.arms = (e) => e.family === "arm";
@@ -447,13 +461,14 @@
           }
           table.append(r);
         }
-        row(["方案", ...Object.values(columns)], true);
+        const visible=Object.keys(columns).filter(k=>!["pipe_tiles","beacon_lines","beacons","longest_beacon_run","beacon_run_score"].includes(k) || docs.some(d=>d.stats[k]));
+        row(["方案", ...visible.map(k=>columns[k])], true);
         docs.forEach(({ stats: m, blueprint }, i) => {
           const s = elements[i],
             name = i ? "候选" : "原版";
           s.querySelector("b").textContent = name + "　" + m.depth + " × " + m.interface_width;
           s.querySelector("span").textContent =
-            "带 " + fmt(m.belt_tiles) + "　管 " + fmt(m.pipe_tiles) + "　最长 " + m.longest_beacon_run + " 塔";
+            "复杂度 " + fmt(m.layout_complexity) + "　带长 " + fmt(m.belt_tiles) + "　转弯 " + m.belt_turns + "　折返 " + m.belt_backtrack;
           s.querySelector("button").onclick = () => {
             const a = document.createElement("a");
             a.href = URL.createObjectURL(new Blob([blueprint + "\n"], { type: "text/plain" }));
@@ -462,7 +477,7 @@
             a.click();
             setTimeout(() => URL.revokeObjectURL(a.href), 2000);
           };
-          row([name, ...Object.keys(columns).map((k) => fmt(m[k]))]);
+          row([name, ...visible.map((k) => fmt(m[k]))]);
         });
         $("order").textContent = Object.entries(docs[0].outputs_s)
           .map(([k, r]) => label(k) + " " + fmt(r * 60) + " / 分钟")

@@ -5,6 +5,7 @@ use crate::board::{Board, BEACON, P, POLE};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod cover;
 mod runs;
 
 const REACH: i32 = 2 * 18;
@@ -134,8 +135,14 @@ impl Layout {
         let arms = runs::arms(&self.arms);
         let pairs = arms.pairs;
         let machines = runs::machines(self);
+        let towers = self
+            .beacons
+            .iter()
+            .map(|&p| (p, P(3, 3)))
+            .collect::<Vec<_>>();
         let (score, longest) = run_score(&self.beacons, PITCH);
         json!({"arm_pairs":pairs, "unpaired_arms":self.arms.len()-pairs*2,
+               "machine_lines":cover::count(&self.machines,3),"beacon_lines":cover::count(&towers,0),
                "substations":self.stations.len(),"two_axes":both,
                "grid_columns":columns.len(),"grid_rows":rows.len(),
                "power_links":self.wires.len(),"axial_links":straight,

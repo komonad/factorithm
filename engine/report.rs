@@ -187,6 +187,25 @@ pub(crate) fn body(b: &Board, prices: &Rates, platform: bool) -> Value {
         m[key] = m["regularity"][key].clone();
     }
     physical::extend(b, lo, hi, &mut m, platform);
+    // Each visible change is counted once. Straight extensions have zero
+    // marginal benefit. Long rows retain their separate alignment score.
+    let changes = [
+        "belt_turns",
+        "inline_merges",
+        "opposed_merges",
+        "lane_filters",
+        "splitters",
+        "underground_pairs",
+    ]
+    .iter()
+    .map(|&k| m[k].as_u64().unwrap_or_default())
+    .sum::<u64>();
+    m["belt_changes"] = json!(changes);
+    let lines = ["machine_lines", "beacon_lines"]
+        .iter()
+        .map(|&k| m["regularity"][k].as_u64().unwrap())
+        .sum::<u64>();
+    m["layout_complexity"] = json!(changes + lines);
     for key in [
         "machine_run_score",
         "arm_run_score",

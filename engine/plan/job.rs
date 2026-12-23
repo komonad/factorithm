@@ -199,6 +199,8 @@ const MINIMIZE: &[&str] = &[
     "aspect_ratio",
     "turns",
     "belt_turns",
+    "belt_changes",
+    "layout_complexity",
     "pipe_turns",
     "diagonal_wires",
     "pole_axes",
@@ -658,7 +660,7 @@ impl Job {
         match self.objective.as_str() {
             "balanced" if self.recycle_overflow && self.surface == "fulgora" => "inputs",
             "underground" | "wiring" | "belts" | "pipes" | "entities" | "occupancy" | "compact"
-            | "alignment" => "area",
+            | "alignment" | "layout_complexity" => "area",
             other => other,
         }
     }
@@ -741,6 +743,7 @@ impl Job {
             self.objective.as_str(),
             "balanced"
                 | "alignment"
+                | "layout_complexity"
                 | "area"
                 | "compact"
                 | "occupancy"
