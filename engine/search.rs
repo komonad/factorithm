@@ -628,6 +628,11 @@ fn route_set(
             >= 24
     });
     if let Some(base) = backup.filter(|_| blocked) {
+        if let Ok(v) = &result {
+            if let Some(patch) = fabric::lanes::reconsider(&base, &v.b) {
+                result = choose(job, plan, result, route(job, patch));
+            }
+        }
         for patch in fabric::lanes::rewire(&base) {
             result = choose(job, plan, result, route(job, patch));
         }

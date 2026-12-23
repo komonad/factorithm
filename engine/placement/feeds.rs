@@ -9,8 +9,10 @@ use crate::synthesis::Block;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) mod forest;
+mod outlets;
 mod pairing;
 mod residual;
+pub(super) use outlets::separate;
 pub(super) use pairing::{bundle, pair_sources};
 pub(super) use residual::apply;
 
@@ -325,6 +327,11 @@ pub(super) fn cascade(
     }
     g.edges.retain(|(a, _)| !removed.contains_key(&a.owner));
     g.edges.extend(additions);
+    discard(g, offsets, &removed);
+    Ok(())
+}
+
+fn discard(g: &mut Graph, offsets: &mut Vec<P>, removed: &BTreeMap<usize, Endpoint>) {
     let mut map = vec![0; g.blocks.len()];
     let mut next = 0;
     for (i, v) in map.iter_mut().enumerate() {
@@ -343,7 +350,7 @@ pub(super) fn cascade(
         update(a);
         update(z);
     }
-    for p in &mut g.external {
+    for p in g.external.iter_mut().chain(&mut g.supply) {
         update(p);
     }
     g.blocks = std::mem::take(&mut g.blocks)
@@ -366,7 +373,6 @@ pub(super) fn cascade(
         .enumerate()
         .filter_map(|(i, x)| (!removed.contains_key(&i)).then_some(x))
         .collect();
-    Ok(())
 }
 
 fn origins(g: &Graph, offsets: &[P]) -> Vec<Option<(f64, f64)>> {

@@ -8,7 +8,9 @@ use serde_json::json;
 use std::cmp::Reverse;
 
 mod branch;
+mod faces;
 mod upstream;
+pub(crate) use faces::reconsider;
 pub(crate) use upstream::{prepare, rewire};
 pub(crate) mod paired;
 #[cfg(test)]

@@ -94,6 +94,7 @@ const FLOOR: &[&str] = &[
     "source_saving",
     "source_span",
     "tighten",
+    "opposed_outlets",
     "crop",
     "compact_sinks",
     "inlets",

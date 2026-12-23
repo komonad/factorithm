@@ -62,7 +62,23 @@ pub(super) fn evaluate(
         let mut v = if let Some(p) = parent {
             let mut proposal = resolve(job, &p.replay)?;
             p.movement.apply(&mut proposal);
-            let repair = attempt(&proposal, plan, 0);
+            let mut repair = attempt(&proposal, plan, 0);
+            if matches!(p.movement, Refinement::Tighten { .. }) {
+                // Moving a row changes which end can reach each consumer.
+                // Keep the shared collector in contention after every move.
+                let separate = proposal
+                    .floor
+                    .get("opposed_outlets")
+                    .is_some_and(|v| v == true);
+                if separate {
+                    proposal.floor.remove("opposed_outlets");
+                } else {
+                    proposal
+                        .floor
+                        .insert("opposed_outlets".into(), serde_json::json!(true));
+                }
+                repair = super::choose(job, plan, repair, attempt(&proposal, plan, 0));
+            }
             if matches!(
                 p.movement,
                 Refinement::Reroute { .. } | Refinement::Tighten { .. }

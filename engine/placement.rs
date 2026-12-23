@@ -559,6 +559,9 @@ fn mount_cells(
             feeds::cascade(g, &mut b, size, &mut offsets, true, &spans)?;
         }
     }
+    if setting(job, "opposed_outlets", false)? {
+        feeds::separate(g, plan, &mut b, &mut offsets, hand_use, reserve)?;
+    }
     g.audit(plan)?;
     if job
         .allocation
