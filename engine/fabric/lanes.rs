@@ -8,6 +8,7 @@ use serde_json::json;
 use std::cmp::Reverse;
 
 mod branch;
+pub(crate) mod collector;
 mod faces;
 mod upstream;
 pub(crate) use faces::{dock, reconsider};

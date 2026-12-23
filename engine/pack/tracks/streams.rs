@@ -3,6 +3,7 @@
 //! opposite directions, with a separate prefix capacity test on each belt.
 use super::*;
 use crate::cell::Service;
+use crate::fabric::lanes::collector::{Filter, Shared};
 use crate::inserters::{self, LONG};
 use crate::plan::Process;
 use std::collections::BTreeMap;
@@ -43,7 +44,7 @@ impl<'a> Network<'a> {
             || plan.belts.output.stacked
             || !inserters::allowed(LONG)
             || job.design.get("direct").is_some_and(|v| v == false)
-            || job.max_interface.is_some_and(|n| n < HEIGHT)
+            || job.max_interface.is_some_and(|n| n < HEIGHT - 2)
         {
             return None;
         }
@@ -517,7 +518,7 @@ fn line(b: &mut Board, y: i32, a: i32, z: i32, cargo: &[&str]) -> Option<()> {
 }
 
 impl Network<'_> {
-    fn render(&self, s: &Pattern, near: usize) -> Option<(Cell, Draft)> {
+    fn render(&self, s: &Pattern, near: usize, filter: Option<Filter>) -> Option<(Cell, Draft)> {
         let ops = &self.plan.processes;
         let mut b = Board::default();
         let mut services = Vec::new();
@@ -538,7 +539,50 @@ impl Network<'_> {
         let k = product(pre);
         let front = top.inputs[k] * top.runs_s / first as f64;
         let top_width = HEAD + 3 * (first + upper);
-        let size = P(s.width + 2, HEIGHT);
+        let mut upper_depth = s.width;
+        let mut return_lane = None;
+        let mut shifted;
+        let mut s = s;
+        if let Some(method) = filter {
+            let t = s.directions.iter().position(|&d| d == E)?;
+            if s.directions[t ^ 1] != W {
+                return None;
+            }
+            let ingredient = product(&ops[self.roots[t]]);
+            let share = Shared::new(
+                E,
+                (ingredient, S, self.quantity[t]),
+                (product(low), N, rate(low, low.runs_s)),
+            )?;
+            upper_depth += 2;
+            if method == Filter::Entrance {
+                // Move the complete last chain so its westbound feed crosses
+                // the outlet. Moving an upstream tap farther east is safe.
+                if t != near {
+                    return None;
+                }
+                let &(x, root, _, group) = s.stations.last()?;
+                if self.roots[t ^ 1] != root {
+                    return None;
+                }
+                shifted = s.clone();
+                for st in shifted
+                    .stations
+                    .iter_mut()
+                    .rev()
+                    .take_while(|st| st.3 == group)
+                {
+                    if st.1 == self.roots[t] {
+                        return None;
+                    }
+                    st.0 += upper_depth - 1 - x;
+                }
+                shifted.reach[t ^ 1] = upper_depth;
+                s = &shifted;
+            }
+            return_lane = Some((t, share, method));
+        }
+        let size = P(upper_depth + 2, HEIGHT - 2 * i32::from(filter.is_some()));
         // The first bank ends one tile before the upper product starts.
         // Its adjacent inlet serves the middle row through the vertical shaft.
         for (y, item) in [(0, single), (1, single), (5, shared)] {
@@ -655,7 +699,16 @@ impl Network<'_> {
                 } else {
                     0
                 };
-            line(&mut b, 13 + i32::from(t != near), s.reach[t], end, &[item])?;
+            let y = 13 + i32::from(t != near);
+            if return_lane.is_some_and(|(east, _, _)| east == t) {
+                let first_drop = s.start + 2;
+                line(&mut b, y, s.reach[t].min(first_drop), s.width, &[item])?;
+                for x in first_drop..=s.width {
+                    b.tag(P(x, y), product(low));
+                }
+            } else {
+                line(&mut b, y, s.reach[t], end, &[item])?;
+            }
             for j in 0..bottom {
                 hand(
                     &mut b,
@@ -672,23 +725,32 @@ impl Network<'_> {
             let x = s.start + 2 + 3 * j;
             let q = low.runs_s / bottom as f64;
             machine(&mut b, P(x, 17), self.lower, q)?;
+            let (y, d, long) = return_lane.map_or((19, N, false), |(t, _, _)| (15, S, t == near));
             hand(
                 &mut b,
-                P(x, 19),
-                N,
+                P(x, y),
+                d,
                 &[product(low)],
                 rate(low, q),
                 "extract",
-                false,
+                long,
             )?;
         }
-        for (y, first, item) in [
-            (0, HEAD + 3 * first + 2, product(top)),
-            (20, s.start + 2, product(low)),
-        ] {
-            line(&mut b, y, first, s.width, &[item])?;
-            b.port(P(s.width + 1, y), item, true).ok()?;
-        }
+        line(
+            &mut b,
+            0,
+            HEAD + 3 * first + 2,
+            upper_depth,
+            &[product(top)],
+        )?;
+        b.port(P(upper_depth + 1, 0), product(top), true).ok()?;
+        let meter = if let Some((t, share, method)) = return_lane {
+            share.separate(&mut b, P(s.width + 1, 13 + i32::from(t != near)), method)?
+        } else {
+            line(&mut b, 20, s.start + 2, s.width, &[product(low)])?;
+            P(s.width, 20)
+        };
+        b.port(meter.step(E, 1), product(low), true).ok()?;
         for (i, op) in ops.iter().enumerate() {
             let total = services
                 .iter()
@@ -743,10 +805,18 @@ pub(crate) fn propose(job: &Job, plan: &Plan, trial: usize) -> Option<Candidate>
     if job.max_depth.is_some_and(|d| d < pattern.width) {
         return None;
     }
-    let (cell, draft) = net
-        .render(&pattern, trial % 2)
-        .or_else(|| net.render(&pattern, 1 - trial % 2))?;
-    let mut c = crate::search::finish(job, plan, trial, vec![cell], draft, false).ok()?;
+    let mut choices = [None, Some(Filter::Splitter), Some(Filter::Entrance)]
+        .into_iter()
+        .filter_map(|f| {
+            let (cell, draft) = net
+                .render(&pattern, trial % 2, f)
+                .or_else(|| net.render(&pattern, 1 - trial % 2, f))?;
+            crate::search::finish(job, plan, trial, vec![cell], draft, false).ok()
+        });
+    let mut c = choices.next()?;
+    for other in choices {
+        c = crate::search::choose(job, plan, Ok(c), Ok(other)).ok()?;
+    }
     c.replay = crate::search::replay_settings(job, plan, trial, false).ok()?;
     c.replay["design"] = json!(job.design);
     Some(c)
@@ -792,27 +862,64 @@ mod tests {
         Job::parse(include_str!("../../../examples/early-pair.json")).unwrap()
     }
 
-    #[test]
-    fn connected_producers_supply_both_rows_with_one_crossing() {
-        let job = pair();
-        let plan = crate::plan::for_layout(&job).unwrap();
+    fn candidate(job: &Job) -> Candidate {
+        let plan = crate::plan::for_layout(job).unwrap();
         let result = job
             .inserters
             .scope(|| {
                 job.quality.build(job.modules, || {
-                    inserters::supply(&plan, || Ok(propose(&job, &plan, 0)))
+                    inserters::supply(&plan, || Ok(propose(job, &plan, 0)))
                 })
             })
             .unwrap()
             .unwrap();
-        result.check(&job, &plan).unwrap();
+        result.check(job, &plan).unwrap();
+        result.b.check_belt_spans().unwrap();
+        result
+    }
+
+    #[test]
+    fn connected_producers_supply_both_rows_with_one_crossing() {
+        let mut job = pair();
+        job.max_depth = Some(62);
+        let result = candidate(&job);
         assert_eq!(result.metrics["input_belts"], 3);
         assert_eq!(result.metrics["splitters"], 0);
         assert!(result.metrics["underground_pairs"].as_u64().unwrap() <= 1);
         assert!(result.metrics["direct"].as_u64().unwrap() >= 8);
         assert!(result.metrics["area"].as_u64().unwrap() <= 1400);
         assert!(result.metrics["belt_tiles"].as_u64().unwrap() <= 380);
-        assert!(result.b.check_belt_spans().is_ok());
+    }
+
+    #[test]
+    fn compare_separate_and_shared_lanes_under_the_same_order() {
+        let mut job = pair();
+        let shared = candidate(&job);
+        assert_eq!(shared.metrics["height"], 19);
+        let splitter = shared
+            .b
+            .entities
+            .iter()
+            .find(|e| e.name.ends_with("splitter"))
+            .unwrap();
+        assert_eq!(splitter.attrs["filter"]["name"], "logistic-science-pack");
+        assert!(shared.b.entities.iter().any(|e| e.name.ends_with("belt")
+            && e.cargo.iter().any(|k| k == "inserter")
+            && e.cargo.iter().any(|k| k == "logistic-science-pack")));
+        job.optimize = vec![json!("layout_complexity")];
+        let separate = candidate(&job);
+        assert!(separate.metrics["area"].as_u64() > shared.metrics["area"].as_u64());
+        assert!(
+            separate.metrics["layout_complexity"].as_u64()
+                < shared.metrics["layout_complexity"].as_u64()
+        );
+        assert!(separate.metrics["belt_tiles"].as_u64() > shared.metrics["belt_tiles"].as_u64());
+        job.max_interface = Some(19);
+        job.constraints.insert("max_splitters".into(), json!(0));
+        let hood = candidate(&job);
+        assert_eq!(hood.metrics["lane_filters"], 1);
+        assert_eq!(hood.metrics["splitters"], 0);
+        assert_eq!(hood.metrics["height"], 19);
     }
 
     #[test]
@@ -833,7 +940,7 @@ mod tests {
     fn constrained_banks_and_interface_widths_remove_the_offer() {
         let mut job = pair();
         let plan = crate::plan::for_layout(&job).unwrap();
-        job.max_interface = Some(HEIGHT - 1);
+        job.max_interface = Some(HEIGHT - 3);
         assert!(Network::read(&job, &plan).is_none());
         job.max_interface = Some(HEIGHT);
         let mut demand = plan.clone();
