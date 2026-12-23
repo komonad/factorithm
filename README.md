@@ -34,7 +34,7 @@
 
 **255 × 59**　煤、石矿、原油、水、熔融铁和熔融铜进厂，经过 38 道工序，六种科技包各产出 14,400 个/分。游戏内预热 1,800 秒后连续取货 600 秒，六个出口各交付 144,000 个。
 
-[在线查看](https://factorithm.pages.dev/?example=science-legendary) · [蓝图串](docs/examples/science-legendary.txt) · [配置](examples/science-legendary.json) · [进深限制为 222 格](https://factorithm.pages.dev/?example=science-75-legendary) · [普通变电站方案 216 × 75](https://factorithm.pages.dev/?example=science-75)
+[在线查看](https://factorithm.pages.dev/?example=science-legendary) · [蓝图串](docs/examples/science-legendary.txt) · [配置](examples/science-legendary.json) · [进深限制为 222 格](https://factorithm.pages.dev/?example=science-75-legendary) · [普通变电站方案 216 × 74](https://factorithm.pages.dev/?example=science-75)
 
 ### 板材六色 · 45 SPM
 
@@ -42,13 +42,21 @@
 
 **105 × 74**　输入铁板、铜板、钢材、石矿、石砖、煤、原油和水。使用二级组装机、运量加成 2 级和单层传送带，黄带进出。预热 30 分钟后，每 4 秒各取 3 瓶，一小时六种科技包各交付 2,700 瓶。
 
-[在线查看](https://factorithm.pages.dev/?example=plates-six-45) · [蓝图串](docs/examples/plates-six-45.txt) · [配置](examples/plates-six-45.json) · [红绿灰瓶 90 SPM](https://factorithm.pages.dev/?example=early-trio) · [红绿瓶 150 SPM](https://factorithm.pages.dev/?example=early-pair)
+[在线查看](https://factorithm.pages.dev/?example=plates-six-45) · [蓝图串](docs/examples/plates-six-45.txt) · [配置](examples/plates-six-45.json) · [红绿灰瓶 90 SPM](https://factorithm.pages.dev/?example=early-trio)
+
+### 红绿瓶 · 150 SPM
+
+[![红绿科技包联产，62 × 21 格](docs/examples/early-pair.png)](docs/examples/early-pair.png)
+
+**62 × 21**　两条黄带送铁板，一条黄带送铜板。齿轮和铜板共用一条带，供上排生产红瓶。中排用机械臂直插生产黄带和机械臂，分别从右端和左端供应绿瓶组装机。全厂只有一对地下带，位于铜板入口。每 4 秒取红绿瓶各 10 个，10 分钟各取出 1,500 个。
+
+[在线查看](https://factorithm.pages.dev/?example=early-pair) · [蓝图串](docs/examples/early-pair.txt) · [配置](examples/early-pair.json)
 
 ### 双车道长排
 
 [![28 台蓝瓶组装机共用一条双车道成品带](docs/examples/science-lines.png)](docs/examples/science-lines.png)
 
-同样的 222 × 71 格场地，选择排布整齐度后，28 台蓝瓶组装机连成一排。原料从两端进入，前 14 台在中点把产品侧装到另一条车道，后 14 台继续向同一条带出料。与[面积优先的方案](https://factorithm.pages.dev/?example=science-75-legendary)相比，最长塔排从 16 座增至 25 座，传送带多用 253 格，管道多用 206 格。
+同样的 222 × 71 格场地，选择排布整齐度后，28 台蓝瓶组装机连成一排。原料从两端进入，前 14 台在中点把产品侧装到另一条车道，后 14 台继续向同一条带出料。与[面积优先的方案](https://factorithm.pages.dev/?example=science-75-legendary)相比，最长塔排从 16 座增至 24 座，传送带多用 17 格，管道多用 266 格。
 
 [在线查看](https://factorithm.pages.dev/?example=science-lines) · [蓝图串](docs/examples/science-lines.txt) · [配置](examples/science-lines.json)
 
