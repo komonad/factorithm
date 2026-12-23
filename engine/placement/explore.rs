@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 pub(crate) mod clearance;
 pub(super) mod compaction;
 mod envelope;
+pub(crate) mod exchange;
 pub(super) mod manifolds;
 mod rewrite;
 mod routes;

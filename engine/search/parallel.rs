@@ -95,7 +95,7 @@ pub(super) fn evaluate(
         v.trial = trial;
         // An over-limit candidate can still yield a feasible descendant.
         let source = parent.map(|p| (p.area, &p.movement));
-        if let Some(movement) =
+        if let Some(mut movement) =
             Refinement::next(job, plan, &v, source, || reflow(job, plan, &v.replay))
         {
             let replay = if v.replay.is_null() {
@@ -103,6 +103,25 @@ pub(super) fn evaluate(
             } else {
                 v.replay.clone()
             };
+            if parent.is_none()
+                && job.beacons
+                && !job.platform()
+                && matches!(movement, Refinement::Contract { .. })
+                && (job
+                    .max_interface
+                    .is_some_and(|n| v.metrics["interface_width"] == n)
+                    || job.max_depth.is_some_and(|n| v.metrics["depth"] == n))
+            {
+                if let Some(moves) = resolve(job, &replay)
+                    .ok()
+                    .and_then(|cfg| crate::placement::explore::exchange::propose(&cfg, plan, &v.b))
+                {
+                    movement = Refinement::Exchange {
+                        moves,
+                        fallback: Box::new(movement),
+                    };
+                }
+            }
             next = Some(Pending {
                 replay,
                 movement,

@@ -9,6 +9,10 @@ use serde_json::json;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub(crate) enum Refinement {
+    Exchange {
+        moves: super::exchange::Moves,
+        fallback: Box<Refinement>,
+    },
     Tighten {
         variant: usize,
     },
@@ -258,6 +262,9 @@ impl Refinement {
     }
 
     pub(crate) fn sibling(&self) -> Option<Self> {
+        if let Self::Exchange { fallback, .. } = self {
+            return Some((**fallback).clone());
+        }
         if let Self::Tighten { variant } = self {
             return (*variant + 1 < super::compaction::STEPS).then_some(Self::Tighten {
                 variant: *variant + 1,
@@ -290,6 +297,12 @@ impl Refinement {
 
     pub(crate) fn apply(&self, proposal: &mut Job) {
         let (trim, price) = match self {
+            Self::Exchange { moves, .. } => {
+                proposal
+                    .floor
+                    .insert("refit".into(), json!({"moves":moves,"shrink":[1,0]}));
+                return;
+            }
             Self::Tighten { variant } => {
                 proposal.floor.insert("tighten".into(), json!(variant));
                 return;
@@ -374,6 +387,21 @@ impl Refinement {
 mod tests {
     use super::*;
     use crate::board::{E, P};
+
+    #[test]
+    fn exchange_replay_preserves_the_next_contraction() {
+        let next = Refinement::Contract {
+            gap: 2,
+            trim: 3,
+            price: 1.25,
+        };
+        let movement = Refinement::Exchange {
+            moves: vec![(2, 1, 3), (1, -1, 0), (4, 0, -3)],
+            fallback: Box::new(next.clone()),
+        };
+        let restored: Refinement = serde_json::from_value(json!(movement)).unwrap();
+        assert_eq!(json!(restored.sibling().unwrap()), json!(next));
+    }
 
     #[test]
     fn compare_boundary_footprints_at_both_edges() {
