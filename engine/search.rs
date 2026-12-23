@@ -554,9 +554,19 @@ pub(crate) fn finish(
     draft: floor::Draft,
     joint: bool,
 ) -> Answer<Candidate> {
+    // Rerouting an entire beacon field can require a fresh coverage solve.
+    // Compare both lane orders on the opening layout, then reuse the
+    // cheaper collector pass for every additional placement.
     let try_lanes = joint
         && plan.recycle_s.is_empty()
-        && fabric::lanes::flexible_feeds(job)
+        && (fabric::lanes::flexible_feeds(job)
+            || trial == 0
+                && job.beacons
+                && crate::inserters::allowed(crate::board::STACK)
+                && !job.floor.contains_key("refit")
+                && !job.platform()
+                && !data().heating.contains(&plan.surface)
+                && !data().lightning.contains_key(&plan.surface))
         && !job.allocation.contains_key("swap_lanes")
         && fabric::lanes::can_swap(&draft);
     if try_lanes {
@@ -649,6 +659,7 @@ fn routed(
     joint: bool,
 ) -> Answer<Candidate> {
     let mut size = draft.size;
+    let mut offset = crate::board::P::default();
     let b = &mut draft.b;
     let cold = data().heating.contains(&plan.surface);
     let (rounds, heating) = if cold {
@@ -675,6 +686,7 @@ fn routed(
         if size.0.max(size.1) > crate::pipeline::LIMIT {
             let (updated, shift) = crate::pipeline::stage(b, size, plan, job)?;
             size = updated;
+            offset = shift;
             for pos in &mut draft.offsets {
                 *pos = *pos + shift;
             }
@@ -750,6 +762,9 @@ fn routed(
     let finalize = |mut b: crate::board::Board| {
         if !cold {
             fabric::access::trim_edges(&mut b);
+            if joint && plan.recycle_s.is_empty() && !job.platform() {
+                fabric::access::collect(&mut b, size, &draft.links, offset);
+            }
         }
         Candidate {
             compaction_sites: None,

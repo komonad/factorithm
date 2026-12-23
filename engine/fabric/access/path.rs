@@ -52,6 +52,27 @@ impl Bores {
 
 impl Segment {
     pub(super) fn plan(&self, b: &Board, set: &Contacts, size: P, bores: &Bores) -> Option<Edit> {
+        self.search(b, set, size, bores, false)
+    }
+
+    pub(super) fn surface(
+        &self,
+        b: &Board,
+        set: &Contacts,
+        size: P,
+        bores: &Bores,
+    ) -> Option<Edit> {
+        self.search(b, set, size, bores, true)
+    }
+
+    fn search(
+        &self,
+        b: &Board,
+        set: &Contacts,
+        size: P,
+        bores: &Bores,
+        surface: bool,
+    ) -> Option<Edit> {
         let begin = (self.start.next(), self.start.d);
         let goal = (self.end.p, self.end.d);
         let meter = b
@@ -69,7 +90,11 @@ impl Segment {
             source,
             begin,
         )));
-        let pairs = (self.freed.len() as i32 - self.surfaces) / 2;
+        let pairs = if surface {
+            0
+        } else {
+            (self.freed.len() as i32 - self.surfaces) / 2
+        };
         let (_, layer, reach) = level(self.kind);
         if bores.loose.contains(&layer) {
             return None;
@@ -159,7 +184,7 @@ impl Segment {
                 if estimate >= self.length
                     || next_score.1 > self.turns
                     || next_score.2 > pairs
-                    || next_score.3 > self.freed.len() as i32
+                    || !surface && next_score.3 > self.freed.len() as i32
                 {
                     return;
                 }

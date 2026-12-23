@@ -4,6 +4,8 @@ use super::*;
 use crate::catalog::Rates;
 
 mod crossings;
+mod tandem;
+pub(crate) use tandem::collect;
 mod series;
 pub(crate) use series::forward;
 mod path;

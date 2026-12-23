@@ -26,9 +26,10 @@ impl Rules {
             .and_then(|v| v.as_u64())
             .unwrap_or(150)
             .clamp(1, 100_000) as usize;
+        let swap_lanes = flag("swap_lanes", false) != 0;
         Self {
-            share: !probe && job.is_some_and(lanes::flexible_feeds),
-            swap_lanes: flag("swap_lanes", false) != 0,
+            share: !probe && (swap_lanes || job.is_some_and(lanes::flexible_feeds)),
+            swap_lanes,
             compact: job
                 .and_then(|j| j.design.get("compact"))
                 .and_then(|v| v.as_bool())

@@ -613,13 +613,16 @@ fn mount_cells(
             }
         }
     }
-    let links = if edge_inputs {
+    let mut links = if edge_inputs {
         banks::connect(g, plan, &mut b, size, &offsets, inlet_policy)?
     } else {
         banks::internal(g, &offsets)
     };
     for p in approaches {
         b.reserved.remove(&p);
+    }
+    if f.compact_sinks {
+        crate::fabric::lanes::dock(&b, size, &mut links);
     }
     if f.reverse
         && f.contour

@@ -10,7 +10,7 @@ use std::cmp::Reverse;
 mod branch;
 mod faces;
 mod upstream;
-pub(crate) use faces::reconsider;
+pub(crate) use faces::{dock, reconsider};
 pub(crate) use upstream::{prepare, rewire};
 pub(crate) mod paired;
 #[cfg(test)]
@@ -233,6 +233,10 @@ impl<'a> Survey<'a> {
     }
 
     fn producer(&self, link: &Link) -> Option<Supply> {
+        self.discharge(link, false)
+    }
+
+    fn discharge(&self, link: &Link, side_loads: bool) -> Option<Supply> {
         let b = self.b;
         let mut p = link.from.p;
         let mut lane = None;
@@ -257,9 +261,25 @@ impl<'a> Survey<'a> {
             let mut arrivals = DIRS
                 .into_iter()
                 .filter(|&d| access::feeds(b, p.step(d, -1), d));
-            let incoming = arrivals.next();
-            if arrivals.next().is_some() {
-                return None;
+            let mut incoming = arrivals.next();
+            if let Some(second) = arrivals.next() {
+                // A side load occupies the near lane. The through leg must
+                // independently prove it carries material on that same lane.
+                let first = incoming?;
+                if !side_loads
+                    || arrivals.next().is_some()
+                    || !e.name.ends_with("transport-belt")
+                    || (first != e.d && second != e.d)
+                {
+                    return None;
+                }
+                let side = if first == e.d { second } else { first };
+                let occupied = Lane::deposited(e.d, side)?;
+                if lane.is_some_and(|l| l != occupied) {
+                    return None;
+                }
+                lane = Some(occupied);
+                incoming = Some(e.d);
             }
             for side in DIRS {
                 for reach in 1..=2 {
