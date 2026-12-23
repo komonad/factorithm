@@ -76,6 +76,7 @@ struct Policy {
 pub(crate) struct Block {
     pub kind: &'static str,
     pub quarter_turns: u8,
+    pub banks: Option<std::sync::Arc<[Cell]>>,
     pub cell: Cell,
     pub full: BTreeSet<usize>,
     pub details: Value,
@@ -86,6 +87,7 @@ impl Block {
         Self {
             kind,
             quarter_turns: 0,
+            banks: None,
             cell: Cell {
                 board: Board::default(),
                 inputs: Vec::new(),

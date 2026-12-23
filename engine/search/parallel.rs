@@ -63,7 +63,10 @@ pub(super) fn evaluate(
             let mut proposal = resolve(job, &p.replay)?;
             p.movement.apply(&mut proposal);
             let repair = attempt(&proposal, plan, 0);
-            if matches!(p.movement, Refinement::Reroute { .. }) {
+            if matches!(
+                p.movement,
+                Refinement::Reroute { .. } | Refinement::Tighten { .. }
+            ) {
                 // Local resynthesis and the independent sample compete under
                 // the same constraints. A failed edit cannot consume the sample.
                 super::choose(job, plan, attempt(job, plan, trial / plans.len()), repair)?

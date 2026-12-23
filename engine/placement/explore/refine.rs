@@ -9,6 +9,9 @@ use serde_json::json;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub(crate) enum Refinement {
+    Tighten {
+        variant: usize,
+    },
     Reroute {
         proposals: Vec<super::routes::Move>,
         index: usize,
@@ -163,7 +166,16 @@ impl Refinement {
         if matches!(floor["packing"].as_str(), Some("front" | "dense_front"))
             && super::area_only(base)
         {
-            return None;
+            if base.beacons
+                || base.platform()
+                || base.recycle_overflow
+                || floor.get("refit").is_some()
+                || floor["spatial_inputs"] != true
+            {
+                return None;
+            }
+            let variant = floor["tighten"].as_u64().map_or(0, |i| i as usize + 1);
+            return (variant < super::compaction::STEPS).then_some(Self::Tighten { variant });
         }
         if floor.get("rotations").is_some() || floor.get("sequence").is_some() {
             // Block indices belong to one specific decomposition.
@@ -246,6 +258,11 @@ impl Refinement {
     }
 
     pub(crate) fn sibling(&self) -> Option<Self> {
+        if let Self::Tighten { variant } = self {
+            return (*variant + 1 < super::compaction::STEPS).then_some(Self::Tighten {
+                variant: *variant + 1,
+            });
+        }
         if let Self::Reroute { proposals, index } = self {
             return (index + 1 < proposals.len()).then(|| Self::Reroute {
                 proposals: proposals.clone(),
@@ -273,6 +290,10 @@ impl Refinement {
 
     pub(crate) fn apply(&self, proposal: &mut Job) {
         let (trim, price) = match self {
+            Self::Tighten { variant } => {
+                proposal.floor.insert("tighten".into(), json!(variant));
+                return;
+            }
             Self::Reroute { proposals, index } => {
                 proposals[*index].apply(proposal);
                 return;

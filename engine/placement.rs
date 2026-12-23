@@ -498,8 +498,16 @@ fn mount_cells(
     let mut t = Topology::new(g)?;
     t.shelves.clone_from(&frame.order);
     let (mut size, mut offsets) = frame.positions(&t, job, plan, &f)?;
-    if job.floor.contains_key("inlet_faces") {
+    if job.floor.contains_key("inlet_faces") || job.floor.contains_key("tighten") {
         crate::synthesis::orient_feeds(job, plan, g, &mut offsets)?;
+        if job.floor.contains_key("tighten") {
+            let variant = setting(job, "tighten", 0usize)?;
+            if variant >= explore::compaction::STEPS || !crate::fabric::lanes::flexible_feeds(job) {
+                return Err("生产排收紧参数无效".into());
+            }
+            explore::compaction::apply(g, &frame.order, &mut offsets, &mut size, variant)?;
+            explore::manifolds::optimize(g, plan, &offsets, variant % 2)?;
+        }
         t = Topology::new(g)?;
         t.shelves.clone_from(&frame.order);
     }
@@ -507,7 +515,7 @@ fn mount_cells(
     for &id in &t.shelves {
         append(&mut b, &g.blocks[id].cell.board, offsets[id])?;
     }
-    if (f.crop != [0; 4] || job.floor.contains_key("refit"))
+    if (f.crop != [0; 4] || job.floor.contains_key("refit") || job.floor.contains_key("tighten"))
         && b.occ
             .keys()
             .chain(&b.reserved)

@@ -136,6 +136,14 @@ fn compact(banks: &[Block], job: &Job, variant: usize) -> Option<Block> {
         sites.push((0, P((span - w(0)) / 2, h + gutter)));
     }
     let mut block = Block::new("fluid", leading.step);
+    if joined && sites.len() <= 7 {
+        block.banks = Some(
+            sites
+                .iter()
+                .map(|&(id, _)| banks[id].cell.clone())
+                .collect(),
+        );
+    }
     for (id, p) in sites {
         let cell = &banks[id].cell;
         let delta = p - cell.origin;
