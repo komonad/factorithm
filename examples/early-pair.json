@@ -1,0 +1,138 @@
+{
+  "surface": "nauvis",
+  "per_min": {
+    "automation-science-pack": 150,
+    "logistic-science-pack": 150
+  },
+  "raw": [
+    "iron-plate",
+    "copper-plate"
+  ],
+  "quality": {
+    "machines": "normal",
+    "beacons": "normal",
+    "modules": "normal",
+    "inserters": "normal"
+  },
+  "buildings": {
+    "iron-gear-wheel": "assembling-machine-2",
+    "copper-cable": "assembling-machine-2",
+    "electronic-circuit": "assembling-machine-2",
+    "transport-belt": "assembling-machine-2",
+    "inserter": "assembling-machine-2",
+    "firearm-magazine": "assembling-machine-2",
+    "piercing-rounds-magazine": "assembling-machine-2",
+    "grenade": "assembling-machine-2",
+    "stone-wall": "assembling-machine-2",
+    "advanced-circuit": "assembling-machine-2",
+    "processing-unit": "assembling-machine-2",
+    "engine-unit": "assembling-machine-2",
+    "electric-engine-unit": "assembling-machine-2",
+    "pipe": "assembling-machine-2",
+    "electric-furnace": "assembling-machine-2",
+    "productivity-module": "assembling-machine-2",
+    "rail": "assembling-machine-2",
+    "iron-stick": "assembling-machine-2",
+    "flying-robot-frame": "assembling-machine-2",
+    "low-density-structure": "assembling-machine-2",
+    "automation-science-pack": "assembling-machine-2",
+    "logistic-science-pack": "assembling-machine-2",
+    "military-science-pack": "assembling-machine-2",
+    "chemical-science-pack": "assembling-machine-2",
+    "production-science-pack": "assembling-machine-2",
+    "utility-science-pack": "assembling-machine-2",
+    "plastic-bar": "chemical-plant",
+    "sulfur": "chemical-plant",
+    "sulfuric-acid": "chemical-plant",
+    "lubricant": "chemical-plant",
+    "battery": "chemical-plant",
+    "heavy-oil-cracking": "chemical-plant",
+    "light-oil-cracking": "chemical-plant",
+    "advanced-oil-processing": "oil-refinery"
+  },
+  "beacons": false,
+  "machine_modules": false,
+  "modules": {
+    "productivity": {
+      "tier": 1
+    },
+    "speed": {
+      "tier": 1
+    },
+    "beacon": {
+      "tier": 1
+    }
+  },
+  "inserters": [
+    "inserter",
+    "long-handed-inserter",
+    "fast-inserter"
+  ],
+  "power": {
+    "pole": "medium-electric-pole"
+  },
+  "belts": {
+    "allowed": [
+      "basic",
+      "fast"
+    ],
+    "input": {
+      "tier": "basic",
+      "stacked": false
+    },
+    "output": {
+      "tier": "basic",
+      "stacked": false
+    }
+  },
+  "levels": {
+    "steel-plate": 0,
+    "low-density-structure": 0,
+    "plastic-bar": 0,
+    "processing-unit": 0,
+    "asteroid": 0,
+    "rocket-fuel": 0,
+    "rocket-part": 0,
+    "scrap-recycling": 0
+  },
+  "constraints": {},
+  "objective": "area",
+  "seed": 939,
+  "keep": 1,
+  "attempts": 8,
+  "period": 4,
+  "warmup": 1800,
+  "seconds": 600,
+  "utilization": 1.0,
+  "recipes": {
+    "iron-gear-wheel": "iron-gear-wheel",
+    "copper-cable": "copper-cable",
+    "electronic-circuit": "electronic-circuit",
+    "transport-belt": "transport-belt",
+    "inserter": "inserter",
+    "firearm-magazine": "firearm-magazine",
+    "piercing-rounds-magazine": "piercing-rounds-magazine",
+    "grenade": "grenade",
+    "stone-wall": "stone-wall",
+    "advanced-circuit": "advanced-circuit",
+    "processing-unit": "processing-unit",
+    "engine-unit": "engine-unit",
+    "electric-engine-unit": "electric-engine-unit",
+    "pipe": "pipe",
+    "electric-furnace": "electric-furnace",
+    "productivity-module": "productivity-module",
+    "rail": "rail",
+    "iron-stick": "iron-stick",
+    "flying-robot-frame": "flying-robot-frame",
+    "low-density-structure": "low-density-structure",
+    "automation-science-pack": "automation-science-pack",
+    "logistic-science-pack": "logistic-science-pack",
+    "military-science-pack": "military-science-pack",
+    "chemical-science-pack": "chemical-science-pack",
+    "production-science-pack": "production-science-pack",
+    "utility-science-pack": "utility-science-pack"
+  },
+  "optimize": [
+    "area"
+  ]
+}

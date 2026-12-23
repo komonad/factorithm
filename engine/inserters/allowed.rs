@@ -14,16 +14,24 @@ const KINDS: [&str; 6] = [
 ];
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Allowed(u8, Option<(usize, usize)>);
+pub(crate) struct Allowed(u8, Option<(usize, usize, u8)>);
 
-/// Ordinary and bulk hand sizes with bulk inserters researched, before
-/// belt stacking. The two technology chains have different increments.
-pub(crate) fn capacities(level: u8) -> Answer<(usize, usize)> {
+/// The last belt capacity research also adds one item to ordinary hands.
+pub(crate) fn capacities(level: u8, layers: u8) -> Answer<(usize, usize)> {
     let bulk = [2, 3, 4, 5, 6, 8, 10, 12]
         .get(level as usize)
         .copied()
         .ok_or("inserter_capacity_level 需要 0 至 7 的整数")?;
-    Ok((1 + usize::from(level >= 2) + usize::from(level >= 7), bulk))
+    if !(1..=4).contains(&layers) {
+        return Err("belt_stack_size 需要 1 至 4 的整数".into());
+    }
+    if layers == 4 && level < 7 {
+        return Err("四层堆叠需要机械臂运量加成 7 级".into());
+    }
+    Ok((
+        1 + usize::from(level >= 2) + usize::from(level >= 7) + usize::from(layers == 4),
+        bulk,
+    ))
 }
 
 fn bit(name: &str) -> Option<u8> {
@@ -53,17 +61,18 @@ impl<'de> Deserialize<'de> for Allowed {
 impl Allowed {
     const ALL: u8 = (1 << KINDS.len()) - 1;
 
-    pub(crate) fn resolve(&mut self, game: &str, level: Option<u8>) -> Answer<()> {
+    pub(crate) fn resolve(&mut self, game: &str, level: Option<u8>, layers: u8) -> Answer<()> {
         let stack = bit(STACK).unwrap();
-        self.1 = level.map(capacities).transpose()?;
-        if level.is_some() && self.0 & stack != 0 {
-            return Err("指定机械臂运量等级时不能使用堆叠机械臂".into());
-        }
+        let (ordinary, bulk) = capacities(level.unwrap_or(7), layers)?;
+        self.1 = Some((ordinary, bulk, layers));
         if game == "base" && self.0 & stack != 0 {
             return Err("纯本体没有堆叠机械臂，请从 inserters 中移除 stack-inserter".to_owned());
         }
+        if layers == 1 && self.0 & stack != 0 {
+            return Err("堆叠机械臂需要至少两层堆叠科技".into());
+        }
         if self.0 == 0 {
-            self.0 = if game == "base" || level.is_some() {
+            self.0 = if layers == 1 {
                 Self::ALL & !stack
             } else {
                 Self::ALL
@@ -116,12 +125,16 @@ thread_local! {
 }
 
 pub(crate) fn hand_capacity(arm: &str) -> usize {
-    let (standard, bulk) = ACTIVE.get().1.unwrap_or((4, 12));
+    let (standard, bulk, _) = ACTIVE.get().1.unwrap_or((4, 12, 4));
     match arm {
-        STACK => 16,
+        STACK => bulk + 4,
         BULK => bulk,
         _ => standard,
     }
+}
+
+pub(super) fn stack_height() -> usize {
+    ACTIVE.get().1.map_or(4, |(_, _, n)| usize::from(n))
 }
 
 pub(crate) fn allowed(name: &str) -> bool {
@@ -136,7 +149,7 @@ mod tests {
 
     #[test]
     fn capacity_profiles_do_not_leak_between_jobs() {
-        let job = Job::parse(r#"{"inserter_capacity_level":2}"#).unwrap();
+        let job = Job::parse(r#"{"inserter_capacity_level":2,"belt_stack_size":1}"#).unwrap();
         assert!(!job.belts.input.stacked && !job.belts.output.stacked);
         let arm = "fast-inserter";
         let peak = crate::inserters::throughput(arm, "direct");
@@ -150,11 +163,46 @@ mod tests {
         assert_eq!(hand_capacity(BULK), 12);
         for input in [
             r#"{"inserter_capacity_level":8}"#,
-            r#"{"inserter_capacity_level":2,"inserters":["stack-inserter"]}"#,
-            r#"{"inserter_capacity_level":2,"belts":{"input":{"stacked":true}}}"#,
+            r#"{"inserter_capacity_level":2,"belt_stack_size":4}"#,
+            r#"{"belt_stack_size":1,"inserters":["stack-inserter"]}"#,
+            r#"{"belt_stack_size":1,"belts":{"input":{"stacked":true}}}"#,
+            r#"{"game":"base","belt_stack_size":2}"#,
         ] {
             assert!(Job::parse(input).is_err());
         }
+    }
+
+    #[test]
+    fn belt_research_and_hand_research_have_separate_limits() {
+        for (level, layers, ordinary, bulk) in [
+            (0, 2, 1, 2),
+            (2, 2, 2, 4),
+            (6, 3, 2, 10),
+            (7, 3, 3, 12),
+            (7, 4, 4, 12),
+        ] {
+            let job = Job::parse(
+                &json!({"inserter_capacity_level":level, "belt_stack_size":layers,
+                "inserters":["stack-inserter","bulk-inserter"]})
+                .to_string(),
+            )
+            .unwrap();
+            job.inserters.scope(|| {
+                assert!(allowed(STACK));
+                assert_eq!(hand_capacity(STACK), bulk + 4);
+                assert_eq!(hand_capacity(BULK), bulk);
+                assert_eq!(hand_capacity("fast-inserter"), ordinary);
+                assert_eq!(
+                    job.belts.input.rate(crate::catalog::data(), "iron-plate"),
+                    60. * layers as f64
+                );
+                let (batch, _) = crate::inserters::discharge(1000., 100);
+                assert!(batch <= bulk + 4 && batch.is_multiple_of(layers));
+            });
+        }
+        let limited =
+            Job::parse(r#"{"inserter_capacity_level":2,"inserters":["stack-inserter"]}"#).unwrap();
+        assert_eq!(limited.belt_stack_size, Some(3));
     }
 
     #[test]

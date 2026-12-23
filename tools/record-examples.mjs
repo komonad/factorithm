@@ -33,12 +33,14 @@ function summarize(path) {
     const minimum = series.reduce((a, b) => Math.min(a, b));
     const measured = { product, target, minimum, total };
     if (mode === "demand") {
-      assert.equal(sample.delivery.period_s, 1);
-      assert.ok(sample.delivery.passed && sample.delivery.cycles === run.seconds);
+      assert.ok(Number.isSafeInteger(run.period) && run.period > 0 && run.seconds % run.period === 0);
+      assert.equal(sample.delivery.period_s, run.period);
+      assert.ok(sample.delivery.passed && sample.delivery.cycles === run.seconds / run.period);
       for (const port of ports) {
         assert.ok(port.delivery.passed && port.delivery.end_debt < 1e-6);
         assert.equal(port.demand.series.length, run.seconds);
-        assert.ok(port.demand.series.every((v, i) => Math.abs(v - port.target * (i + 1)) < 1e-6));
+        assert.ok(port.demand.series.every((v, i) =>
+          (i + 1) % run.period !== 0 || Math.abs(v - port.target * (i + 1)) < 1e-6));
       }
       measured.withdrawn = ports.reduce((s, p) => s + p.delivery.withdrawn, 0);
     } else if (mode === "strict") {
@@ -56,6 +58,7 @@ function summarize(path) {
     mode,
     warmup_s: run.warmup,
     window_s: run.seconds,
+    ...(mode === "demand" ? { period_s: run.period } : {}),
     products,
   };
 }

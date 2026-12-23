@@ -64,3 +64,14 @@ test("import checks belt and stack selections before starting workers", () => {
     assert.match(beltError({ belts }), /belts/);
   }
 });
+
+test("belt layer research caps both ports independently of the allowed output hands", () => {
+  for (const [n, size] of [[0, 2], [2, 3], [7, 4], [7, 1]]) {
+    const cfg = { inserter_capacity_level: n, belt_stack_size: size };
+    assert.equal(beltSettings(cfg).input.capacity, 60 * size);
+    assert.equal(beltSettings(cfg).output.capacity, 60 * size);
+    cfg.inserters = ["bulk-inserter"];
+    assert.equal(beltSettings(cfg).input.capacity, 60 * size);
+    assert.equal(beltSettings(cfg).output.capacity, 60);
+  }
+});

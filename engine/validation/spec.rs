@@ -99,7 +99,15 @@ fn outlet_rates(layout: &Value) -> Result<Vec<(String, f64)>> {
 
 fn outlets(layout: &Value, b: &Board, active: &BTreeSet<&str>) -> Result<Vec<Value>> {
     let db = data();
-    let config = crate::belts::Belts::parse(layout.get("belts"), db)?;
+    let mut config = crate::belts::Belts::parse(layout.get("belts"), db)?;
+    if let Some(limit) = layout.get("belt_stack_size") {
+        let n = limit
+            .as_u64()
+            .filter(|n| (1..=4).contains(n))
+            .ok_or("belt_stack_size 需要 1 至 4 的整数")? as u8;
+        config.input.max_layers = n;
+        config.output.max_layers = n;
+    }
     config.allowed.check(b)?;
     for e in b
         .entities
@@ -179,7 +187,7 @@ fn outlets(layout: &Value, b: &Board, active: &BTreeSet<&str>) -> Result<Vec<Val
             if e.name != LOAD || rate > side.rate(db, &item) + 1e-7 {
                 return Err(format!("物品出口类型或速率不符 · {item}"));
             }
-            if tier.key != "turbo" || !side.stacked {
+            if tier.key != "turbo" || !side.stacked || side.max_layers < 4 {
                 port["belt"] = json!(meter.name);
                 port["layers"] = json!(side.layers(db, &item));
             }
@@ -574,8 +582,9 @@ impl Spec {
                 .as_u64()
                 .and_then(|v| u8::try_from(v).ok())
                 .ok_or("inserter_capacity_level 需要 0 至 7 的整数")?;
-            let (hand, bulk) = crate::inserters::capacities(level)?;
-            raw["hand_limits"] = json!({"level":level,"ordinary":hand,"bulk":bulk,"layers":1});
+            let layers = layout["belt_stack_size"].as_u64().unwrap_or(1) as u8;
+            let (hand, bulk) = crate::inserters::capacities(level, layers)?;
+            raw["hand_limits"] = json!({"level":level,"ordinary":hand,"bulk":bulk,"layers":layers});
         }
         let initial_stock = crate::catalyst::initial_stock(&b);
         if layout.get("initial_stock").filter(|v| !v.is_null()) != initial_stock.as_ref() {

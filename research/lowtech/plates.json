@@ -143,6 +143,7 @@
     "utility-science-pack": "utility-science-pack"
   },
   "inserter_capacity_level": 2,
+  "belt_stack_size": 1,
   "design": {},
   "floor": {},
   "allocation": {}

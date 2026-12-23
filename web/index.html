@@ -655,6 +655,23 @@
         <details id="arms">
           <summary>机械臂 <small id="arms-hint"></small><i data-icon="angle"></i></summary>
           <div class="equipment-bar">
+            <label for="inserter-capacity-level">机械臂运量加成</label>
+            <select id="inserter-capacity-level" aria-describedby="capacity-note">
+              <option value="">默认科技</option>
+            </select>
+          </div>
+          <div class="equipment-bar">
+            <label for="belt-stack-size">带上堆叠科技</label>
+            <select id="belt-stack-size" aria-describedby="capacity-note">
+              <option value="">最高可用</option>
+              <option value="1">未解锁 · 单层</option>
+              <option value="2">堆叠机械臂 · 两层</option>
+              <option value="3">传送带运量 1 · 三层</option>
+              <option value="4">传送带运量 2 · 四层</option>
+            </select>
+          </div>
+          <p id="capacity-note"></p>
+          <div class="equipment-bar">
             <h3 id="inserter-label">允许的机械臂</h3>
             <button id="all-inserters" type="button">全选</button>
           </div>
@@ -1011,7 +1028,7 @@
           “传送带”里的勾选范围约束整张图的地上带、地下带和分流器。入口与出口可以选不同带型，厂内可使用范围内的其他带型。取消已选接口的带型后，该接口回到自动档。
         </p>
         <p>
-          黄、红、蓝、绿带双侧单层上限分别为每秒 15、30、45、60 件。允许堆叠时，求解器可按最多四层规划。外部输入需要自行满足该堆叠条件。单层出料仍允许厂内中间品堆叠。
+          黄、红、蓝、绿带双侧单层上限分别为每秒 15、30、45、60 件。在“设备与电网 → 机械臂”中设置运量等级和堆叠科技。解锁堆叠机械臂后可叠两层，传送带运量 1、2 级分别解锁第三、第四层，第四层需要机械臂运量加成 7 级。外部输入须满足所需的堆叠层数。单层出料仍允许厂内中间品堆叠。
         </p>
         <p>
           “外部输入”和入口悬浮提示会显示装载器的堆叠上限。钢炉炼铁每分钟 3,600 块时，单层绿带进矿可分四排共用两条混带。矿石能堆两层时，可用两排共用一条混带。煤和矿石各占一侧车道。

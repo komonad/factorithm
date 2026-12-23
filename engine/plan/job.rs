@@ -268,6 +268,7 @@ pub struct Job {
     pub(crate) quality: crate::quality::Quality,
     pub(crate) inserters: crate::inserters::Allowed,
     pub inserter_capacity_level: Option<u8>,
+    pub belt_stack_size: Option<u8>,
     #[serde(skip)]
     pub(crate) belts: crate::belts::Belts,
     #[serde(skip)]
@@ -544,18 +545,32 @@ impl Job {
         let caps = quantities(&mut data, "input_limits_s")?;
         let mut job: Job =
             serde_json::from_value(data).map_err(|e| format!("配置格式错误 · {e}"))?;
+        let level = job.inserter_capacity_level.unwrap_or(7);
+        let layers = job.belt_stack_size.unwrap_or(if job.game == "base" {
+            1
+        } else if level < 7 {
+            3
+        } else {
+            4
+        });
+        if job.game == "base" && layers != 1 {
+            return Err("纯本体不支持传送带堆叠".into());
+        }
         job.inserters
-            .resolve(&job.game, job.inserter_capacity_level)?;
+            .resolve(&job.game, job.inserter_capacity_level, layers)?;
         job.belts = crate::belts::Belts::parse(belts.as_ref(), profile(&job.game)?)?;
-        if job.inserter_capacity_level.is_some() {
+        if job.inserter_capacity_level.is_some() || job.belt_stack_size.is_some() {
+            job.inserter_capacity_level = Some(level);
+            job.belt_stack_size = Some(layers);
             for (role, side) in [
                 ("input", &mut job.belts.input),
                 ("output", &mut job.belts.output),
             ] {
-                if belts.as_ref().is_some_and(|v| v[role]["stacked"] == true) {
-                    return Err("指定机械臂运量等级时需要使用单层传送带".into());
+                if layers == 1 && belts.as_ref().is_some_and(|v| v[role]["stacked"] == true) {
+                    return Err("启用传送带堆叠需要至少两层堆叠科技".into());
                 }
-                side.stacked = false;
+                side.max_layers = layers;
+                side.stacked &= layers > 1;
             }
         }
         job.modules = crate::quality::Modules::parse(modules.as_ref(), job.quality.modules)?;

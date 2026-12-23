@@ -413,6 +413,7 @@ impl Candidate {
           "pipes":fluids,"search":search,"generator_version":crate::GENERATOR_VERSION});
         if let Some(level) = p.inserter_capacity_level {
             result["inserter_capacity_level"] = json!(level);
+            result["belt_stack_size"] = json!(p.belt_stack_size);
         }
         if let Some(stock) = stock {
             result["initial_stock"] = stock;

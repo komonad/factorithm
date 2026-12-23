@@ -9,6 +9,8 @@ import {
   researchLevels,
   slotOptions,
   setInserters,
+  setInserterLevel,
+  setBeltLayers,
   setMachineModules,
   writeDomain,
   writeModule,
@@ -219,4 +221,23 @@ test("equipment validation rejects unsupported furnace fuels and malformed count
   assert.match(equipmentError({ speed_modules: { gears: -1 } }, settings), /非负整数/);
   assert.match(equipmentError({ machine_modules: 0 }, settings), /布尔/);
   assert.match(equipmentError({ beacons: "false" }, settings), /布尔/);
+});
+
+test("hand research permits two and three layers before level seven", () => {
+  const config = { inserters: ["stack-inserter", "bulk-inserter"], belts: { input: { stacked: true } } };
+  setInserterLevel(config, 2);
+  for (const n of [2, 3]) {
+    setBeltLayers(config, n);
+    assert.equal(equipmentError(config, settings), undefined);
+    assert.ok(config.inserters.includes("stack-inserter"));
+    assert.equal(config.belts.input.stacked, true);
+  }
+  assert.match(equipmentError({ ...config, belt_stack_size: 4 }, settings), /7/);
+  setBeltLayers(config, 1);
+  assert.deepEqual(config.inserters, ["bulk-inserter"]);
+  assert.equal(config.belts, undefined);
+  assert.match(equipmentError({ inserter_capacity_level: 8 }, settings), /运量/);
+  setBeltLayers(config, undefined);
+  setInserterLevel(config, undefined);
+  assert.deepEqual(config, { inserters: ["bulk-inserter"] });
 });

@@ -79,6 +79,8 @@ impl Process {
 pub struct Plan {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inserter_capacity_level: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub belt_stack_size: Option<u8>,
     pub(crate) belts: crate::belts::Belts,
     pub(crate) quality: crate::quality::Quality,
     pub(crate) modules: crate::quality::Modules,
@@ -231,6 +233,7 @@ fn solve_scope(mut scope: Scope<'_>, site: &str, layout: bool) -> Answer<(Plan, 
     }
     let plan = Plan {
         inserter_capacity_level: job.inserter_capacity_level,
+        belt_stack_size: job.belt_stack_size,
         belts: job.effective_belts(),
         quality: job.quality,
         modules: job.modules,

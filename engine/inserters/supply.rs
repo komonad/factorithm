@@ -40,6 +40,7 @@ pub(crate) fn supply<R>(plan: &Plan, f: impl FnOnce() -> Answer<R>) -> Answer<R>
         local: Side {
             tier: plan.belts.allowed.primary().key,
             stacked: allowed(STACK),
+            max_layers: plan.belts.input.max_layers,
         },
         interfaces: Map::new(),
     };

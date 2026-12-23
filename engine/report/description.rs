@@ -133,7 +133,13 @@ pub(super) fn usage(
         ));
     }
     if let Some(level) = plan.inserter_capacity_level {
-        lines.push(format!("机械臂运量加成 {level} 级 · 传送带单层输送"));
+        let stacks = match plan.belt_stack_size.unwrap_or(1) {
+            1 => "传送带单层输送",
+            2 => "堆叠机械臂 · 传送带最多两层",
+            3 => "传送带运量 1 级 · 最多三层",
+            _ => "传送带运量 2 级 · 最多四层",
+        };
+        lines.push(format!("机械臂运量加成 {level} 级 · {stacks}"));
     }
     let tech = plan
         .processes

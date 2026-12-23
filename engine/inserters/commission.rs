@@ -43,7 +43,7 @@ pub(crate) fn fit(b: &mut Board, plan: &Plan) {
         };
         let coverage = towers::coverage_at(b, machine.pos, machine.size.0);
         let rate = op.capacity(coverage) * qty / hands.len() as f64;
-        let limit = data().stack(item).min(16);
+        let limit = data().stack(item).min(super::hand_capacity(STACK));
         let (needed, _) = discharge(rate, limit);
         for i in hands {
             let arm = &mut b.entities[i];
@@ -80,6 +80,9 @@ struct Drop {
 /// cadence of the whole row. A smaller full-stack batch leaves more
 /// frequent gaps for downstream hands without capping the head's peak.
 pub(crate) fn stagger(b: &mut Board, plan: &Plan) -> usize {
+    if super::allowed::stack_height() != 4 {
+        return 0;
+    }
     let mut machines = BTreeMap::<usize, Vec<usize>>::new();
     for (i, arm) in b.entities.iter().enumerate() {
         if !arm.name.ends_with("inserter") {

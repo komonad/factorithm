@@ -1,22 +1,23 @@
 {
   "circuit-bus": {
-    "blueprint_sha256": "243fa9c954a1aedc6900412d734c4cc47c666883646aa06e2c193978c9390a18",
+    "blueprint_sha256": "04186c2860165e9a10a24bd5b51b884a8e6fb2ffcc1e61414dc99fca6d59c476",
     "levels": {
       "low-density-structure": 0,
       "plastic-bar": 0,
       "processing-unit": 0,
       "steel-plate": 0
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 600,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "advanced-circuit",
         "target": 20,
         "minimum": 8,
-        "total": 12012,
+        "total": 12000,
         "withdrawn": 12000
       },
       {
@@ -30,23 +31,24 @@
         "product": "processing-unit",
         "target": 10,
         "minimum": 0,
-        "total": 6024,
+        "total": 6020,
         "withdrawn": 6000
       }
     ]
   },
   "circuit-bus-depth": {
-    "blueprint_sha256": "95f15245053496764553f6f668cb95766be403e1d88f102b16cfaa1ce73efe07",
+    "blueprint_sha256": "6b9ddbb02dd7bf131df3abe97214cb205724780041079f9859bdd4c6d3551bc6",
     "levels": {
       "low-density-structure": 0,
       "plastic-bar": 0,
       "processing-unit": 0,
       "steel-plate": 0
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 600,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "advanced-circuit",
@@ -72,17 +74,18 @@
     ]
   },
   "circuits-normal": {
-    "blueprint_sha256": "7badd0060c66731cb4b6f93d6e7878f25dd124d28a2da52bc6e7f71889fa824c",
+    "blueprint_sha256": "841ad0eabdcc8a8b1ce8e9b2edaa4ac8462a34d7bd6dec341774c84084edeb52",
     "levels": {
       "low-density-structure": 1,
       "plastic-bar": 0,
       "processing-unit": 1,
       "steel-plate": 6
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 960,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "advanced-circuit",
@@ -101,17 +104,18 @@
     ]
   },
   "circuits-normal-depth": {
-    "blueprint_sha256": "c9660cac57bc97bae6def24acc2697199bc8e307e821c26d9fc2f6dcb1f72486",
+    "blueprint_sha256": "abeafaa703be7e1869454ff8928cd1d46f2cc1101d0d278d2ff377afa359b387",
     "levels": {
       "low-density-structure": 1,
       "plastic-bar": 0,
       "processing-unit": 1,
       "steel-plate": 6
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 960,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "advanced-circuit",
@@ -124,7 +128,7 @@
         "product": "processing-unit",
         "target": 12,
         "minimum": 0,
-        "total": 7208,
+        "total": 7212,
         "withdrawn": 7200
       }
     ]
@@ -137,10 +141,11 @@
       "processing-unit": 1,
       "steel-plate": 6
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 1800,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "cryogenic-science-pack",
@@ -151,8 +156,83 @@
       }
     ]
   },
+  "early-pair": {
+    "blueprint_sha256": "07e3808ccb65bb5ea4c375a07007ff2f432e8202995710b317c18f2569fd18b9",
+    "levels": {
+      "asteroid": 0,
+      "low-density-structure": 0,
+      "plastic-bar": 0,
+      "processing-unit": 0,
+      "rocket-fuel": 0,
+      "rocket-part": 0,
+      "scrap-recycling": 0,
+      "steel-plate": 0
+    },
+    "game": "2.1.28",
+    "mode": "demand",
+    "warmup_s": 1800,
+    "window_s": 600,
+    "period_s": 4,
+    "products": [
+      {
+        "product": "automation-science-pack",
+        "target": 2.5,
+        "minimum": 2,
+        "total": 1500,
+        "withdrawn": 1500
+      },
+      {
+        "product": "logistic-science-pack",
+        "target": 2.5,
+        "minimum": 1,
+        "total": 1511,
+        "withdrawn": 1500
+      }
+    ]
+  },
+  "early-trio": {
+    "blueprint_sha256": "642e14c12063e9ffc1879f8517ab44e219bc1e5e20adc3f2a2d3d2630bc99c8b",
+    "levels": {
+      "asteroid": 0,
+      "low-density-structure": 0,
+      "plastic-bar": 0,
+      "processing-unit": 0,
+      "rocket-fuel": 0,
+      "rocket-part": 0,
+      "scrap-recycling": 0,
+      "steel-plate": 0
+    },
+    "game": "2.1.28",
+    "mode": "demand",
+    "warmup_s": 1800,
+    "window_s": 600,
+    "period_s": 4,
+    "products": [
+      {
+        "product": "automation-science-pack",
+        "target": 1.5,
+        "minimum": 1,
+        "total": 900,
+        "withdrawn": 900
+      },
+      {
+        "product": "logistic-science-pack",
+        "target": 1.5,
+        "minimum": 1,
+        "total": 900,
+        "withdrawn": 900
+      },
+      {
+        "product": "military-science-pack",
+        "target": 1.5,
+        "minimum": 1,
+        "total": 900,
+        "withdrawn": 900
+      }
+    ]
+  },
   "fulgora-scrap": {
-    "blueprint_sha256": "e785ccfcf09dce3bc0b956afc301075a208c4f1ba67678c9c73e01911a8882ca",
+    "blueprint_sha256": "ef1a2e67c95012c27bb824c38a1c5a418a08ca5b80e4e756220ddd58222fe812",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -163,10 +243,11 @@
       "scrap-recycling": 10,
       "steel-plate": 10
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 1800,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "electromagnetic-science-pack",
@@ -178,17 +259,18 @@
     ]
   },
   "green-circuits": {
-    "blueprint_sha256": "57f01b82ce3eccfd623bbb95bf303b1218ccea90bd7377f12ef38d4d6886dd6b",
+    "blueprint_sha256": "a1960224d2933c6e5920a27ad03c3e057f8d7ab42b40e7fd07c9bea64cd17d60",
     "levels": {
       "low-density-structure": 0,
       "plastic-bar": 0,
       "processing-unit": 0,
       "steel-plate": 0
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 600,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "electronic-circuit",
@@ -200,17 +282,18 @@
     ]
   },
   "green-circuits-depth": {
-    "blueprint_sha256": "a054f0d2de316ba94b5857c86f83a9190104877545f7eba5e836ad79007f2876",
+    "blueprint_sha256": "b28cf5c63ae3124d26b634ebdd8d4ad0b0ce0a1e96e0db02f88c8c855e6ec719",
     "levels": {
       "low-density-structure": 0,
       "plastic-bar": 0,
       "processing-unit": 0,
       "steel-plate": 0
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 600,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "electronic-circuit",
@@ -229,10 +312,11 @@
       "processing-unit": 1,
       "steel-plate": 6
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 600,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "iron-plate",
@@ -251,10 +335,11 @@
       "processing-unit": 1,
       "steel-plate": 6
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 1800,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "iron-plate",
@@ -273,10 +358,11 @@
       "processing-unit": 1,
       "steel-plate": 6
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 600,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "iron-plate",
@@ -288,17 +374,18 @@
     ]
   },
   "metallurgy": {
-    "blueprint_sha256": "342d2272138c93474052f667cea5bb9189927b73af0427b1b4d9e57a9cec5617",
+    "blueprint_sha256": "3a7db47daff4a78f749ac22e154b3bfb711ddafa3e45477d4b9f9d3ea3ff65fa",
     "levels": {
       "low-density-structure": 0,
       "plastic-bar": 0,
       "processing-unit": 0,
       "steel-plate": 0
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 600,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "metallurgic-science-pack",
@@ -310,7 +397,7 @@
     ]
   },
   "planet-vulcanus": {
-    "blueprint_sha256": "e2faa75d74c8423f49ea4dce80e34a27e2e92f7270c5f1a9aeafcc6fe5057cf4",
+    "blueprint_sha256": "d1a592158a41eb3e74626203b297997a73833650258da00e75c691e4cf92d764",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -321,10 +408,11 @@
       "scrap-recycling": 10,
       "steel-plate": 10
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 960,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "metallurgic-science-pack",
@@ -335,8 +423,70 @@
       }
     ]
   },
+  "plates-six-45": {
+    "blueprint_sha256": "98b6825464ff84b5224c41d861b051dc778846fd20c29196fee46ff7aa34d08d",
+    "levels": {
+      "asteroid": 0,
+      "low-density-structure": 0,
+      "plastic-bar": 0,
+      "processing-unit": 0,
+      "rocket-fuel": 0,
+      "rocket-part": 0,
+      "scrap-recycling": 0,
+      "steel-plate": 0
+    },
+    "game": "2.1.28",
+    "mode": "demand",
+    "warmup_s": 1800,
+    "window_s": 3600,
+    "period_s": 4,
+    "products": [
+      {
+        "product": "automation-science-pack",
+        "target": 0.75,
+        "minimum": 0,
+        "total": 2700,
+        "withdrawn": 2700
+      },
+      {
+        "product": "chemical-science-pack",
+        "target": 0.75,
+        "minimum": 0,
+        "total": 2702,
+        "withdrawn": 2700
+      },
+      {
+        "product": "logistic-science-pack",
+        "target": 0.75,
+        "minimum": 0,
+        "total": 2700,
+        "withdrawn": 2700
+      },
+      {
+        "product": "military-science-pack",
+        "target": 0.75,
+        "minimum": 0,
+        "total": 2700,
+        "withdrawn": 2700
+      },
+      {
+        "product": "production-science-pack",
+        "target": 0.75,
+        "minimum": 0,
+        "total": 2838,
+        "withdrawn": 2700
+      },
+      {
+        "product": "utility-science-pack",
+        "target": 0.75,
+        "minimum": 0,
+        "total": 2697,
+        "withdrawn": 2700
+      }
+    ]
+  },
   "rocket-supplies": {
-    "blueprint_sha256": "af1de9f62f1da773c319e8940c5841794a252c079ad37b1660b0ac19ac931902",
+    "blueprint_sha256": "34fa2efa0ccb24f9100e1f8e3ff712f8df118829b5dccd4cf601c406306fe8e1",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -347,10 +497,11 @@
       "scrap-recycling": 10,
       "steel-plate": 10
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 960,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "low-density-structure",
@@ -362,21 +513,21 @@
       {
         "product": "processing-unit",
         "target": 240,
-        "minimum": 228,
-        "total": 144004,
+        "minimum": 232,
+        "total": 143992,
         "withdrawn": 144000
       },
       {
         "product": "rocket-fuel",
         "target": 240,
-        "minimum": 228,
+        "minimum": 232,
         "total": 144000,
         "withdrawn": 144000
       }
     ]
   },
   "science-61": {
-    "blueprint_sha256": "3c02240076713f5d799acd1db9813671591401f5f18da38c179224dcd6758d95",
+    "blueprint_sha256": "f11ead6502d362bf508fdce212390add2e933eafd5eccfc734f178ad58a4ba15",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 1,
@@ -387,10 +538,11 @@
       "scrap-recycling": 10,
       "steel-plate": 6
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 960,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "automation-science-pack",
@@ -437,7 +589,7 @@
     ]
   },
   "science-75": {
-    "blueprint_sha256": "30fe5b9e67d2cceac9310fefdf6f56c74451cf232c402eab941f091d6df12bfa",
+    "blueprint_sha256": "99955a7d54a76529aef24d4570c09710218e4728b365eb58f62a545f2d115847",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 1,
@@ -448,10 +600,11 @@
       "scrap-recycling": 10,
       "steel-plate": 6
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 1800,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "automation-science-pack",
@@ -498,7 +651,7 @@
     ]
   },
   "science-75-legendary": {
-    "blueprint_sha256": "fc291b003d982b06ce684fbbaf6868111d957959065374d12ad9c9635a11609e",
+    "blueprint_sha256": "80dc537bd9caa4fd8074a300463938cad87e857407e00f60608c053f735071a5",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -509,10 +662,11 @@
       "scrap-recycling": 10,
       "steel-plate": 10
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 1800,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "automation-science-pack",
@@ -559,7 +713,7 @@
     ]
   },
   "science-compact": {
-    "blueprint_sha256": "debca204eddf3624048641fddeb957e10e455b9541c39f49198d77a1e36f2d2e",
+    "blueprint_sha256": "d20532154e51ebf4489b04476dd446c984c3a5988409be1145e00fa1c6bd8a9b",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 1,
@@ -570,10 +724,11 @@
       "scrap-recycling": 10,
       "steel-plate": 6
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 960,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "automation-science-pack",
@@ -620,7 +775,7 @@
     ]
   },
   "science-legendary": {
-    "blueprint_sha256": "d9698a9629317c182ab4e6e542583800fd3d5c695151c898b225d08685c81a67",
+    "blueprint_sha256": "67df0c7b637ee4f95356de1bf98a3ef6ae47f96b0ddd209c1a2e3c37efcef026",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -631,10 +786,11 @@
       "scrap-recycling": 10,
       "steel-plate": 10
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 1800,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "automation-science-pack",
@@ -681,7 +837,7 @@
     ]
   },
   "science-legendary-box": {
-    "blueprint_sha256": "60c6cd815527258585ba09515d2960d3d4746d5c7575c8c6f2e3433ac1bd01a9",
+    "blueprint_sha256": "50e8fe7d0d94ed9b3ed2edd17b5c559266c512543bf1949c27b95b426df3036e",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -692,10 +848,11 @@
       "scrap-recycling": 10,
       "steel-plate": 10
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 1800,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "automation-science-pack",
@@ -742,7 +899,7 @@
     ]
   },
   "science-legendary-depth": {
-    "blueprint_sha256": "34fbe27d770939579e571aac23c7d0f78531a45cb2aec0f5a7bc6a5ebfeeadd8",
+    "blueprint_sha256": "024e0d069319f317ea6e5283d0d7293b7f5625c278594a1612e32934ba894242",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -753,10 +910,11 @@
       "scrap-recycling": 10,
       "steel-plate": 10
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 1800,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "automation-science-pack",
@@ -768,8 +926,8 @@
       {
         "product": "chemical-science-pack",
         "target": 240,
-        "minimum": 240,
-        "total": 144000,
+        "minimum": 236,
+        "total": 143996,
         "withdrawn": 144000
       },
       {
@@ -803,7 +961,7 @@
     ]
   },
   "science-legendary-width": {
-    "blueprint_sha256": "f2c48d4843f3aea8e825a6b60ad9d6ae6ed4f0cbb42e6c31eefd2f40e238e634",
+    "blueprint_sha256": "c286e37d587785d5fbcf0deb8abc797b533fb1eb04eb6dd4e910c2e82122c921",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -814,10 +972,11 @@
       "scrap-recycling": 10,
       "steel-plate": 10
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 1800,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "automation-science-pack",
@@ -864,7 +1023,7 @@
     ]
   },
   "science-lines": {
-    "blueprint_sha256": "7713e5ba81b5cc47e666f13d32b66595476438c75250f313c297996eb42ac5c6",
+    "blueprint_sha256": "ad06b643b45ca465d963e0f9e8d593689cc7960c0d692b6becc87cbde1950573",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -875,10 +1034,11 @@
       "scrap-recycling": 10,
       "steel-plate": 10
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 1800,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "automation-science-pack",
@@ -925,7 +1085,7 @@
     ]
   },
   "science-narrow": {
-    "blueprint_sha256": "391505300ea0da3e9fead59ce23d8616be60a0730e19c72a0017ed7bf1298f6e",
+    "blueprint_sha256": "91c2385ac44239f8771873e8895e9e9a3fccfdef4e2eb387c6cfa302f6d44247",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 1,
@@ -936,10 +1096,11 @@
       "scrap-recycling": 10,
       "steel-plate": 6
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 960,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "automation-science-pack",
@@ -986,17 +1147,18 @@
     ]
   },
   "science-normal": {
-    "blueprint_sha256": "bf733f7ceae13a76ceb49e7591a3d2435d34cb040a25d9af11df1c0246cbde86",
+    "blueprint_sha256": "dd57f0743721c2988c95a3927d065bdc905f12d7610580ff1debda60a9b29345",
     "levels": {
       "low-density-structure": 1,
       "plastic-bar": 0,
       "processing-unit": 1,
       "steel-plate": 6
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 960,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "automation-science-pack",
@@ -1029,8 +1191,8 @@
       {
         "product": "production-science-pack",
         "target": 24,
-        "minimum": 4,
-        "total": 14380,
+        "minimum": 0,
+        "total": 14416,
         "withdrawn": 14400
       },
       {
@@ -1043,30 +1205,31 @@
     ]
   },
   "science-pair": {
-    "blueprint_sha256": "282708e290e24e488a0878bf9aebdf897fa134c8ffbd1106347236ce81a2ec1d",
+    "blueprint_sha256": "cb8151d12cbee5c3442d3a32fac90a055f1113740426b817409546736c430386",
     "levels": {
       "low-density-structure": 0,
       "plastic-bar": 0,
       "processing-unit": 0,
       "steel-plate": 0
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 600,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "automation-science-pack",
         "target": 40,
         "minimum": 20,
-        "total": 24152,
+        "total": 24124,
         "withdrawn": 24000
       },
       {
         "product": "logistic-science-pack",
         "target": 40,
         "minimum": 16,
-        "total": 24116,
+        "total": 24096,
         "withdrawn": 24000
       }
     ]
@@ -1079,10 +1242,11 @@
       "processing-unit": 0,
       "steel-plate": 0
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 600,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "iron-plate",
@@ -1101,10 +1265,11 @@
       "processing-unit": 0,
       "steel-plate": 0
     },
-    "game": "2.1.25",
+    "game": "2.1.28",
     "mode": "demand",
     "warmup_s": 600,
     "window_s": 600,
+    "period_s": 1,
     "products": [
       {
         "product": "iron-plate",

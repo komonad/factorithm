@@ -43,15 +43,23 @@ export function beltError({ belts }) {
   }
 }
 
-export function beltSettings({ belts, inserters }) {
+export function beltLayers(config) {
+  if (config.game === "base") return 1;
+  return config.belt_stack_size ?? ((config.inserter_capacity_level ?? 7) < 7 ? 3 : 4);
+}
+
+export function beltSettings(config) {
+  const { belts, inserters } = config;
   const allowed = keys.filter((k) => !belts?.allowed || belts.allowed.includes(k));
   const fastest = allowed.at(-1);
-  const stackArm = !inserters || inserters.includes("stack-inserter");
+  const limit = beltLayers(config);
+  const stackable = limit > 1;
+  const stackArm = stackable && (!inserters || inserters.includes("stack-inserter"));
   const side = (role) => {
     const tier = belts?.[role]?.tier ?? fastest;
-    const stacked = (role === "input" || stackArm) && belts?.[role]?.stacked !== false;
+    const stacked = stackable && (role === "input" || stackArm) && belts?.[role]?.stacked !== false;
     const [name, speed] = tiers[tier];
-    return { tier, name, stacked, capacity: speed * (stacked ? 4 : 1) };
+    return { tier, name, stacked, layers: stacked ? limit : 1, capacity: speed * (stacked ? limit : 1) };
   };
   return { allowed, fastest, stackArm, input: side("input"), output: side("output") };
 }
@@ -72,7 +80,7 @@ export function setBeltTiers(config, selected) {
 }
 
 export function beltLabel(side) {
-  return side.name + (side.stacked ? " · 最多四层" : " · 单层");
+  return side.name + (side.stacked ? " · 最多" + "零一两三四"[side.layers ?? 4] + "层" : " · 单层");
 }
 
 export function renderBelts(config) {
@@ -93,11 +101,13 @@ export function renderBelts(config) {
     select.value = config.belts?.[role]?.tier ?? "";
     const check = $("stack-" + role);
     check.checked = settings[role].stacked;
-    check.disabled = role === "output" && !stackArm;
+    check.disabled = beltLayers(config) === 1 || (role === "output" && !stackArm);
     $("speed-" + role).textContent = "每条最多 " + settings[role].capacity + " 件/秒";
   }
-  $("belt-note").textContent = stackArm
-    ? "堆叠上限为四层，受物品堆叠数和实际供料限制。"
+  $("belt-note").textContent = config.game === "base" ? "本体使用单层传送带。"
+    : beltLayers(config) === 1 ? "尚未解锁堆叠。可在“设备与电网 → 机械臂”中调整。"
+    : stackArm
+    ? "堆叠上限为 " + beltLayers(config) + " 层，受物品堆叠数和实际供料限制。"
     : "出料按单层计算。需要堆叠出料时，请在“设备与电网”中启用堆叠机械臂。";
 }
 

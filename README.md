@@ -36,6 +36,14 @@
 
 [在线查看](https://factorithm.pages.dev/?example=science-legendary) · [蓝图串](docs/examples/science-legendary.txt) · [配置](examples/science-legendary.json) · [进深限制为 222 格](https://factorithm.pages.dev/?example=science-75-legendary) · [普通变电站方案 216 × 75](https://factorithm.pages.dev/?example=science-75)
 
+### 板材六色 · 45 SPM
+
+[![二级组装机与黄带接口，105 × 74 格](docs/examples/plates-six-45.png)](docs/examples/plates-six-45.png)
+
+**105 × 74**　输入铁板、铜板、钢材、石矿、石砖、煤、原油和水。使用二级组装机、运量加成 2 级和单层传送带，黄带进出。预热 30 分钟后，每 4 秒各取 3 瓶，一小时六种科技包各交付 2,700 瓶。
+
+[在线查看](https://factorithm.pages.dev/?example=plates-six-45) · [蓝图串](docs/examples/plates-six-45.txt) · [配置](examples/plates-six-45.json) · [红绿灰瓶 90 SPM](https://factorithm.pages.dev/?example=early-trio) · [红绿瓶 150 SPM](https://factorithm.pages.dev/?example=early-pair)
+
 ### 双车道长排
 
 [![28 台蓝瓶组装机共用一条双车道成品带](docs/examples/science-lines.png)](docs/examples/science-lines.png)
@@ -52,7 +60,7 @@
 
 - [129 × 126](https://factorithm.pages.dev/?example=science-legendary-depth)　只限进深 150 格。生产区分成 11 排，三张图里传送带最短。[蓝图串](docs/examples/science-legendary-depth.txt) · [配置](examples/science-legendary-depth.json)
 - [156 × 103](https://factorithm.pages.dev/?example=science-legendary-width)　只限接口宽度 122 格。9 排生产区，接口侧还剩 19 格。最长一排有 34 台机器，旁边有 33 座连续的插件塔，其中 16 座同时覆盖紫瓶和蓝瓶。[蓝图串](docs/examples/science-legendary-width.txt) · [配置](examples/science-legendary-width.json)
-- [148 × 114](https://factorithm.pages.dev/?example=science-legendary-box)　前两张都放不进 150 × 122 的地块。两边一起限制，求解器改排成 10 排，管道总长降到 1,542 格。[蓝图串](docs/examples/science-legendary-box.txt) · [配置](examples/science-legendary-box.json)
+- [148 × 114](https://factorithm.pages.dev/?example=science-legendary-box)　前两张都放不进 150 × 122 的地块。两边一起限制，求解器改排成 10 排，管道总长降到 1,522 格。[蓝图串](docs/examples/science-legendary-box.txt) · [配置](examples/science-legendary-box.json)
 
 预热 30 分钟后，三座工厂在 10 分钟内都交足了每种 144,000 个科技包。[实测条件和版本记录](docs/measurement.md#混带取料与场地限制)
 
@@ -62,7 +70,7 @@
 
 **85 × 25**　输入铁板、铜板、塑料和硫酸。绿板和红板同时供应厂内下游和外部出口，每分钟可取走 4,800 块绿板、1,200 块红板和 600 块蓝板。
 
-进深只给 38 格时，[36 × 68 的方案](https://factorithm.pages.dev/?example=circuit-bus-depth)把铜线、绿板和红板改成纵排，处理器保留横排。占地从 2,125 格增加到 2,448 格，厂内传送带从 974 格缩短到 774 格。
+进深只给 38 格时，[36 × 68 的方案](https://factorithm.pages.dev/?example=circuit-bus-depth)把铜线、绿板和红板改成纵排，处理器保留横排。占地从 2,125 格增加到 2,448 格，厂内传送带从 964 格缩短到 765 格。
 
 [在线查看](https://factorithm.pages.dev/?example=circuit-bus) · [蓝图串](docs/examples/circuit-bus.txt) · [横排配置](examples/circuit-bus.json) · [横纵混排配置](examples/circuit-bus-depth.json)
 

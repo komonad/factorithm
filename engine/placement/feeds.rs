@@ -82,7 +82,9 @@ fn pickup_tail(c: &Block, input: usize, dual: bool) -> Option<(Pin, f64)> {
     let stack = if data().game == "base" {
         1
     } else {
-        data().stack(&track.name).min(4)
+        data()
+            .stack(&track.name)
+            .min(crate::inserters::belt(&track.name).max_layers.into())
     };
     while visited.insert(p) {
         let e = b.get(p)?;

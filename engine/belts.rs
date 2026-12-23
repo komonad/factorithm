@@ -88,6 +88,8 @@ impl Tiers {
 pub(crate) struct Side {
     pub tier: &'static str,
     pub stacked: bool,
+    #[serde(skip)]
+    pub max_layers: u8,
 }
 
 impl Default for Side {
@@ -95,6 +97,7 @@ impl Default for Side {
         Self {
             tier: "turbo",
             stacked: true,
+            max_layers: 4,
         }
     }
 }
@@ -106,7 +109,7 @@ impl Side {
 
     pub fn layers(self, db: &Catalog, item: &str) -> usize {
         if self.stacked && db.game != "base" {
-            db.stack(item).min(4)
+            db.stack(item).min(self.max_layers.into())
         } else {
             1
         }
@@ -134,6 +137,7 @@ impl Belts {
         let auto = Side {
             tier: allowed.primary().key,
             stacked: db.game != "base",
+            max_layers: if db.game == "base" { 1 } else { 4 },
         };
         let mut result = Self {
             allowed,
@@ -310,10 +314,16 @@ impl Belts {
                 side.connect(b, out)?;
             }
         }
-        if !self.input.stacked {
+        let cap = if self.input.stacked {
+            self.input.max_layers
+        } else {
+            1
+        };
+        if cap < 4 {
             for e in &mut b.entities {
                 if e.name == LOAD && e.attrs["type"] == "output" {
-                    e.attrs["belt_stack_size_override"] = json!(1);
+                    let limit = e.attrs["belt_stack_size_override"].as_u64().unwrap_or(4);
+                    e.attrs["belt_stack_size_override"] = json!(limit.min(u64::from(cap)));
                 }
             }
         }

@@ -155,6 +155,19 @@
   padding: 0;
   height: 22px;
 }
+#inserter-capacity-level, #belt-stack-size {
+  width: auto;
+  max-width: 62%;
+  margin-left: auto;
+}
+#arms .equipment-bar + .equipment-bar {
+  margin-top: 8px;
+}
+#capacity-note {
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 6px 0 14px;
+}
 #arm-options {
   margin-top: 10px;
   display: grid;

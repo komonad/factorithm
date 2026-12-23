@@ -1,4 +1,5 @@
 import { $, button, element, icon, showDialog, worlds } from "./controls.js";
+import { beltLayers } from "./belts.js";
 
 const inheritedGrades = { heating_towers: "machines", burner_inserters: "inserters" };
 const production = ["machines", "beacons", "inserters", ...Object.keys(inheritedGrades)];
@@ -15,6 +16,11 @@ const arms = [
 ];
 const switches = { beacons: "allow-beacons", machine_modules: "machine-modules" };
 const poleFields = { pole: "pole", quality: "power-quality", alignment: "alignment" };
+const stackingArm = "stack-inserter";
+const availableArms = (config) =>
+  beltLayers(config) > 1
+    ? arms
+    : arms.filter((name) => name !== stackingArm);
 
 export function equipmentError(config, settings) {
   for (const key of ["quality", "modules", ...bindingKeys, "levels"]) {
@@ -45,6 +51,18 @@ export function equipmentError(config, settings) {
     if (names.some((name) => !arms.includes(name))) return "配置中有不支持的机械臂。";
     if (new Set(names).size !== names.length) return "机械臂列表有重复项。";
   }
+  const level = config.inserter_capacity_level;
+  if (level !== undefined) {
+    if (!Number.isInteger(level) || level < 0 || level > 7)
+      return "机械臂运量加成应为 0 至 7 的整数。";
+  }
+  const size = config.belt_stack_size;
+  if (size !== undefined && ![1, 2, 3, 4].includes(size)) return "堆叠层数应为 1 至 4 的整数。";
+  if (size === 4 && level < 7) return "四层堆叠需要机械臂运量加成 7 级。";
+  if (config.game === "base" && size > 1) return "纯本体不支持传送带堆叠。";
+  if (beltLayers(config) === 1 && (config.inserters?.includes(stackingArm) ||
+    config.belts?.input?.stacked || config.belts?.output?.stacked))
+    return "启用堆叠机械臂或堆叠进出料需要至少两层堆叠科技。";
   if (
     config.furnace_fuel !== undefined &&
     !Object.hasOwn(settings.furnace_fuels ?? {}, config.furnace_fuel)
@@ -91,7 +109,9 @@ export function equipmentSummary(config, settings, label) {
     grades.add(readModule(config, settings, role).quality);
   const grade = grades.size === 1 ? label([...grades][0]) + "设备" : "分项品质";
   if (config.surface === "space-platform") return grade + " · 需另备电源";
-  return grade + " · " + label(power.quality) + label(power.pole);
+  const level = config.inserter_capacity_level;
+  return grade + " · " + label(power.quality) + label(power.pole) +
+    (level === undefined ? "" : " · 运量 " + level + " 级");
 }
 
 export function equipmentHints(config, settings, label) {
@@ -105,15 +125,17 @@ export function equipmentHints(config, settings, label) {
     const { quality, tier } = readModule(config, settings, role);
     return label(quality) + " " + tier + " 级";
   });
-  const allowed = config.inserters ?? arms;
+  const allowed = config.inserters ?? availableArms(config);
+  const capacity = config.inserter_capacity_level;
+  const selection = !allowed.length ? "待选择" : allowed.length === arms.length ? "全部"
+    : allowed.length > 2 ? "允许 " + allowed.length + " 种" : allowed.map(label).join("、");
   return {
     grades: new Set(grades).size === 1 ? label(grades[0]) : "分项品质",
     modules: !roles.length ? "已禁用"
       : new Set(modules).size === 1
         ? (roles.length === 3 ? "" : (roles[0] === "beacon" ? "仅插件塔 · " : "仅机内 · ")) + modules[0]
         : roles.map((role, i) => moduleNames[role] + " " + modules[i]).join(" · "),
-    arms: !allowed.length ? "待选择" : allowed.length === arms.length ? "全部"
-      : allowed.length > 2 ? "允许 " + allowed.length + " 种" : allowed.map(label).join("、"),
+    arms: capacity === undefined ? selection : "运量 " + capacity + " 级 · " + selection,
   };
 }
 
@@ -203,6 +225,27 @@ export function setInserters(config, names) {
   if (names.length === arms.length && arms.every((name) => names.includes(name)))
     delete config.inserters;
   else config.inserters = names.slice();
+}
+
+export function setInserterLevel(config, level) {
+  if (level === undefined) delete config.inserter_capacity_level;
+  else config.inserter_capacity_level = level;
+  if (level < 7 && config.belt_stack_size === 4) config.belt_stack_size = 3;
+}
+
+export function setBeltLayers(config, size) {
+  if (size === undefined) delete config.belt_stack_size;
+  else config.belt_stack_size = size;
+  if (beltLayers(config) > 1) return;
+  if (config.inserters) config.inserters = config.inserters.filter((name) => name !== stackingArm);
+  for (const role of ["input", "output"]) {
+    const side = config.belts?.[role];
+    if (side?.stacked) {
+      delete side.stacked;
+      if (!Object.keys(side).length) delete config.belts[role];
+    }
+  }
+  if (config.belts && !Object.keys(config.belts).length) delete config.belts;
 }
 
 export function machineLabel(config, { recipe, machines, chosen }, label) {
@@ -383,9 +426,41 @@ export function configureEquipment({ settings, engine, label, read, layout, appl
     armFields.set(name, choice.input);
     $("arm-options").append(choice.wrap);
   }
+  const capacity = $("inserter-capacity-level");
+  const layers = $("belt-stack-size");
+  for (let level = 0; level <= 7; level++) capacity.add(new Option(level + " 级", String(level)));
+  function syncArms() {
+    const level = draft.inserter_capacity_level;
+    capacity.value = level ?? "";
+    layers.value = draft.game === "base" ? "1" : draft.belt_stack_size ?? "";
+    layers.disabled = draft.game === "base";
+    layers.options[4].disabled = level < 7;
+    const allowed = availableArms(draft);
+    for (const [name, field] of armFields) {
+      field.disabled = !allowed.includes(name);
+      field.checked = !field.disabled && (draft.inserters === undefined || draft.inserters.includes(name));
+    }
+    const n = level ?? 7;
+    const height = beltLayers(draft);
+    const normal = 1 + Number(n >= 2) + Number(n >= 7) + Number(height === 4);
+    const bulk = [2, 3, 4, 5, 6, 8, 10, 12][n];
+    $("capacity-note").textContent = "每次最多取放 " + normal + " 件，集装机械臂 " + bulk + " 件" +
+      (height > 1 ? "，堆叠机械臂 " + (bulk + 4) + " 件" : "") +
+      "。带上最多 " + height + " 层。" + (n < 7 && draft.game !== "base" ? "四层需要运量加成 7 级。" : "");
+  }
+  layers.onchange = () => {
+    setBeltLayers(draft, layers.value === "" ? undefined : Number(layers.value));
+    syncArms();
+    refresh();
+  };
+  capacity.onchange = () => {
+    setInserterLevel(draft, capacity.value === "" ? undefined : Number(capacity.value));
+    syncArms();
+    refresh();
+  };
   $("all-inserters").onclick = () => {
-    for (const field of armFields.values()) field.checked = true;
     delete draft.inserters;
+    syncArms();
     refresh();
   };
   const fuel = $("furnace-fuel");
@@ -615,8 +690,7 @@ export function configureEquipment({ settings, engine, label, read, layout, appl
   }
   function fill() {
     for (const [key, id] of Object.entries(switches)) $(id).checked = draft[key] !== false;
-    for (const [name, field] of armFields)
-      field.checked = draft.inserters === undefined || draft.inserters.includes(name);
+    syncArms();
     fuel.value = draft.furnace_fuel ?? settings.furnace_fuel ?? "";
     syncModules();
     const levels = $("research-levels");
@@ -671,6 +745,8 @@ export function configureEquipment({ settings, engine, label, read, layout, appl
       "power",
       "levels",
       "inserters",
+      "inserter_capacity_level",
+      "belt_stack_size",
       "furnace_fuel",
     ])
       delete draft[key];

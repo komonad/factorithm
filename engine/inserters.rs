@@ -11,7 +11,9 @@ mod long;
 mod spacing;
 pub(crate) use spacing::{before_power, space};
 mod supply;
-pub(crate) use allowed::{allowed, capacities, hand_capacity, Allowed};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use allowed::capacities;
+pub(crate) use allowed::{allowed, hand_capacity, Allowed};
 pub(crate) use commission::fit;
 pub(crate) use commission::stagger;
 pub(crate) use long::shorten;
@@ -76,7 +78,7 @@ pub(crate) fn throughput(arm: &str, mode: &str) -> f64 {
 }
 
 /// Service rate of a hand at a belt. Stack inserter discharges have their
-/// own calibrated plateaus at multiples of four.
+/// own calibrated plateaus for each additional occupied belt slot.
 pub(crate) fn belt_service(name: &str, item: &str, feed: bool, batch: usize) -> f64 {
     belt_service_at(name, stacked(item), feed, batch)
 }
@@ -118,20 +120,36 @@ pub(crate) fn drop_limit(item: &str) -> f64 {
 /// A partial belt stack occupies a whole slot even when the next inserter
 /// can drop more. Keep complete stacks on every shared discharge lane.
 pub(crate) fn extract_capacity(count: usize) -> f64 {
-    match count {
-        0..=3 => throughput(STACK, "extract-4") * count as f64 / 4.,
+    let layers = allowed::stack_height();
+    let cap = count.min(hand_capacity(STACK));
+    let stacks = (cap / layers).min(4);
+    let calibrated = if layers == 4 { cap } else { 4 * stacks.max(1) };
+    let measured = match calibrated {
+        0..=3 => throughput(STACK, "extract-4") * cap as f64 / 4.,
         4..=7 => throughput(STACK, "extract-4"),
         8..=11 => throughput(STACK, "extract-8"),
         12..=15 => throughput(STACK, "extract-12"),
         _ => throughput(STACK, "extract"),
+    };
+    if layers == 4 {
+        return measured;
     }
+    // Match the measured swing at equal belt slot occupancy. The service
+    // table is normalized to a full hand of sixteen items.
+    let delivered = if stacks == 0 { cap } else { stacks * layers };
+    measured * 16. / hand_capacity(STACK) as f64 * delivered as f64 / calibrated as f64
 }
 
 pub(crate) fn discharge(rate: f64, limit: usize) -> (usize, f64) {
-    let cap = limit.min(16);
-    let maximal = if cap < 4 { cap } else { cap / 4 * 4 };
-    let count = (4..=maximal)
-        .step_by(4)
+    let layers = allowed::stack_height();
+    let cap = limit.min(hand_capacity(STACK));
+    let maximal = if cap < layers {
+        cap
+    } else {
+        cap / layers * layers
+    };
+    let count = (layers..=maximal)
+        .step_by(layers)
         .find(|&n| rate <= extract_capacity(n))
         .unwrap_or(maximal);
     (count, extract_capacity(count))
@@ -142,7 +160,7 @@ pub(crate) fn product_slots(item: &str, rate: f64, limit: usize) -> Value {
         return json!({});
     }
     let (n, _) = discharge(rate, limit);
-    if n < limit.min(16) {
+    if n < limit.min(hand_capacity(STACK)) {
         json!({"override_stack_size":n})
     } else {
         json!({})

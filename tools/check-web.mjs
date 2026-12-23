@@ -137,8 +137,8 @@ for (const { id, result, config, evidence } of examples) {
   const job = JSON.parse(readFileSync(`examples/${id}.json`, "utf8"));
   assert.equal(job.warmup, record.warmup_s, id);
   assert.equal(job.seconds, record.window_s, id);
-  // record-examples verifies cumulative withdrawals at every one-second boundary.
-  assert.equal(job.period, 1, id);
+  assert.ok(Number.isSafeInteger(job.period) && job.period > 0 && job.seconds % job.period === 0, id);
+  assert.equal(job.period, record.period_s, id);
   assert.equal(record.products.length, Object.keys(result.outputs_s).length, id);
   for (const { product, target, withdrawn } of record.products) {
     assert.equal(result.outputs_s[product], target, id + " " + product);

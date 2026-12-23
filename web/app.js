@@ -1336,7 +1336,7 @@ function renderFlows({ inputs_s, outputs_s, recycle_s, fluid_void_s, evidence, p
   );
 }
 
-function renderMeasurement({ products, mode, window_s, warmup_s, game }) {
+function renderMeasurement({ products, mode, window_s, warmup_s, game, period_s = 1 }) {
   $("evidence-title").textContent = "示例实测 · Factorio " + game;
   $("delivery-title").textContent = measurements[mode];
   const demand = mode === "demand";
@@ -1344,7 +1344,7 @@ function renderMeasurement({ products, mode, window_s, warmup_s, game }) {
   $("delivery-actual").textContent = demand ? "实取总量" : "平均 / 秒";
   $("delivery-run").textContent =
     "预热 " + warmup_s + " 秒，连续测量 " + window_s + " 秒。" +
-    (demand ? "按物料汇总各出口的取货量。" : "按物料汇总各出口的到货量。");
+    (demand ? "每 " + period_s + " 秒核对一次各出口的累计取货量。" : "按物料汇总各出口的到货量。");
   $("delivery-data").replaceChildren(...products.map(({ product, target, minimum, total, withdrawn }) => {
     const row = element("tr");
     const values = demand ? [target, target * window_s, withdrawn] : [target, minimum, total / window_s];
@@ -1394,8 +1394,8 @@ function renderEvidence({ products, copies, warmup_s, window_s, outputs_s, tick_
     " 毫秒 / 刻。此值包含整份存档的更新开销，受测试硬件影响。";
 }
 
-function renderDetails({ layout, metrics: m, surface, search, heating, belts }) {
-  const ports = belts && beltSettings({ belts });
+function renderDetails({ layout, metrics: m, surface, search, heating, belts, belt_stack_size }) {
+  const ports = belts && beltSettings({ belts, belt_stack_size });
   const rows = [
     ["生产地点", worlds[surface] || surface],
     ["放置尺寸（含接口）", layout.width + " × " + layout.height + " 格"],
