@@ -443,14 +443,31 @@ impl Crossings {
 /// Lengthen or merge existing crossings along each directed run. Maintain a
 /// surface witness for each crossing, even when two runs pass under each other.
 pub(crate) fn compact(b: &mut Board) -> Answer<()> {
+    compact_with_inlets(b, false)
+}
+
+pub(crate) fn compact_with_inlets(b: &mut Board, adapt: bool) -> Answer<()> {
     if b.tunnels.iter().all(|t| t.layer == 3) {
         return Ok(());
     }
-    let pins = b
+    let mut pins: BTreeSet<P> = b
         .tails
         .iter()
         .flat_map(|t| t.channel().chain([t.drop]))
         .collect();
+    if adapt {
+        // A change of belt tier uses a straight ground belt at the inlet.
+        // Moving a mouth onto that belt extends the entire interface.
+        for &(p, _, out) in &b.ports {
+            let at = p.step(E, 1);
+            if !out
+                && b.get(at)
+                    .is_some_and(|e| e.d == E && e.name.ends_with("transport-belt"))
+            {
+                pins.insert(at);
+            }
+        }
+    }
     let options = Crossings::new(b, &pins);
     let mut exposed = BTreeSet::new();
     for t in b.tunnels.iter().filter(|t| t.layer != 3) {

@@ -12,6 +12,7 @@ use serde_json::json;
 pub(crate) mod contacts;
 mod inlet;
 mod serial;
+pub(crate) mod streams;
 
 #[derive(Clone)]
 struct Face {

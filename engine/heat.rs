@@ -33,7 +33,7 @@ pub(crate) mod self_fueled;
 mod tree;
 pub(crate) use battery::{profile, spacing, Spacing};
 pub(crate) use compact::startup;
-pub(crate) use crossings::{compact as compact_belts, Crossings};
+pub(crate) use crossings::{compact as compact_belts, compact_with_inlets, Crossings};
 pub(crate) use seams::{append_shared, can_overlap};
 use tree::Grid;
 

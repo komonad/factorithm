@@ -259,6 +259,15 @@ fn variant(job: &Job, trial: usize) -> Answer<usize> {
 
 fn assemble(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     let trial = variant(job, trial)?;
+    let standard = assemble_rows(job, plan, trial);
+    if let Some(other) = crate::pack::tracks::streams::propose(job, plan, trial) {
+        choose(job, plan, standard, Ok(other))
+    } else {
+        standard
+    }
+}
+
+fn assemble_rows(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     if job.floor.get("contacts").is_some_and(|v| v == true) {
         return crate::pack::tracks::contacts::solve(job, plan, trial);
     }
@@ -574,9 +583,49 @@ pub(crate) fn finish(
         cfg.allocation.insert("swap_lanes".into(), json!(true));
         let fixed = route_set(job, plan, trial, &cells, draft.clone(), joint);
         let swapped = route_set(&cfg, plan, trial, &cells, draft, joint);
+        if let (Ok(a), Ok(b)) = (&fixed, &swapped) {
+            if a.check(job, plan).is_ok() && b.check(job, plan).is_ok() {
+                if cheaper_routing(job, &a.metrics, &b.metrics) {
+                    return fixed;
+                }
+                if cheaper_routing(job, &b.metrics, &a.metrics) {
+                    return swapped;
+                }
+            }
+        }
         return choose(job, plan, fixed, swapped);
     }
     route_set(job, plan, trial, &cells, draft, joint)
+}
+
+// A lane permutation may change the beacon field. At equal area, use
+// default alignment to break trade-offs only after comparing the actual
+// transport bill, turns and unpaired discharges on this same placement.
+fn cheaper_routing(job: &Job, a: &Value, b: &Value) -> bool {
+    if job.objective != "area"
+        || !job.optimize.is_empty()
+        || a["area"] != b["area"]
+        || supply_deficit(a)
+    {
+        return false;
+    }
+    let mut better = false;
+    for key in [
+        "cost_index",
+        "belt_tiles",
+        "pipe_tiles",
+        "belt_turns",
+        "unpaired_output_arms",
+    ] {
+        let (Some(x), Some(y)) = (a[key].as_f64(), b[key].as_f64()) else {
+            return false;
+        };
+        if x > y {
+            return false;
+        }
+        better |= x < y;
+    }
+    better
 }
 
 fn route_set(
@@ -742,7 +791,7 @@ fn routed(
     }
     if !cold {
         crate::normalize::pipes::compact(b, job);
-        heat::compact_belts(b)?;
+        heat::compact_with_inlets(b, plan.belts.input.tier != plan.belts.allowed.primary().key)?;
         if fabric::lanes::flexible_feeds(job) {
             let extra = ranking(job)?.first().is_some_and(|(key, _)| {
                 matches!(
@@ -1360,6 +1409,29 @@ pub(crate) fn repair(config: &str, layout: &Value, feedback: &Value) -> Answer<O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_area_lane_choice_respects_explicit_alignment_and_discharge_pairing() {
+        let mut job = Job::parse(
+            r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"],"objective":"area"}"#,
+        )
+        .unwrap();
+        let mut a = attempt(&job, &plan::for_layout(&job).unwrap(), 0)
+            .unwrap()
+            .metrics;
+        a["alignment"] = json!(8.);
+        let mut b = a.clone();
+        b["alignment"] = json!(9.);
+        b["belt_tiles"] = json!(a["belt_tiles"].as_i64().unwrap() + 1);
+        assert!(cheaper_routing(&job, &a, &b));
+        assert!(!cheaper_routing(&job, &b, &a));
+        job.optimize = vec![json!("area"), json!("alignment")];
+        assert!(!cheaper_routing(&job, &a, &b));
+        assert_eq!(select_metrics(&job, &[&b, &a]).unwrap(), Some(0));
+        job.optimize.clear();
+        a["unpaired_output_arms"] = json!(b["unpaired_output_arms"].as_i64().unwrap() + 2);
+        assert!(!cheaper_routing(&job, &a, &b));
+    }
 
     #[test]
     fn connected_capacity_preserves_the_winner_of_a_streaming_search() {
