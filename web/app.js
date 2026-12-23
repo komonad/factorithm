@@ -257,6 +257,8 @@ const bounds = [
   { key: "max_depth", legacy: "max_depth", label: "最大进深" },
   { key: "max_area", label: "最大面积" },
   { key: "min_occupancy", label: "最低地面利用率", percent: true },
+  { key: "max_splitters", label: "分流器上限", zero: true },
+  { key: "max_underground_pairs", label: "地下带上限", zero: true },
 ];
 
 function readBound(cfg, { key, legacy }) {
@@ -283,8 +285,8 @@ function optionError(cfg) {
     if (field.percent) {
       if (!Number.isFinite(n) || n < 0 || n > 1)
         return field.label + "应在 0% 到 100% 之间，配置文件中的值为 0 到 1。";
-    } else if (!Number.isSafeInteger(n) || n < 1) {
-      return field.label + "应为正整数。";
+    } else if (!Number.isSafeInteger(n) || n < (field.zero ? 0 : 1)) {
+      return field.label + (field.zero ? "应为非负整数。" : "应为正整数。");
     }
   }
   return layoutError(cfg.layout_search) || beltError(cfg) || equipmentError(cfg, data.settings);
@@ -1408,7 +1410,11 @@ function renderDetails({ layout, metrics: m, surface, search, heating, belts, be
     ["连续成排的插件塔", m.regularity?.in_run, "座"],
     ["错位塔对", m.beacon_stagger, "对"],
     ["背靠背塔排重叠", m.double_beacon_span, "格"],
-    ["排布整齐度", m.alignment],
+    ["布局复杂度（越低越好）", m.layout_complexity],
+    ["机器排数", m.regularity?.machine_lines, "排"],
+    ["插件塔排数", m.regularity?.beacon_lines, "排"],
+    ["传送带变化点", m.belt_changes, "处"],
+    ["设备成排分", m.alignment],
     ["最长连续塔排", m.longest_beacon_run, "座"],
     ["塔排平方分", m.beacon_run_score],
     ["机器排平方分", m.machine_run_score],

@@ -1,0 +1,6 @@
+case,objective,attempts,max_interface_width,max_splitters,inserter_capacity_level,width,height,area,machines,arms,direct,belt_tiles,splitters,underground_pairs,lane_filters,layout_complexity,cost_index,game,warmup_s,window_s,period_s,red_withdrawn,green_withdrawn,peak_debt,blueprint_sha256
+separate,layout_complexity,8,,,,62,21,1302,53,126,10,355,0,1,0,8,1095.0,2.1.28,1800,3600,4,9000.0,9000.0,0,965cfe28cd23d2100da2337b68e0ff7b8b6a42bfcf596ea1a62b5d749508cb73
+filtered,area,8,,,,64,19,1216,53,126,10,306,1,7,0,15,1030.0,2.1.28,1800,3600,4,9000.0,9000.0,0,4c55b803a323ed9d76fe97b062c97a19d795ad3c453c8cb45edd0e29067b5704
+hood,area,2,19,0,,64,19,1216,53,126,10,316,0,8,1,18,1053.0,2.1.28,1800,3600,4,9000.0,9000.0,0,a1fdedc17579b20101183e0bca24121b6ce3d683fa39d11538607321c7efcba9
+level0,area,2,,,0,65,19,1235,55,138,14,311,1,7,0,15,1104.5,2.1.28,1800,3600,4,9000.0,9000.0,0,71d0efcbd0f7a680c2710f4df2886e4ef849e96998fdad70f8f4503ad71c588a
+level2,area,2,,,2,64,19,1216,53,126,10,306,1,7,0,15,1040.0,2.1.28,1800,3600,4,9000.0,9000.0,0,bede3f1a68df61bd00c30ba3033f54ad767a63611f8e3a98d69bf1d45a5c37ce

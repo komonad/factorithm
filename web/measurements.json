@@ -157,6 +157,40 @@
     ]
   },
   "early-pair": {
+    "blueprint_sha256": "4c55b803a323ed9d76fe97b062c97a19d795ad3c453c8cb45edd0e29067b5704",
+    "levels": {
+      "asteroid": 0,
+      "low-density-structure": 0,
+      "plastic-bar": 0,
+      "processing-unit": 0,
+      "rocket-fuel": 0,
+      "rocket-part": 0,
+      "scrap-recycling": 0,
+      "steel-plate": 0
+    },
+    "game": "2.1.28",
+    "mode": "demand",
+    "warmup_s": 1800,
+    "window_s": 600,
+    "period_s": 4,
+    "products": [
+      {
+        "product": "automation-science-pack",
+        "target": 2.5,
+        "minimum": 1,
+        "total": 1530,
+        "withdrawn": 1500
+      },
+      {
+        "product": "logistic-science-pack",
+        "target": 2.5,
+        "minimum": 0,
+        "total": 1500,
+        "withdrawn": 1500
+      }
+    ]
+  },
+  "early-pair-order": {
     "blueprint_sha256": "965cfe28cd23d2100da2337b68e0ff7b8b6a42bfcf596ea1a62b5d749508cb73",
     "levels": {
       "asteroid": 0,

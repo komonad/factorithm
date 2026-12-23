@@ -46,17 +46,19 @@
 
 ### 红绿瓶 · 150 SPM
 
-[![红绿科技包联产，62 × 21 格](docs/examples/early-pair.png)](docs/examples/early-pair.png)
+[![红绿科技包联产，62 × 21 格](docs/examples/early-pair-order.png)](docs/examples/early-pair-order.png)
 
-**62 × 21**　两条黄带送铁板，一条黄带送铜板。齿轮和铜板共用一条带，供上排生产红瓶。中排用机械臂直插生产黄带和机械臂，分别从右端和左端供应绿瓶组装机。全厂只有一对地下带，位于铜板入口。每 4 秒取红绿瓶各 10 个，10 分钟各取出 1,500 个。
+**简化布局 · 62 × 21**　两条黄带送铁板，一条黄带送铜板。齿轮和铜板共用一条带，供上排生产红瓶。中排直插生产黄带和机械臂，从两端供应下排的绿瓶组装机。两种成品各走一条直带。全厂只有一对地下带，位于铜板入口。
 
-[在线查看](https://factorithm.pages.dev/?example=early-pair) · [蓝图串](docs/examples/early-pair.txt) · [配置](examples/early-pair.json)
+**最小面积 · 64 × 19**　绿瓶组装机从近侧车道取机械臂，向远侧车道放绿瓶。出口用分流器筛出绿瓶。共带节省 49 格传送带，沿线多用 6 对地下带。两张图均每 4 秒各取 10 瓶，10 分钟内各交付 1,500 瓶。
+
+[简化布局](https://factorithm.pages.dev/?example=early-pair-order) · [蓝图串](docs/examples/early-pair-order.txt) · [配置](examples/early-pair-order.json)　｜　[共带进出](https://factorithm.pages.dev/?example=early-pair) · [蓝图串](docs/examples/early-pair.txt) · [配置](examples/early-pair.json)
 
 ### 双车道长排
 
 [![28 台蓝瓶组装机共用一条双车道成品带](docs/examples/science-lines.png)](docs/examples/science-lines.png)
 
-同样的 222 × 71 格场地，选择排布整齐度后，28 台蓝瓶组装机连成一排。原料从两端进入，前 14 台在中点把产品侧装到另一条车道，后 14 台继续向同一条带出料。与[面积优先的方案](https://factorithm.pages.dev/?example=science-75-legendary)相比，最长塔排从 16 座增至 24 座，传送带多用 17 格，管道多用 266 格。
+同样的 222 × 71 格场地，选择设备成排后，28 台蓝瓶组装机连成一排。原料从两端进入，前 14 台在中点把产品侧装到另一条车道，后 14 台继续向同一条带出料。与[面积优先的方案](https://factorithm.pages.dev/?example=science-75-legendary)相比，最长塔排从 16 座增至 24 座，传送带多用 17 格，管道多用 266 格。
 
 [在线查看](https://factorithm.pages.dev/?example=science-lines) · [蓝图串](docs/examples/science-lines.txt) · [配置](examples/science-lines.json)
 

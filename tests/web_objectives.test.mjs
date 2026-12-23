@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { orderSummary, readOrder, writeOrder } from "../web/objectives.js";
 
+test("whole-layout complexity and equipment alignment are separate criteria", () => {
+  const order = ["layout_complexity", "belt_changes", "alignment"];
+  assert.deepEqual(writeOrder(readOrder(order)), order);
+  assert.equal(orderSummary(order), "布局复杂度 › 传送带变化点 › 设备成排分");
+});
+
 test("alignment and each equipment family retain their order and tolerances", () => {
   const keys = [{ alignment: 0.05 }, "row_score", "machine_run_score", "arm_run_score", "beacon_run_score"];
   assert.deepEqual(writeOrder(readOrder(keys)), keys);
