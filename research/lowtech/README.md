@@ -71,3 +71,25 @@ python research/lowtech/references.py output/lowtech/batch/s919/layout.json
 
 - `5a3b1f7` 与 `d56dce2` 使用同一批 36 个种子和默认优化顺序。两组均得到 36 个布局。占地中位数分别为 10134.5 和 9816，带长为 3972 和 3615.5，管长为 698.5 和 670，地下带对数为 162.5 和 147，折返为 425 和 324。32 对布局的带长降低。这里比较生成几何，未对全部种子进行游戏测量。
 - `dba017e` 在 `699aea4` 上加入单带原料从上边或下边进入的几何实验。用 `constraints.side_inputs=true` 启用。同批 36 个种子的带长中位数从 3756 变为 3693.5，占地中位数从 9979.5 变为 10363。该分支只用于几何筛选，标准接口验证仍要求两个相对边上的连续物料分组。
+
+## 共用原料带和相向供料
+
+`streams.py` 从未加插件的三格组装机工序图提取两种原料与两种成品的依赖关系。上排从一条混合带取料。中排由多条直插链组成，下排从两条独立的带上取料。同一种中间品的两处需求可以共用一台设备，条件是产能足够且合并后的直插图是一条简单路径。
+
+`streams.cu` 并行检查链排列、朝向、间隔、落点、取料位置及两条带的方向。若某条带有等产量的 `m` 个供货点和等用量的 `n` 个取料点，在前 `j` 个供货点下游且第 `j + 1` 个供货点上游，最多有 `floor(n × j / m)` 个取料点。GPU 统计中的 `assigned` 含无效槽位，`accepted` 是通过前缀流量和几何初筛的组合数。完整布置还涉及机械臂速度、入口、供电、皮带等级与游戏交付。
+
+```powershell
+cargo build --release --locked --bin factorithm --example floor-model
+$run = 'output/lowtech/streams'
+New-Item -ItemType Directory "$run/base" -Force
+Copy-Item examples/early-pair.json "$run/base/input.json"
+target/release/factorithm.exe generate "$run/base/input.json" -o "$run/base" --threads 2
+python research/lowtech/streams.py --source "$run/base" --model target/release/examples/floor-model.exe --out "$run/gpu" --limit 4
+target/release/factorithm.exe validate "$run/gpu/pattern-00/layout.json" --native --job streams --warmup 1800 --seconds 600 --period 4 -o "$run/measurement"
+```
+
+GPU 实验使用 Python 3.12、NumPy 2.5.5 和 CuPy 14.3.0（CUDA 13）。`study.json` 记录候选的排列、几何参数和蓝图摘要。`design.json` 可序列化为单行 JSON 后输入 `floor-model --compose`。该实验限定黄带进料，使用单处可调间隔。
+
+原生与网页求解器通过前缀约束直接推导下排可用起点的区间，分配链间空隙并按科技计算机械臂负载。该候选与常规排布一起评分。原生求解不依赖 CUDA。
+
+[原生测量记录](stream-runs.csv)对应提交 `b214393` 的独立出货带。以 `examples/early-pair.json` 为基础，将两种产量同设为 `spm`，搜索 2 轮。指定数值的 `level` 对应 `inserter_capacity_level`，其余保持默认。每次预热 1,800 秒，按 `period_s` 取货，记录 600 秒。
