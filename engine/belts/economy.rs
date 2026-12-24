@@ -97,6 +97,41 @@ fn bounds(b: &Board, plan: &Plan, graph: &[Vec<usize>], upstream: bool) -> Vec<f
     total
 }
 
+// Slow segments can queue both lanes behind intermittent pickups. A full
+// incoming lane cannot recover the lost slots upstream of the last tap.
+fn keep_mixed_runs(
+    b: &Board,
+    out: &[Vec<usize>],
+    back: &[Vec<usize>],
+    demand: &[f64],
+    lane: f64,
+    change: &mut [bool],
+) {
+    let mut protected = BTreeSet::new();
+    for (i, e) in b.entities.iter().enumerate() {
+        if demand[i] + EPS < lane
+            || change[i]
+            || !conveyor(e)
+            || (e.cargo.len() < 2 && !e.cargo.iter().any(|s| s.contains('|')))
+        {
+            continue;
+        }
+        let mut prev = i;
+        while let [j] = out[prev][..] {
+            let next = &b.entities[j];
+            if back[j].len() != 1
+                || next.cargo != e.cargo
+                || next.name.ends_with("splitter")
+                || !protected.insert(j)
+            {
+                break;
+            }
+            change[j] = false;
+            prev = j;
+        }
+    }
+}
+
 pub(super) fn size(b: &mut Board, plan: &Plan) {
     let Some(slow) = plan.belts.allowed.secondary() else {
         return;
@@ -145,6 +180,8 @@ pub(super) fn size(b: &mut Board, plan: &Plan) {
             prev = i;
         }
     }
+    let peak = crate::catalog::data().belts[fast.key].speed * 240.;
+    keep_mixed_runs(b, &out, &back, &demand, peak, &mut change);
     for (i, e) in b.entities.iter_mut().enumerate() {
         if !change[i] || e.attrs.get("control_behavior").is_some() {
             continue;
@@ -183,5 +220,33 @@ pub(super) fn size(b: &mut Board, plan: &Plan) {
         for i in ids {
             b.entities[i].name = slow.underground.into();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::E;
+
+    #[test]
+    fn full_mixed_feed_holds_its_speed_until_the_lane_assignment_changes() -> Answer<()> {
+        let mut b = Board::default();
+        for x in 0..5 {
+            let p = P(x, 0);
+            b.belt(p, E)?;
+            b.tag(p, "iron-plate");
+            if x < 4 {
+                b.tag(p, "copper-plate");
+            }
+        }
+        let (out, back) = tracks(&b);
+        let size = |head| {
+            let mut change = vec![false, false, true, true, true];
+            keep_mixed_runs(&b, &out, &back, &[head, 8., 6., 2., 1.], 15., &mut change);
+            change
+        };
+        assert_eq!(size(15.), [false, false, false, false, true]);
+        assert_eq!(size(14.), [false, false, true, true, true]);
+        Ok(())
     }
 }
