@@ -230,6 +230,12 @@ pub(super) fn evaluate(
             }
         }
     }
+    if let Ok(base) = &result {
+        for sibling in super::lines::collectors(job, plan, base) {
+            let other = attempt(&sibling, plan, 0).and_then(&mut validate);
+            result = super::compete(job, plan, result, other, &mut spare);
+        }
+    }
     let mut cached = None;
     let score = |v: &Candidate| -> Answer<Score> {
         let mut metrics = v.metrics.clone();

@@ -498,7 +498,10 @@ fn mount_cells(
     let mut t = Topology::new(g)?;
     t.shelves.clone_from(&frame.order);
     let (mut size, mut offsets) = frame.positions(&t, job, plan, &f)?;
-    if job.floor.contains_key("inlet_faces") || job.floor.contains_key("tighten") {
+    if job.floor.contains_key("inlet_faces")
+        || job.floor.contains_key("tighten")
+        || job.design.contains_key("return_lanes")
+    {
         crate::synthesis::orient_feeds(job, plan, g, &mut offsets)?;
         if job.floor.contains_key("tighten") {
             let variant = setting(job, "tighten", 0usize)?;
@@ -507,6 +510,9 @@ fn mount_cells(
             }
             explore::compaction::apply(g, &frame.order, &mut offsets, &mut size, variant)?;
             explore::manifolds::optimize(g, plan, &offsets, variant % 2)?;
+        }
+        if let Some(value) = job.design.get("return_lanes") {
+            crate::synthesis::returns::apply(g, plan, value)?;
         }
         t = Topology::new(g)?;
         t.shelves.clone_from(&frame.order);

@@ -25,12 +25,44 @@ impl<'a> Shared<'a> {
     ) -> Option<Self> {
         // The second tuple field is the item's motion from the machine to
         // the belt. A perpendicular arm reaches the far side of the belt.
+        Self::checked(
+            heading,
+            material,
+            Lane::at(heading, material.1)?,
+            product,
+            |k| data().belt_rate(k),
+        )
+    }
+
+    pub(crate) fn side_feed(
+        heading: u8,
+        material: (&'a str, u8, f64),
+        product: (&'a str, u8, f64),
+    ) -> Option<Self> {
+        // A whole input belt can feed half a faster local belt.
+        let rate = data().belts[crate::inserters::tiers().primary().key].speed * 480.;
+        Self::checked(
+            heading,
+            material,
+            Lane::deposited(heading, material.1)?,
+            product,
+            |_| rate,
+        )
+    }
+
+    fn checked(
+        heading: u8,
+        material: (&'a str, u8, f64),
+        supply: Lane,
+        product: (&'a str, u8, f64),
+        capacity: impl Fn(&str) -> f64,
+    ) -> Option<Self> {
         let lane = Lane::at(heading, product.1)?;
-        if lane == Lane::at(heading, material.1)? || material.0 == product.0 {
+        if lane == supply || material.0 == product.0 {
             return None;
         }
         for (item, _, rate) in [material, product] {
-            if rate <= 0. || rate > 0.5 * data().belt_rate(item) + EPS {
+            if !rate.is_finite() || rate <= 0. || rate > 0.5 * capacity(item) + EPS {
                 return None;
             }
         }
@@ -117,6 +149,23 @@ mod tests {
                 .unwrap();
                 assert_eq!(Some(shared.lane), Lane::admitted(d, feed, true));
                 assert_ne!(Some(shared.lane), Lane::admitted(d, product, true));
+            }
+        }
+    }
+
+    #[test]
+    fn a_side_feed_and_a_discharge_on_the_same_face_use_opposite_lanes() {
+        let half = data().belts[crate::inserters::tiers().primary().key].speed * 240.;
+        for d in DIRS {
+            for delta in [1, 3] {
+                let side = (d + delta) % 4;
+                let raw = ("coal", side, half);
+                let out = ("plastic-bar", side, half);
+                assert!(Shared::side_feed(d, raw, out).is_some());
+                assert!(Shared::side_feed(d, raw, (out.0, side ^ 2, half)).is_none());
+                assert!(Shared::side_feed(d, raw, (out.0, side, half + 1.)).is_none());
+                assert!(Shared::side_feed(d, (raw.0, side, half + 1.), out).is_none());
+                assert!(Shared::side_feed(d, (raw.0, side, f64::NAN), out).is_none());
             }
         }
     }

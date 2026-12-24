@@ -23,6 +23,7 @@ mod inline;
 mod island;
 mod lower;
 mod plane;
+pub(crate) mod returns;
 mod rows;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use rows::oriented_machine;

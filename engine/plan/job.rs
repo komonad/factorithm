@@ -50,6 +50,7 @@ const DESIGN: &[&str] = &[
     "facing_suppliers",
     "independent_feeds",
     "feed_mode",
+    "return_lanes",
 ];
 const FLOOR: &[&str] = &[
     "contacts",
@@ -906,6 +907,13 @@ impl Job {
             if let Some(k) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
                 return Err(format!("未知布局设置 {k}"));
             }
+        }
+        if self
+            .design
+            .get("return_lanes")
+            .is_some_and(|v| v.as_u64().is_none_or(|n| n > u32::MAX as u64))
+        {
+            return Err("design.return_lanes 需要非负整数".into());
         }
         for (key, value) in &self.layout_search {
             let whole = |low, high| value.as_u64().is_some_and(|n| (low..=high).contains(&n));

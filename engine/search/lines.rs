@@ -202,6 +202,42 @@ pub(super) fn reclaims(before: &Value, after: &Value) -> bool {
         && matches!((before["double_beacon_span"].as_u64(),after["double_beacon_span"].as_u64()),(Some(a),Some(b))if b<a)
 }
 
+pub(super) fn collectors(job: &Job, plan: &Plan, base: &Candidate) -> Vec<Job> {
+    if job.design.contains_key("return_lanes")
+        || base.replay["design"]["shared"] != true
+        || job.constraints.get("max_splitters").is_some_and(|v| v == 0)
+        || job.platform()
+        || !plan.recycle_s.is_empty()
+        || data().heating.contains(&plan.surface)
+    {
+        return vec![];
+    }
+    let Ok(proposal) = resolve(job, &base.replay) else {
+        return vec![];
+    };
+    let Ok(trial) = super::variant(&proposal, 0) else {
+        return vec![];
+    };
+    let p = &*proposal.for_surface(&plan.surface);
+    job.inserters
+        .scope(|| {
+            job.quality.build(job.modules, || {
+                crate::inserters::supply(plan, || {
+                    let demand = design_plan(p, plan);
+                    let graph = synthesis::lower(p, &demand, trial)?;
+                    Ok(synthesis::returns::alternatives(&graph, &demand)
+                        .into_iter()
+                        .map(|changes| {
+                            let mut other = proposal.clone();
+                            other.design.insert("return_lanes".into(), changes);
+                            other
+                        })
+                        .collect())
+                })
+            })
+        })
+        .unwrap_or_default()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
