@@ -9,7 +9,7 @@
 [打开布局对照](https://factorithm.pages.dev/?gallery=layouts)。同组使用相同的产量、原料、设备和科技。尺寸按进深 × 接口宽度排列，不含外侧测试接口。各文件保留自己的种子和轮数。
 
 - **前期 · 黄带炼铁**　[56 × 11](stone-smelting.json) 和 [13 × 60](stone-smelting-depth.json) 都用 52 台石炉和一对地下带。后者从两列石炉之间收走铁板。
-- **中期 · 铜线直插**　[38 × 12](green-circuits.json) 和 [16 × 37](green-circuits-depth.json) 都有 16 只机械臂直接传递铜线。两种朝向的铜板、铁板入口和绿板出口都能接到左右两侧。
+- **中期 · 铜线直插**　[36 × 11](green-circuits.json) 和 [14 × 37](green-circuits-depth.json) 都用 16 只机械臂直接传递铜线。铁板和成品绿板各占一条车道。
 - **中后期 · 三色电路**　[85 × 25](circuit-bus.json) 以横排为主。[36 × 68](circuit-bus-depth.json) 把处理器留在上方，铜线、绿板和红板改用纵排。两座工厂都单独外送三种电路。
 - **后期 · 炼油与铸造**　[68 × 48](circuits-normal.json) 和 [56 × 59](circuits-normal-depth.json) 都从原油和熔融金属起步。限制进深后，带长减少 41 格，管长增加 25 格。
 - **传说 · 六色科技**　[255 × 59](science-legendary.json) 和[三种场地的配置](#在同一六色目标下比较布局)都用 10 级增产科技、传说变电站和最少固体输入带。
@@ -20,6 +20,7 @@
 | --- | --- |
 | [stone-smelting.json](stone-smelting.json) | 石炉、黄爪和黄带，每分钟 900 铁板 |
 | [green-circuits.json](green-circuits.json) | 二级组装机直插铜线，每分钟 600 绿板 |
+| [rocket-90.json](rocket-90.json) | 三级组装机，红带接口。处理器、轻质结构和火箭燃料各 90 件/分，生产建筑占 1,565 格，主体 114 × 36 格 |
 | [science-pair.json](science-pair.json) | 铜铁板输入，红绿科技包各 2,400 个/分 |
 | [circuit-bus.json](circuit-bus.json) | 同时外送绿板、红板和蓝板 |
 | [metallurgy.json](metallurgy.json) | 普通品质设备生产冶金科技包，与双满带方案比较 |

@@ -293,7 +293,7 @@
     ]
   },
   "green-circuits": {
-    "blueprint_sha256": "a1960224d2933c6e5920a27ad03c3e057f8d7ab42b40e7fd07c9bea64cd17d60",
+    "blueprint_sha256": "a727dcf06133fc6f62f6bc80e85febc16889157179ade59192567e43fea3e4e2",
     "levels": {
       "low-density-structure": 0,
       "plastic-bar": 0,
@@ -316,7 +316,7 @@
     ]
   },
   "green-circuits-depth": {
-    "blueprint_sha256": "b28cf5c63ae3124d26b634ebdd8d4ad0b0ce0a1e96e0db02f88c8c855e6ec719",
+    "blueprint_sha256": "9209da052d3c5bacb3f580f5cfa712acc2e1306df69e9d423890e023dbc8095b",
     "levels": {
       "low-density-structure": 0,
       "plastic-bar": 0,
@@ -458,7 +458,7 @@
     ]
   },
   "plates-six-45": {
-    "blueprint_sha256": "98b6825464ff84b5224c41d861b051dc778846fd20c29196fee46ff7aa34d08d",
+    "blueprint_sha256": "555f17f7e6820c9d5717c622dbb94fe99b277d2918641fdd3adc47917579f7d9",
     "levels": {
       "asteroid": 0,
       "low-density-structure": 0,
@@ -486,7 +486,7 @@
         "product": "chemical-science-pack",
         "target": 0.75,
         "minimum": 0,
-        "total": 2702,
+        "total": 2698,
         "withdrawn": 2700
       },
       {
@@ -507,7 +507,7 @@
         "product": "production-science-pack",
         "target": 0.75,
         "minimum": 0,
-        "total": 2838,
+        "total": 2830,
         "withdrawn": 2700
       },
       {
@@ -516,6 +516,47 @@
         "minimum": 0,
         "total": 2697,
         "withdrawn": 2700
+      }
+    ]
+  },
+  "rocket-90": {
+    "blueprint_sha256": "4e1a43d4e0e520cd784817a8c343b92156e0c62eb3dda2f13abb201552098d9b",
+    "levels": {
+      "asteroid": 0,
+      "low-density-structure": 0,
+      "plastic-bar": 0,
+      "processing-unit": 0,
+      "rocket-fuel": 0,
+      "rocket-part": 0,
+      "scrap-recycling": 0,
+      "steel-plate": 0
+    },
+    "game": "2.1.28",
+    "mode": "demand",
+    "warmup_s": 1800,
+    "window_s": 1200,
+    "period_s": 4,
+    "products": [
+      {
+        "product": "low-density-structure",
+        "target": 1.5,
+        "minimum": 0,
+        "total": 1800,
+        "withdrawn": 1800
+      },
+      {
+        "product": "processing-unit",
+        "target": 1.5,
+        "minimum": 0,
+        "total": 1800,
+        "withdrawn": 1800
+      },
+      {
+        "product": "rocket-fuel",
+        "target": 1.5,
+        "minimum": 0,
+        "total": 1800,
+        "withdrawn": 1800
       }
     ]
   },

@@ -8,6 +8,7 @@ import { recyclerDrop } from "../web/preview.js";
 const site = "dist/web/";
 const read = (path) => readFileSync(site + path, "utf8");
 const manifest = JSON.parse(read("version.json"));
+const producers = new Set(Object.keys(JSON.parse(readFileSync("resources/rules.json", "utf8")).machines));
 const cargo = readFileSync("Cargo.toml", "utf8");
 const version = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 assert.ok(version);
@@ -145,6 +146,11 @@ for (const { id, result, config, evidence } of examples) {
     assert.ok(Math.abs(withdrawn - target * record.window_s) < 1e-6, id + " " + product);
   }
   const plant = result.layout.entities.filter((e) => !e[5].startsWith("ee-"));
+  const machines = plant.filter((e) => e[6] || producers.has(e[5]));
+  const tiles = machines.reduce((sum, e) => sum + e[2] * e[3], 0);
+  assert.equal(result.metrics.machines, machines.length, id);
+  assert.equal(result.metrics.machine_tiles, tiles, id);
+  assert.ok(Math.abs(result.metrics.machine_occupancy - tiles / result.metrics.area) < 1e-12, id);
   const body = plant.filter((e) => !e[5].endsWith("electric-pole") && e[5] !== "substation");
   assert.deepEqual(bounds(plant), bounds(body), id + " · pole beyond production footprint");
 }
