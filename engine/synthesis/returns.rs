@@ -129,6 +129,7 @@ impl<'a> Row<'a> {
         port: usize,
         hand: &Entity,
         d: u8,
+        filter: Filter,
     ) -> Option<Cell> {
         let c = original;
         let b = &c.board;
@@ -192,6 +193,10 @@ impl<'a> Row<'a> {
             return None;
         }
         let qty = self.product.rate * op.inputs.get(material)? / op.outputs.get(item)?;
+        if op.inputs.contains_key(item) {
+            return None;
+        }
+        let automatic = data().machines.get(&op.machine)?.automatic;
         let rate = input.map_or(qty, |i| c.inputs[i].rate);
         let shared = Shared::side_feed(
             d,
@@ -232,7 +237,10 @@ impl<'a> Row<'a> {
             if along(p - line, toward) != 0 || !occupied.insert(p) {
                 return None;
             }
-            if e.name == LONG {
+            if !automatic && e.name != LONG {
+                continue;
+            }
+            let mut short = if e.name == LONG {
                 let kind = inserters::pickup();
                 if kind == STACK
                     || !inserters::allowed(kind)
@@ -240,11 +248,22 @@ impl<'a> Row<'a> {
                 {
                     return None;
                 }
-                removed.insert(e.pos);
-                let mut short = Entity::new(kind, e.pos, e.d, json!({}));
-                short.cargo = e.cargo.clone();
-                relocated.push(short);
+                let mut replacement = Entity::new(kind, e.pos, e.d, json!({}));
+                replacement.cargo = e.cargo.clone();
+                replacement
+            } else {
+                e.clone()
+            };
+            // An automatic machine can accept the downstream product as a
+            // new recipe input even when the two lanes stay separated.
+            if automatic {
+                short.attrs["use_filters"] = json!(true);
+                short.attrs["filter_mode"] = json!("whitelist");
+                short.attrs["filters"] =
+                    json!([{"index":1,"name":material,"quality":"normal","comparator":"="}]);
             }
+            removed.insert(e.pos);
+            relocated.push(short);
         }
         let first = *occupied.iter().min_by_key(|&&p| along(p, d))?;
         let last = *occupied.iter().max_by_key(|&&p| along(p, d))?;
@@ -331,16 +350,23 @@ impl<'a> Row<'a> {
             }
         }
         let end = last.step(d, 1);
-        let closed = end.step(toward, -1).step(d, 1);
-        if b.get(closed).is_some()
-            || b.reserved.contains(&end)
-            || b.reserved.contains(&end.step(toward, -1))
-            || b.reserved.contains(&end.step(d, 1))
-        {
+        if b.reserved.contains(&end) {
             return None;
         }
-        b.reserved.insert(closed);
-        let meter = shared.separate(b, end, Filter::Splitter)?;
+        if filter == Filter::Splitter {
+            let closed = end.step(toward, -1).step(d, 1);
+            if b.get(closed).is_some()
+                || b.reserved.contains(&end.step(toward, -1))
+                || b.reserved.contains(&end.step(d, 1))
+            {
+                return None;
+            }
+            b.reserved.insert(closed);
+        }
+        let meter = shared.separate(b, end, filter)?;
+        if filter == Filter::Entrance {
+            b.check_belt_spans().ok()?;
+        }
         c.outputs[port].pin = Pin::new(meter, d);
         if b.get(meter.step(d, 1)).is_some() || b.reserved.contains(&meter.step(d, 1)) {
             return None;
@@ -348,16 +374,14 @@ impl<'a> Row<'a> {
         let belts = |b: &Board| {
             b.entities
                 .iter()
-                .map(|e| {
-                    if e.name == TURBO {
-                        1
-                    } else if e.name.ends_with("splitter") {
-                        2
-                    } else {
-                        0
-                    }
-                })
-                .sum::<usize>()
+                .filter(|e| BeltTier::component(&e.name).is_some())
+                .map(|e| e.size.area())
+                .sum::<i32>()
+                + b.tunnels
+                    .iter()
+                    .filter(|t| t.layer != 3)
+                    .map(|t| t.a.distance(t.b) - 1)
+                    .sum::<i32>()
         };
         if belts(b) >= belts(&original.board) {
             return None;
@@ -501,7 +525,7 @@ fn bridge(c: &mut Cell, suppliers: &[&Entity], first: P, d: u8, toward: u8, k: &
     Some(first.step(d, -1))
 }
 
-fn folded(cell: &Cell, plan: &Plan, port: usize, reverse: bool) -> Option<Cell> {
+fn folded(cell: &Cell, plan: &Plan, port: usize, reverse: bool, filter: Filter) -> Option<Cell> {
     let b = &cell.board;
     if !b.wires.is_empty() || !b.tails.is_empty() {
         return None;
@@ -510,11 +534,11 @@ fn folded(cell: &Cell, plan: &Plan, port: usize, reverse: bool) -> Option<Cell> 
     let d = row.product.pin.d ^ if reverse { 2 } else { 0 };
     row.inputs(b)
         .into_iter()
-        .filter_map(|hand| row.fold(cell, plan, port, hand, d))
+        .filter_map(|hand| row.fold(cell, plan, port, hand, d, filter))
         .min_by_key(|v| v.board.entities.len())
 }
 
-fn changes(cell: &Cell, plan: &Plan) -> Option<(i64, Cell)> {
+fn changes(cell: &Cell, plan: &Plan, filter: Filter) -> Option<(i64, Cell)> {
     let mut edited = None;
     let mut score = 0;
     for i in 0..cell.outputs.len() {
@@ -522,7 +546,7 @@ fn changes(cell: &Cell, plan: &Plan) -> Option<(i64, Cell)> {
         let best = [false, true]
             .into_iter()
             .filter_map(|rev| {
-                let next = folded(current, plan, i, rev)?;
+                let next = folded(current, plan, i, rev, filter)?;
                 let a = current;
                 let z = &next;
                 // Moving a distant supply entry can consume the entire saving
@@ -547,30 +571,60 @@ fn changes(cell: &Cell, plan: &Plan) -> Option<(i64, Cell)> {
 
 // The count determines the routing budget. Placement can reverse a row or
 // change a contact, so only the mounted geometry determines which ones fit.
-pub(crate) fn alternatives(g: &Graph, plan: &Plan) -> Vec<Value> {
+pub(crate) fn alternatives(g: &Graph, plan: &Plan, filter: Filter) -> Vec<Value> {
     let n = g
         .blocks
         .iter()
-        .filter(|b| b.banks.is_none() && changes(&b.cell, plan).is_some())
+        .filter(|b| b.banks.is_none() && changes(&b.cell, plan, filter).is_some())
         .count();
     (1..=n)
         .filter(|k| k.is_power_of_two() || *k == n)
-        .map(|k| json!(k))
+        .map(|k| json!({"count":k,"filter":filter}))
         .collect()
 }
 
-pub(crate) fn independent(cells: &[Cell], plan: &Plan) -> Option<Vec<Cell>> {
+pub(crate) fn independent(cells: &[Cell], plan: &Plan, filter: Filter) -> Option<Vec<Cell>> {
     let mut replacement = None;
     for (i, cell) in cells.iter().enumerate() {
-        if let Some((_, next)) = changes(cell, plan) {
+        if let Some((_, next)) = changes(cell, plan, filter) {
             replacement.get_or_insert_with(|| cells.to_vec())[i] = next;
         }
     }
     replacement
 }
 
+pub(crate) fn filters(job: &crate::plan::Job) -> impl Iterator<Item = Filter> + '_ {
+    [Filter::Splitter, Filter::Entrance]
+        .into_iter()
+        .filter(|&f| {
+            let cap = match f {
+                Filter::Splitter => "max_splitters",
+                Filter::Entrance => "max_underground_pairs",
+            };
+            job.constraints.get(cap).is_none_or(|n| n != 0)
+        })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Selection {
+    pub(crate) count: u32,
+    filter: Filter,
+}
+
+pub(crate) fn selection(value: &Value) -> Answer<Selection> {
+    if let Some(n) = value.as_u64().and_then(|v| u32::try_from(v).ok()) {
+        return Ok(Selection {
+            count: n,
+            filter: Filter::Splitter,
+        });
+    }
+    serde_json::from_value(value.clone()).map_err(|_| "共带生产单元数或分离方式无效".into())
+}
+
 pub(crate) fn apply(g: &mut Graph, plan: &Plan, value: &Value) -> Answer<()> {
-    let count: usize = serde_json::from_value(value.clone()).map_err(|_| "共带生产单元数无效")?;
+    let Selection { count, filter } = selection(value)?;
+    let count = count as usize;
     let mut gains = g
         .blocks
         .iter()
@@ -579,7 +633,7 @@ pub(crate) fn apply(g: &mut Graph, plan: &Plan, value: &Value) -> Answer<()> {
             if b.banks.is_some() {
                 return None;
             }
-            let (score, next) = changes(&b.cell, plan)?;
+            let (score, next) = changes(&b.cell, plan, filter)?;
             Some((std::cmp::Reverse(score), i, next))
         })
         .collect::<Vec<_>>();

@@ -3,7 +3,8 @@
 //! on the product lane.
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Filter {
     Splitter,
     Entrance,
@@ -74,8 +75,8 @@ impl<'a> Shared<'a> {
         })
     }
 
-    /// The side opposite the selected lane supplies a real transverse
-    /// crossing for the tunnel, or a closed reject output for a splitter.
+    /// The uncovered side of the entrance admits the far lane. An
+    /// underground exit must clear the row and leave room to turn.
     pub(crate) fn separate(&self, b: &mut Board, p: P, filter: Filter) -> Option<P> {
         let d = self.heading;
         let side = (d + if self.lane == Lane::Left { 1 } else { 3 }) % 4;
@@ -107,16 +108,21 @@ impl<'a> Shared<'a> {
                 p.step(d, 1)
             }
             Filter::Entrance => {
-                if Lane::admitted(d, side, true) != Some(self.lane)
-                    || !b
-                        .get(neighbor)
-                        .is_some_and(|e| e.name == TURBO && e.d == d ^ 2)
-                {
+                if Lane::admitted(d, side, true) != Some(self.lane) {
                     return None;
                 }
-                let exit = p.step(side, 2);
-                b.underground(p, exit, side, BeltTier::by_name(TURBO)?.layer)
-                    .ok()?;
+                let tier = BeltTier::by_name(TURBO)?;
+                let free = |q| b.get(q).is_none() && !b.reserved.contains(&q);
+                let span = (2..=tier.routing_reach()).find(|&n| {
+                    let exit = p.step(side, n);
+                    let turn = exit.step(side, 1);
+                    free(exit)
+                        && free(turn)
+                        && free(turn.step(d, 1))
+                        && (1..n).any(|i| b.get(p.step(side, i)).is_some())
+                })?;
+                let exit = p.step(side, span);
+                b.underground(p, exit, side, tier.layer).ok()?;
                 b.tag(p, self.product);
                 b.tag(exit, self.product);
                 let turn = exit.step(side, 1);

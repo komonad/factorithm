@@ -359,21 +359,22 @@ fn independent(job: &Job, plan: &Plan, trial: usize, area_limit: Option<u64>) ->
     if job.floor.contains_key("row_counts") {
         return fused.ok_or_else(|| "指定的生产排未能接通带道和电网".to_owned());
     }
-    let alternate = if !data().heating.contains(&plan.surface)
+    let alternatives = if !data().heating.contains(&plan.surface)
         && !job.platform()
-        && !job.constraints.get("max_splitters").is_some_and(|v| v == 0)
-        && job.design.get("return_lanes").is_none_or(|v| v != 0)
+        && !job.design.contains_key("return_lanes")
     {
-        crate::synthesis::returns::independent(&cells, plan)
+        crate::synthesis::returns::filters(job)
+            .filter_map(|f| crate::synthesis::returns::independent(&cells, plan, f))
+            .collect::<Vec<_>>()
     } else {
-        None
+        Vec::new()
     };
     let solve = |rows: Vec<cell::Cell>| {
         let draft = floor::place(job, plan, &rows, trial)?;
         finish(job, plan, trial, rows, draft, false)
     };
     let mut ordinary = solve(cells);
-    if let Some(rows) = alternate {
+    for rows in alternatives {
         ordinary = choose(job, plan, ordinary, solve(rows));
     }
     if let Some(candidate) = fused {

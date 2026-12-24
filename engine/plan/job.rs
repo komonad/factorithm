@@ -908,12 +908,8 @@ impl Job {
                 return Err(format!("未知布局设置 {k}"));
             }
         }
-        if self
-            .design
-            .get("return_lanes")
-            .is_some_and(|v| v.as_u64().is_none_or(|n| n > u32::MAX as u64))
-        {
-            return Err("design.return_lanes 需要非负整数".into());
+        if let Some(v) = self.design.get("return_lanes") {
+            crate::synthesis::returns::selection(v)?;
         }
         for (key, value) in &self.layout_search {
             let whole = |low, high| value.as_u64().is_some_and(|n| (low..=high).contains(&n));

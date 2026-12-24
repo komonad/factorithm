@@ -205,7 +205,7 @@ pub(super) fn reclaims(before: &Value, after: &Value) -> bool {
 pub(super) fn collectors(job: &Job, plan: &Plan, base: &Candidate) -> Vec<Job> {
     if job.design.contains_key("return_lanes")
         || base.replay["design"]["shared"] != true
-        || job.constraints.get("max_splitters").is_some_and(|v| v == 0)
+        || synthesis::returns::filters(job).next().is_none()
         || job.platform()
         || !plan.recycle_s.is_empty()
         || data().heating.contains(&plan.surface)
@@ -225,8 +225,10 @@ pub(super) fn collectors(job: &Job, plan: &Plan, base: &Candidate) -> Vec<Job> {
                 crate::inserters::supply(plan, || {
                     let demand = design_plan(p, plan);
                     let graph = synthesis::lower(p, &demand, trial)?;
-                    Ok(synthesis::returns::alternatives(&graph, &demand)
-                        .into_iter()
+                    Ok(synthesis::returns::filters(job)
+                        .flat_map(|filter| {
+                            synthesis::returns::alternatives(&graph, &demand, filter)
+                        })
                         .map(|changes| {
                             let mut other = proposal.clone();
                             other.design.insert("return_lanes".into(), changes);
