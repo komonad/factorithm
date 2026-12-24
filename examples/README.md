@@ -20,7 +20,7 @@
 | --- | --- |
 | [stone-smelting.json](stone-smelting.json) | 石炉、黄爪和黄带，每分钟 900 铁板 |
 | [green-circuits.json](green-circuits.json) | 二级组装机直插铜线，每分钟 600 绿板 |
-| [rocket-90.json](rocket-90.json) | 三级组装机，红带接口。处理器、轻质结构和火箭燃料各 90 件/分，生产建筑占 1,565 格，主体 114 × 36 格 |
+| [rocket-90.json](rocket-90.json) | 三级组装机，红带接口。处理器、轻质结构和火箭燃料各 90 件/分，生产建筑占 1,565 格，主体 114 × 35 格 |
 | [science-pair.json](science-pair.json) | 铜铁板输入，红绿科技包各 2,400 个/分 |
 | [circuit-bus.json](circuit-bus.json) | 同时外送绿板、红板和蓝板 |
 | [metallurgy.json](metallurgy.json) | 普通品质设备生产冶金科技包，与双满带方案比较 |

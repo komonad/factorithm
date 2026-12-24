@@ -520,7 +520,7 @@
     ]
   },
   "rocket-90": {
-    "blueprint_sha256": "4e1a43d4e0e520cd784817a8c343b92156e0c62eb3dda2f13abb201552098d9b",
+    "blueprint_sha256": "90228bd50ea3337f5ca77a94f2bad0b21db8057c7a0681d4011ef56c1a63a79d",
     "levels": {
       "asteroid": 0,
       "low-density-structure": 0,

@@ -369,6 +369,16 @@ struct Offer {
 }
 
 impl Offer {
+    fn accumulate(&mut self, ids: &[usize], previous: &Refit) {
+        let [x, y] = previous.shrink;
+        self.shrink = self.shrink + P(x, y);
+        for &(id, u, v) in &previous.moves {
+            if let Some(i) = ids.iter().position(|&k| k == id) {
+                self.shifts[i] = self.shifts[i] + P(u, v);
+            }
+        }
+    }
+
     fn setting(&self, ids: &[usize]) -> Value {
         let moves = ids
             .iter()
@@ -408,17 +418,57 @@ fn frames(parts: &[Shape], size: P) -> Vec<P> {
     sizes
 }
 
-fn shortlist(g: &Graph, frame: &Outline, size: P, at: &[P], seed: u32) -> Vec<Offer> {
+fn neighbors(table: &Table, seed: u32, budget: usize) -> Vec<Offer> {
+    let mut offers = Vec::new();
+    let steps = [P(0, 1), P(1, 0), P(1, 1), P(0, 2), P(2, 0)];
+    for (index, step) in steps.into_iter().enumerate() {
+        let mut moves = BTreeMap::new();
+        for k in (index..budget * 2).step_by(steps.len()) {
+            if let Some(v) = table.propose(step, k as u32, seed) {
+                moves.entry(v.shifts.clone()).or_insert(v);
+            }
+        }
+        let mut variants = moves.into_values().map(|off| (0, off)).collect::<Vec<_>>();
+        for i in 0..12 {
+            let (a, b, c) = [(2, 1, 1), (7, 1, 4), (1, 3, 45), (0, 2, 0), (1, 1, 8)][i % 5];
+            let Some((id, _)) = variants
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (repeat, v))| v.access * a + v.wire * b + v.motion * c + repeat)
+            else {
+                break;
+            };
+            let (_, next) = variants.swap_remove(id);
+            for (extra, other) in &mut variants {
+                let d: i32 = other
+                    .shifts
+                    .iter()
+                    .zip(&next.shifts)
+                    .map(|(x, &y)| x.distance(y))
+                    .sum();
+                *extra += 10 * (15 - d).max(0);
+            }
+            offers.push((i, next));
+        }
+    }
+    offers.sort_by_key(|(i, _)| *i);
+    offers.into_iter().map(|(_, v)| v).collect()
+}
+
+fn shortlist(g: &Graph, frame: &Outline, size: P, at: &[P], seed: u32, refine: bool) -> Vec<Offer> {
     let Some(table) = Table::new(g, frame, size, at) else {
         return vec![];
     };
+    let n = table.parts.len();
+    let budget = (480000usize / (n * n)).clamp(512, 6144);
+    if refine {
+        return neighbors(&table, seed, budget);
+    }
     let options = frames(&table.parts, size);
     if options.is_empty() {
         return vec![];
     }
-    let n = table.parts.len();
     let mut kept = BTreeMap::<P, Vec<(i32, Offer)>>::new();
-    let budget = (480000usize / (n * n)).clamp(512, 6144);
     for sample in 0..budget {
         let shrink = options[sample % options.len()];
         let Some(candidate) = table.propose(shrink, sample as u32, seed) else {
@@ -462,7 +512,11 @@ fn generate(job: &Job, demand: &Plan, trial: usize, seed: u32) -> Answer<Vec<Job
     let mut resolved = graph.clone();
     let (size, at) = frame.arrange(job, demand, &mut resolved, &f)?;
     let mut cfg = job.clone();
-    if seed.is_multiple_of(2) {
+    let parent = job
+        .floor
+        .get("refit")
+        .and_then(|v| serde_json::from_value::<Refit>(v.clone()).ok());
+    if parent.is_none() && seed.is_multiple_of(2) {
         use crate::synthesis::returns;
         if let Some(change) = returns::filters(job).find_map(|f| {
             returns::alternatives(&resolved, demand, f)
@@ -473,11 +527,13 @@ fn generate(job: &Job, demand: &Plan, trial: usize, seed: u32) -> Answer<Vec<Job
             cfg.design.insert("return_lanes".into(), change);
         }
     }
-    let proposals = shortlist(&resolved, &frame, size, &at, seed);
+    let proposals = shortlist(&resolved, &frame, size, &at, seed, parent.is_some());
     let mut quota = BTreeMap::<P, usize>::new();
     let mut results = Vec::new();
-    for change in proposals.into_iter().take(128) {
-        if quota.get(&change.shrink).copied().unwrap_or_default() >= 2 {
+    for mut change in proposals.into_iter().take(128) {
+        if let Some(old) = &parent {
+            change.accumulate(&frame.order, old);
+        } else if quota.get(&change.shrink).copied().unwrap_or_default() >= 2 {
             continue;
         }
         let mut alt = cfg.clone();
@@ -505,7 +561,10 @@ fn generate(job: &Job, demand: &Plan, trial: usize, seed: u32) -> Answer<Vec<Job
             continue;
         };
         *quota.entry(change.shrink).or_default() += 1;
-        let rank = p.size.area() + 31 * hot as i32 + change.access / 15;
+        let rank = p.size.area()
+            + 31 * hot as i32
+            + change.access / 15
+            + if parent.is_some() { change.wire / 5 } else { 0 };
         results.push((rank, alt));
         if results.len() >= 44 {
             break;
@@ -548,6 +607,33 @@ mod tests {
             hi,
             terminal_edges: [1; 2],
         }
+    }
+
+    #[test]
+    fn replay_composes_relative_moves_by_block_identity() {
+        let original = Refit {
+            shrink: [3, 1],
+            moves: vec![(4, 1, 0), (1, -1, 4)],
+        };
+        let order = [1, 5, 4];
+        let mut delta = Offer {
+            wire: 0,
+            access: 0,
+            motion: 0,
+            shrink: P(1, 2),
+            shifts: vec![P(1, -4), P(0, 2), P(1, 1)],
+        };
+        let start = P(22, 24);
+        let mut at = vec![P(10, 10); 6];
+        let step: Refit = serde_json::from_value(delta.setting(&order)).unwrap();
+        let mid = original.apply(start, &order, &mut at).unwrap();
+        let end = step.apply(mid, &order, &mut at).unwrap();
+        delta.accumulate(&order, &original);
+        let replay: Refit = serde_json::from_value(delta.setting(&order)).unwrap();
+        let mut flat = vec![P(10, 10); 6];
+        assert_eq!(replay.apply(start, &order, &mut flat).unwrap(), end);
+        assert_eq!(flat, at);
+        assert_eq!(replay.moves, vec![(5, 0, 2), (4, 2, 1)]);
     }
 
     #[test]

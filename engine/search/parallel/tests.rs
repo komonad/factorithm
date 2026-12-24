@@ -172,6 +172,7 @@ fn dependent() -> Outcome {
         alternative: None,
         result: Err("area exceeded".into()),
         next: Some(Pending {
+            refit: None,
             area: 140,
             replay: json!({"design":{},"floor":{"gap":5,"seed":9007199254740993_u64},"allocation":{}}),
             movement: Refinement::Contract {

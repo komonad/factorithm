@@ -202,7 +202,7 @@ pub(super) fn reclaims(before: &Value, after: &Value) -> bool {
         && matches!((before["double_beacon_span"].as_u64(),after["double_beacon_span"].as_u64()),(Some(a),Some(b))if b<a)
 }
 
-pub(super) fn density(job: &Job, plan: &Plan, base: &Candidate, round: usize) -> Vec<Job> {
+pub(super) fn density(job: &Job, plan: &Plan, replay: &Value, round: usize) -> Vec<Job> {
     if !job.machine_density()
         || job.beacons
         || job.platform()
@@ -212,11 +212,11 @@ pub(super) fn density(job: &Job, plan: &Plan, base: &Candidate, round: usize) ->
         || !job.layout_search.is_empty()
         || !plan.recycle_s.is_empty()
         || data().heating.contains(&plan.surface)
-        || base.replay["design"]["shared"] != true
+        || replay["design"]["shared"] != true
     {
         return Vec::new();
     }
-    let Ok(mut cfg) = resolve(job, &base.replay) else {
+    let Ok(mut cfg) = resolve(job, replay) else {
         return Vec::new();
     };
     if !cfg.floor.contains_key("crop")
@@ -228,7 +228,10 @@ pub(super) fn density(job: &Job, plan: &Plan, base: &Candidate, round: usize) ->
     let Ok(trial) = super::variant(&cfg, 0) else {
         return Vec::new();
     };
-    cfg.floor.remove("refit");
+    let seed = job.seed.wrapping_add(round as u32);
+    if cfg.floor.contains_key("refit") {
+        return crate::placement::density::proposals(&cfg, plan, trial, seed);
+    }
     // An exported intermediate and the consumers behind its split need
     // headroom to replenish independent buffers between withdrawals.
     if !plan
@@ -239,7 +242,7 @@ pub(super) fn density(job: &Job, plan: &Plan, base: &Candidate, round: usize) ->
         cfg.design.insert("reserve".into(), json!(0.));
     }
     cfg.design.insert("return_lanes".into(), json!(0));
-    crate::placement::density::proposals(&cfg, plan, trial, job.seed.wrapping_add(round as u32))
+    crate::placement::density::proposals(&cfg, plan, trial, seed)
 }
 
 pub(super) fn collectors(job: &Job, plan: &Plan, base: &Candidate) -> Vec<Job> {

@@ -17,6 +17,8 @@ python research/density/search.py --case six-75 --attempts 1 --exe target/releas
 
 原生与浏览器求解器使用相同的 `machine_occupancy` 目标。它按生产建筑的实际占地格数除以主体外框面积排序。对无塔联合布局，求解器同时移动多个生产区，预计算每对生产区在各相对位移上的碰撞和接口占用，再用短程布线比较候选的冲突数。完整布线和约束检查通过后才参与最终排序。
 
+后续轮次会保留能够布通的平移方案，与行距、裁边等调整分别推进。每次平移以当前布局为基准，回放记录把同一生产区的位移累加到初始坐标。使用[火箭三件套](../../examples/rocket-90.json)的种子 4，分别设置 1、2、3 轮，三个结果是 114 × 36、115 × 35、114 × 35。三张图均有 1,565 格生产建筑，占地率为 38.13%、38.88%、39.22%。第二轮带长 1,247 格，第三轮为 1,287 格。
+
 [五组对照](footprint.csv)在同一组原料、设备、种子和 5 轮预算下，分别选择面积和生产建筑占地率。目标会影响候选的生成，每轮计算量也会不同。测试使用 Factorio 2.1.28，预热 1,800 秒，每 4 秒取货一次，测量 1,200 秒。占地率单独衡量生产建筑的密度。蓝紫科技的最大空矩形从 108 格增至 360 格，红蓝电路的带长从 2,540 格增至 2,637 格。
 
 ```powershell
@@ -34,12 +36,14 @@ python research/density/compare.py --pair "火箭三件套" output/density/area/
 `--relax` 从原生解的实际生产区坐标出发。每个 CUDA 线程维护一套完整位移，按轮次改变更新顺序，允许中间步骤发生重叠。预计算表包含实体、保留格、进出口接近格和流体接口附近的空间。一次可处理 2 至 32 个生产区，各区沿每个轴最多平移 11 格。几何筛选通过后，`floor-model --probe` 对每组位移重新安装供料网络并估计布线冲突。完整布线、供电和产能检查仍由原生求解器完成。网页无需 CUDA。
 
 ```powershell
-python research/density/search.py --input examples/rocket-90.json --exe target/release/factorithm.exe --model target/release/examples/floor-model.exe --run output/density/rocket-relax --rank machine_occupancy --relax --samples 1048576 --shrink 1 1 --keep 168 --top 16 --workers 7 --generations 1 --verify
+python research/density/search.py --input examples/rocket-90.json --attempts 1 --exe target/release/factorithm.exe --model target/release/examples/floor-model.exe --run output/density/rocket-relax --rank machine_occupancy --relax --samples 1048576 --shrink 1 1 --keep 168 --top 16 --workers 7 --generations 1 --verify
 $env:FACTORITHM_CUDA_TEST = '1'
 python -m unittest discover -s research/density
 ```
 
 火箭三件套每种每分钟 90 件。基准解为 114 × 36 格，1,565 格生产建筑。上述任务在 RTX 5090 上有 1,032,785 个样本通过占用检查，168 个进入预检，16 个尝试完整布线，2 个生成蓝图。实测胜者为 114 × 35 格，占地率 39.22%，带长 1,239 格，管长 875 格。蓝图 SHA-256 为 `284946d563d76aa7b7cd00b3fd390601a705dd6f3e31a0c65f3d411638854844`。裁边发生在布线前，最终外框还会受到接口位置和边缘清理的影响。
+
+把起点改为原生第 3 轮，用 `--attempts 3 --shrink 1 0 --keep 220` 替换对应参数并使用新的 `--run` 目录，得到 113 × 35 格，占地率 39.57%，带长 1,336 格，管长 929 格。蓝图 SHA-256 为 `742daab7efe3ec2e810fde097192c85e6ed958b8caedd0a74ca84f609e0c801d`。两张图在 1,200 秒内每种取足 1,800 件，峰值欠货为零。各自的搜索只覆盖给定生产区划分和位移范围。
 
 ## 数据与边界
 

@@ -55,7 +55,7 @@
   "objective": "machine_occupancy",
   "seed": 4,
   "keep": 1,
-  "attempts": 1,
+  "attempts": 3,
   "period": 4,
   "warmup": 1800,
   "seconds": 1200,

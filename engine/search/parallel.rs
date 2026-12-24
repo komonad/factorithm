@@ -125,29 +125,43 @@ pub(super) fn evaluate(
             next = Some(Pending {
                 replay,
                 movement,
+                refit: None,
                 area: v.metrics["area"].as_u64().ok_or("候选缺少面积")?,
             });
         }
-        let offers = super::lines::density(job, plan, &v, trial / plans.len());
-        let mut current = validate(v);
-        for cfg in offers {
-            let mut candidate = attempt(&cfg, plan, 0);
-            if let Ok(ref mut c) = candidate {
-                c.trial = trial;
-            }
-            current = super::choose(job, plan, current, candidate.and_then(&mut validate));
-        }
-        current
+        Ok(v)
     };
-    let mut result = run();
+    let raw = run();
+    let incumbent = parent.and_then(|p| p.refit.as_ref());
+    let offers = incumbent
+        .or_else(|| raw.as_ref().ok().map(|v| &v.replay))
+        .map(|replay| super::lines::density(job, plan, replay, trial / plans.len()))
+        .unwrap_or_default();
+    let mut compact = None;
+    for cfg in offers {
+        if let Ok(mut candidate) = attempt(&cfg, plan, 0) {
+            candidate.trial = trial;
+            compact = match compact {
+                None => Some(candidate),
+                Some(previous) => super::choose(job, plan, Ok(previous), Ok(candidate)).ok(),
+            };
+        }
+    }
+    let closest = compact.as_ref().map(|v| v.replay.clone());
+    let mut result = match compact {
+        Some(v) => super::choose(job, plan, raw, Ok(v)),
+        None => raw,
+    }
+    .and_then(&mut validate);
     if let Some(p) = parent.filter(|p| {
-        result
-            .as_ref()
-            .ok()
-            .is_none_or(|s| s.metrics["area"].as_u64().is_none_or(|v| v >= p.area))
+        (closest.is_some() && next.is_none())
+            || result
+                .as_ref()
+                .ok()
+                .is_none_or(|s| s.metrics["area"].as_u64().is_none_or(|v| v >= p.area))
     }) {
-        // Preserve a descendant which can still bring an oversized outline
-        // inside its limits. Otherwise explore a sibling of the failed move.
+        // A completed strip edit can still have an active translation
+        // frontier. Its sibling keeps that frontier on the same branch.
         if let Some(movement) = p.movement.sibling().filter(|_| {
             !matches!(
                 next.as_ref().map(|n| &n.movement),
@@ -157,9 +171,15 @@ pub(super) fn evaluate(
             next = Some(Pending {
                 movement,
                 replay: p.replay.clone(),
+                refit: None,
                 area: p.area,
             });
         }
+    }
+    // Keep the compacted floor separate from the strip contraction. A
+    // filtered candidate can cross a density floor in a subsequent round.
+    if let Some(child) = &mut next {
+        child.refit = closest.or_else(|| incumbent.cloned());
     }
     // A new floor competes for this trial without replacing the parent of
     // the strip refinement chain. Its descendants remain budget independent.

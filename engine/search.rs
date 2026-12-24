@@ -907,6 +907,8 @@ struct Pending {
     replay: Value,
     movement: Refinement,
     area: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refit: Option<Value>,
 }
 
 fn resolve(base: &Job, replay: &Value) -> Answer<Job> {
