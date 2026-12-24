@@ -31,6 +31,10 @@ foreach ($goal in 'area','machine_occupancy') {
 python research/density/compare.py --pair "火箭三件套" output/density/area/rocket-90/layout.json output/density/machine_occupancy/rocket-90/layout.json --labels "最小面积" "生产建筑占地率" -o output/density/rocket.html
 ```
 
+### 蓝紫科技的取货边界
+
+在单独的运行目录中使用 `--cases science-blue-purple-90 --objective machine_occupancy --seed 12`，其余参数同上。130 × 34 格的解占地率 33.19%，通过静态检查，实测取到 1,800 个蓝瓶和 1,763 个紫瓶。紫瓶峰值欠货 46 个，窗口结束时欠 37 个。运行记录中，电炉和产能插件生产均出现红板短缺。保留设备和需求，改用种子 6 后，88 × 53 格的解占地率 31.45%，两种科技包各取足 1,800 个，峰值欠货为零。
+
 ## CUDA 联合位移
 
 `--relax` 从原生解的实际生产区坐标出发。每个 CUDA 线程维护一套完整位移，按轮次改变更新顺序，允许中间步骤发生重叠。预计算表包含实体、保留格、进出口接近格和流体接口附近的空间。一次可处理 2 至 32 个生产区，各区沿每个轴最多平移 11 格。几何筛选通过后，`floor-model --probe` 对每组位移重新安装供料网络并估计布线冲突。完整布线、供电和产能检查仍由原生求解器完成。网页无需 CUDA。
