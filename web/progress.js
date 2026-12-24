@@ -15,6 +15,7 @@ const metrics = {
   double_beacon_span: ["double_beacon_span", "背靠背塔排重叠", " 格"],
   logistics_tiles: ["logistics_tiles", "物流用量", " 格"],
   occupancy: ["occupancy", "地面利用率", "%"],
+  machine_occupancy: ["machine_occupancy", "生产建筑占地率", "%"],
   used_fraction: ["used_fraction", "地面利用率", "%"],
   arms: ["arms", "机械臂", " 个"],
   machines: ["machines", "机器", " 台"],

@@ -145,6 +145,7 @@ pub(super) fn priorities(
         let sign = if matches!(
             k,
             "occupancy"
+                | "machine_occupancy"
                 | "used_fraction"
                 | "direct"
                 | "beacon_joins"

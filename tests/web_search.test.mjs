@@ -448,6 +448,7 @@ test("the displayed metric uses the primary objective, including tolerance keys"
     area: 3072,
     cost_index: 503.75,
     occupancy: 0.73452,
+    machine_occupancy: 0.35721,
     input_index: 2.25,
     routing_tiles: 912,
     underground_pairs: 82,
@@ -458,6 +459,7 @@ test("the displayed metric uses the primary objective, including tolerance keys"
     9123.4,
   );
   assert.equal(bestMetric({ objective: "cost" }, values).value, 503.75);
+  assert.equal(bestMetric({ objective: "machine_occupancy" }, values).text, "35.72%");
   assert.equal(bestMetric({ objective: "alignment" }, { alignment: 7.5 }).value, 7.5);
   assert.equal(bestMetric({ optimize: ["arm_run_score"] }, { arm_run_score: 32 }).value, 32);
   assert.equal(bestMetric({ objective: "inputs" }, values).value, 2.25);

@@ -33,6 +33,7 @@ factorithm generate examples/duo.json -o output/duo
 | --- | --- |
 | 生产目标、原料范围、搜索预算 | `job.json` |
 | 本体尺寸和占地率 | `layout.json` 的 `metrics.depth`、`metrics.interface_width`、`metrics.occupancy` |
+| 生产建筑占地格数和占地率 | `metrics.machine_tiles`、`metrics.machine_occupancy` |
 | 每种工序需要多少台机器、理论产能和负载 | `layout.json` 的 `loads` |
 | 选中的生产组织和排布参数 | 共享布局输出的 `replay.json`，可直接交给 `generate` |
 

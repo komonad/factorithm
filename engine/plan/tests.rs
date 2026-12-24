@@ -397,6 +397,7 @@ fn exact_fractions_and_profile_validation() {
         json!({"levels":{"steel-plate":31}}),
         json!({"stall":[1,3],"warmup":3}),
         json!({"constraints":{"min_occupancy":1.1}}),
+        json!({"constraints":{"min_machine_occupancy":1.1}}),
         json!({"optimize":["area","area"]}),
         json!({"per_min":{"iron-chest":"1/0"}}),
         json!({"raw":["coal","coal"]}),

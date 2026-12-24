@@ -8,6 +8,7 @@ const labels = {
   layout_complexity: "布局复杂度", belt_changes: "传送带变化点",
   double_beacon_span: "背靠背塔排重叠",
   area: "占地面积", interface_width: "接口宽度", depth: "进深", occupancy: "地面利用率",
+  machine_occupancy: "生产建筑占地率",
   aspect_ratio: "长宽比", empty_tiles: "空地", largest_void: "最大空矩形", open_area: "开放空地",
   inlet_open_area: "入口空地", used: "实体占地", cost: "造价", inputs: "输入消耗", input_belts: "输入带数",
   wiring: "总走线长度", belts: "传送带长度", pipes: "管线长度", turns: "总转弯数",
@@ -27,7 +28,7 @@ const aliases = {
   cost_index: "cost", input_index: "inputs", routing_tiles: "wiring", belt_tiles: "belts",
   pipe_tiles: "pipes", underground_pairs: "underground",
 };
-const maximize = new Set(["occupancy", "shared_rows", "direct", "beacon_joins", "beacon_run_score",
+const maximize = new Set(["occupancy", "machine_occupancy", "shared_rows", "direct", "beacon_joins", "beacon_run_score",
   "machine_run_score", "arm_run_score", "row_score", "alignment"]);
 const metric = (key) => Object.hasOwn(aliases, key) ? aliases[key] : key;
 

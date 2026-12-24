@@ -81,7 +81,7 @@ const format=n=>typeof n==="number"?n.toLocaleString("zh-CN",{maximumFractionDig
 const net=array?.baseline_us!=null;
 const costKey=net?"net_per_copy_us":"gross_per_copy_us";
 const sections=[
-  ["总览",[["interface_width","接口边长"],["depth","进深"],["area","面积"],["occupancy","占地率"],
+  ["总览",[["interface_width","接口边长"],["depth","进深"],["area","面积"],["machine_occupancy","生产建筑占地率"],["machine_tiles","生产建筑占地"],["occupancy","地面利用率"],
     [costKey,"每份 µs/tick"],["cost_index","造价指数"],["input_belts","固体输入带"],["strict","逐秒交付"]]],
   ["物流",[["belt_entities","带类实体"],["surface_belts","地上带"],["underground_pairs","地下带对"],
     ["splitters","分流器"],["pipe_entities","管类实体"],["belt_tiles","带长"],["pipe_tiles","管长"],
@@ -154,7 +154,7 @@ function render(){
     if(row!==reference&&row.name===table.selected)tr.dataset.selected="";
     for(const [key] of columns){
       const v=value(row,key);
-      tr.insertCell().textContent=key==="occupancy"&&v!=null?(v*100).toFixed(2)+"%":format(v);
+      tr.insertCell().textContent=["occupancy","machine_occupancy"].includes(key)&&v!=null?(v*100).toFixed(2)+"%":format(v);
     }
   }
   plot(rows);

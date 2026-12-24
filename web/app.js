@@ -257,6 +257,7 @@ const bounds = [
   { key: "max_depth", legacy: "max_depth", label: "最大进深" },
   { key: "max_area", label: "最大面积" },
   { key: "min_occupancy", label: "最低地面利用率", percent: true },
+  { key: "min_machine_occupancy", label: "最低生产建筑占地率", percent: true },
   { key: "max_splitters", label: "分流器上限", zero: true },
   { key: "max_underground_pairs", label: "地下带上限", zero: true },
 ];
@@ -1264,7 +1265,7 @@ function setupEditor() {
 }
 
 function renderOverview({ metrics: m, layout, initial_stock: stock }) {
-  const occupancy = m.occupancy ?? m.used_fraction ?? m.used / m.area;
+  const occupancy = m.machine_occupancy;
   const details = [
     [
       "进深 × 宽度",
@@ -1274,10 +1275,10 @@ function renderOverview({ metrics: m, layout, initial_stock: stock }) {
     ],
     ["占地面积", number.format(m.area), "格"],
     [
-      "地面利用率",
+      "生产建筑占地率",
       Number.isFinite(occupancy) ? (occupancy * 100).toFixed(1) : "—",
       "%",
-      Number.isFinite(m.used) ? number.format(m.used) + " / " + number.format(m.area) + " 格" : "",
+      Number.isFinite(m.machine_tiles) ? number.format(m.machine_tiles) + " / " + number.format(m.area) + " 格" : "",
     ],
     ["生产机器", number.format(m.machines), "台"],
     ["传送带总长", Number.isFinite(m.belt_tiles) ? number.format(m.belt_tiles) : "—", "格"],
@@ -1401,6 +1402,8 @@ function renderDetails({ layout, metrics: m, surface, search, heating, belts, be
   const rows = [
     ["生产地点", worlds[surface] || surface],
     ["放置尺寸（含接口）", layout.width + " × " + layout.height + " 格"],
+    ["生产建筑占地", m.machine_tiles, "格"],
+    ["地面利用率", Number.isFinite(m.occupancy) ? 100 * m.occupancy : null, "%"],
     ["主体占用", m.used, "格"],
     ["主体空地", m.empty_tiles ?? (m.used == null ? null : m.area - m.used), "格"],
     ["本体造价指数", m.cost_index],

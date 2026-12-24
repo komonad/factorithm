@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { orderSummary, readOrder, writeOrder } from "../web/objectives.js";
 
+test("machine footprint and total occupancy remain separate priorities", () => {
+  const order = [{ machine_occupancy: 0.01 }, "area", "occupancy"];
+  assert.deepEqual(writeOrder(readOrder(order)), order);
+  assert.equal(orderSummary(order), "生产建筑占地率 1% › 占地面积 › 地面利用率");
+});
+
 test("whole-layout complexity and equipment alignment are separate criteria", () => {
   const order = ["layout_complexity", "belt_changes", "alignment"];
   assert.deepEqual(writeOrder(readOrder(order)), order);

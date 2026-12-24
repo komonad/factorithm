@@ -222,6 +222,7 @@ const MINIMIZE: &[&str] = &[
 ];
 const MAXIMIZE: &[&str] = &[
     "occupancy",
+    "machine_occupancy",
     "beacon_joins",
     "beacon_run_score",
     "arm_run_score",
@@ -660,8 +661,8 @@ impl Job {
     pub(super) fn goal(&self) -> &str {
         match self.objective.as_str() {
             "balanced" if self.recycle_overflow && self.surface == "fulgora" => "inputs",
-            "underground" | "wiring" | "belts" | "pipes" | "entities" | "occupancy" | "compact"
-            | "alignment" | "layout_complexity" => "area",
+            "underground" | "wiring" | "belts" | "pipes" | "entities" | "occupancy"
+            | "machine_occupancy" | "compact" | "alignment" | "layout_complexity" => "area",
             other => other,
         }
     }
@@ -748,6 +749,7 @@ impl Job {
                 | "area"
                 | "compact"
                 | "occupancy"
+                | "machine_occupancy"
                 | "arms"
                 | "cost"
                 | "inputs"
@@ -996,7 +998,9 @@ impl Job {
                 "minimum_input_belts" | "switches" => value.is_boolean(),
                 "heat_network" => matches!(value.as_str(), Some("connected" | "stackable")),
                 "construction" => matches!(value.as_str(), Some("connected" | "perimeter")),
-                "min_occupancy" => value.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v)),
+                "min_occupancy" | "min_machine_occupancy" => {
+                    value.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v))
+                }
                 "max_aspect_ratio" => value.as_f64().is_some_and(|v| v >= 1.),
                 other => {
                     value.as_f64().is_some_and(|v| v >= 0.)

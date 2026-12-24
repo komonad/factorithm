@@ -98,6 +98,7 @@ pub(crate) fn body(b: &Board, prices: &Rates, platform: bool) -> Value {
     let mut counts = Map::<usize>::new();
     let mut bill = Map::<usize>::new();
     let mut machines = 0;
+    let mut machine_tiles = 0;
     let mut direct = 0;
     for e in b
         .entities
@@ -126,6 +127,7 @@ pub(crate) fn body(b: &Board, prices: &Rates, platform: bool) -> Value {
         }
         if machine(e) {
             machines += 1;
+            machine_tiles += e.size.area();
         }
         if e.name.ends_with("inserter")
             && [-1, 1].iter().all(|&n| {
@@ -172,6 +174,7 @@ pub(crate) fn body(b: &Board, prices: &Rates, platform: bool) -> Value {
     let mut m = json!({"width":size.0,"depth":size.0,"height":size.1,"interface_width":size.1,"area":size.area(),
         "aspect_ratio":size.0.max(size.1)as f64/size.0.min(size.1)as f64,
         "used":used,"empty_tiles":size.area()-used,"occupancy":used as f64/size.area()as f64,
+        "machine_tiles":machine_tiles,"machine_occupancy":machine_tiles as f64/size.area().max(1) as f64,
         "used_fraction":used as f64/size.area()as f64,"largest_void":largest_void(b,lo,hi).1.area(),
         "arms":total("inserter"),"machines":machines,"beacons":count(BEACON),"roboports":count("roboport"),
         "splitters":total("splitter"),"surface_belts":total("transport-belt"),"underground_pairs":b.tunnels.iter().filter(|t| t.layer != 3).count(),
@@ -306,8 +309,13 @@ impl Candidate {
                 "min" if got >= limit => (),
                 "max" | "min" => {
                     return Err(match k {
-                        "occupancy" => format!(
-                            "地面利用率 {:.1}% 未达到要求的 {:.1}%",
+                        "occupancy" | "machine_occupancy" => format!(
+                            "{} {:.1}% 未达到要求的 {:.1}%",
+                            if k == "machine_occupancy" {
+                                "生产建筑占地率"
+                            } else {
+                                "地面利用率"
+                            },
                             got * 100.,
                             limit * 100.
                         ),
@@ -369,9 +377,9 @@ pub(crate) fn score(m: &Value, key: &str) -> Answer<f64> {
             let reward = if mean <= 10. { mean } else { 20. - 100. / mean };
             base * (1. - 0.01 * reward)
         }
-        "used_fraction" | "occupancy" | "direct" | "shared_rows" | "across_rows"
-        | "beacon_joins" | "beacon_run_score" | "machine_run_score" | "arm_run_score"
-        | "row_score" | "alignment" => -n(column(key)),
+        "used_fraction" | "occupancy" | "machine_occupancy" | "direct" | "shared_rows"
+        | "across_rows" | "beacon_joins" | "beacon_run_score" | "machine_run_score"
+        | "arm_run_score" | "row_score" | "alignment" => -n(column(key)),
         _ => m[column(key)]
             .as_f64()
             .ok_or_else(|| format!("未知优化指标 {key}"))?,
@@ -590,4 +598,34 @@ pub(crate) fn ports(b: &Board) -> Vec<Value> {
         }
         port
     }).collect()
+}
+
+#[cfg(test)]
+mod footprint {
+    use super::*;
+
+    #[test]
+    fn only_production_geometry_contributes_to_machine_occupancy() -> Answer<()> {
+        let mut b = Board::default();
+        b.add("assembling-machine-2", P(1, 1), N, json!({}))?;
+        b.add("oil-refinery", P(5, 2), E, json!({}))?;
+        b.add(BEACON, P(9, 1), N, json!({}))?;
+        b.add("inserter", P(0, 3), N, json!({}))?;
+        b.add("medium-electric-pole", P(1, 3), N, json!({}))?;
+        b.add("steel-chest", P(2, 3), N, json!({}))?;
+        b.add("pipe", P(0, 4), N, json!({}))?;
+        b.add(LOAD, P(-1, 4), E, json!({"type":"output"}))?;
+        let base = metrics(&b);
+        assert_eq!(base["area"], 55);
+        assert_eq!(base["machine_tiles"], 34);
+        assert_eq!(base["machine_occupancy"], json!(34. / 55.));
+        b.belt(P(1, 4), E)?;
+        let wire = metrics(&b);
+        assert_eq!(wire["machine_occupancy"], base["machine_occupancy"]);
+        assert_ne!(wire["occupancy"], base["occupancy"]);
+        b.belt(P(11, 4), E)?;
+        let wider = metrics(&b);
+        assert!(score(&base, "machine_occupancy")? < score(&wider, "machine_occupancy")?);
+        Ok(())
+    }
 }

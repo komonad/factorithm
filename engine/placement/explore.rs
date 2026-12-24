@@ -120,12 +120,10 @@ fn area_only(job: &Job) -> bool {
 }
 
 fn prefers(job: &Job, key: &str) -> bool {
-    job.objective == key
-        || (key == "area" && job.objective == "compact")
-        || job
-            .optimize
-            .iter()
-            .any(|o| o == key || o.get(key).is_some())
+    let selected =
+        |k: &str| job.objective == k || job.optimize.iter().any(|o| o == k || o.get(k).is_some());
+    selected(key)
+        || (key == "area" && (job.objective == "compact" || selected("machine_occupancy")))
 }
 
 mod refine;

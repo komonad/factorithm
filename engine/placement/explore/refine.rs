@@ -149,6 +149,7 @@ impl Refinement {
                     "compact",
                     "interface_width",
                     "occupancy",
+                    "machine_occupancy",
                     "used_fraction",
                 ]
                 .iter()

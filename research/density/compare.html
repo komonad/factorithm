@@ -293,6 +293,8 @@
       const fmt = (v) => v.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
       const columns = {
         layout_complexity: "布局复杂度 ↓",
+        machine_occupancy: "生产建筑占地率 ↑",
+        machine_tiles: "生产建筑占地",
         machine_lines: "机器排数",
         beacon_lines: "塔排数",
         belt_changes: "带路变化",
@@ -468,7 +470,7 @@
             name = i ? "候选" : "原版";
           s.querySelector("b").textContent = name + "　" + m.depth + " × " + m.interface_width;
           s.querySelector("span").textContent =
-            "复杂度 " + fmt(m.layout_complexity) + "　带长 " + fmt(m.belt_tiles) + "　转弯 " + m.belt_turns + "　折返 " + m.belt_backtrack;
+            "生产建筑 " + fmt(m.machine_tiles) + " / " + fmt(m.area) + " 格　" + (m.machine_occupancy * 100).toFixed(1) + "%　带长 " + fmt(m.belt_tiles);
           s.querySelector("button").onclick = () => {
             const a = document.createElement("a");
             a.href = URL.createObjectURL(new Blob([blueprint + "\n"], { type: "text/plain" }));
@@ -477,7 +479,7 @@
             a.click();
             setTimeout(() => URL.revokeObjectURL(a.href), 2000);
           };
-          row([name, ...visible.map((k) => fmt(m[k]))]);
+          row([name, ...visible.map((k) => k === "machine_occupancy" ? (m[k] * 100).toFixed(1) + "%" : fmt(m[k]))]);
         });
         $("order").textContent = Object.entries(docs[0].outputs_s)
           .map(([k, r]) => label(k) + " " + fmt(r * 60) + " / 分钟")

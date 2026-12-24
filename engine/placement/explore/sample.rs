@@ -49,7 +49,7 @@ pub(super) fn pole(job: &Job) -> i32 {
 fn base(job: &Job, plan: &Plan) -> Job {
     let mut cfg = job.clone();
     let objective = match job.objective.as_str() {
-        "occupancy" | "machines" | "compact" => "area",
+        "occupancy" | "machine_occupancy" | "machines" | "compact" => "area",
         "underground" | "wiring" | "belts" | "pipes" => "balanced",
         "balanced" | "entities" => "arms",
         other => other,
