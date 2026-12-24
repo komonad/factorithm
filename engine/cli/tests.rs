@@ -163,6 +163,18 @@ fn inspection_uses_the_encoded_entities_and_rejects_books() {
     )
     .unwrap();
     let doc = files::blueprint(&layout.to_string()).unwrap();
+    let stats = fbg_core::inspect_geometry(&doc["blueprint"]).unwrap();
+    for k in [
+        "depth",
+        "interface_width",
+        "area",
+        "machines",
+        "machine_tiles",
+        "machine_occupancy",
+    ] {
+        assert_eq!(stats[k], layout["metrics"][k], "{k}");
+    }
+    assert_eq!(stats["beacons"], layout["metrics"]["regularity"]["beacons"]);
     assert_eq!(
         fbg_core::regularity::measure(&doc["blueprint"]).unwrap(),
         layout["metrics"]["regularity"]
@@ -172,6 +184,16 @@ fn inspection_uses_the_encoded_entities_and_rejects_books() {
         doc
     );
     assert!(files::blueprint(&fbg_core::exchange::encode(&json!({"blueprint_book":{}}))).is_err());
+}
+
+#[test]
+fn partial_geometry_does_not_claim_a_complete_footprint() {
+    let doc = json!({"entities":[{"entity_number":1,"name":"beacon","position":{"x":1.5,"y":1.5}},
+        {"entity_number":2,"name":"transport-belt","position":{"x":1.5,"y":1.5}}]});
+    let stats = fbg_core::inspect_geometry(&doc).unwrap();
+    assert_eq!(stats["beacons"], 1);
+    assert!(stats["footprint_error"].is_string());
+    assert!(stats.get("machine_occupancy").is_none());
 }
 
 #[test]

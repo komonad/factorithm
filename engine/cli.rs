@@ -308,7 +308,7 @@ fn run(args: Args) -> Result<u8> {
                 files::read(path)?
             };
             let doc = files::blueprint(&text)?;
-            let metrics = fbg_core::regularity::measure(&doc["blueprint"])?;
+            let metrics = fbg_core::inspect_geometry(&doc["blueprint"])?;
             files::result(&args, "regularity.json", &metrics)?;
         }
         "payload" => {

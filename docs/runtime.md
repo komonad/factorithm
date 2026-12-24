@@ -22,11 +22,12 @@ factorithm inspect output/gears
 
 `-o output/gears` 保存生成用的 `job.json`、完整布局 `layout.json` 和单行交换串 `blueprint.txt`。此时 `verified` 为 `false`。使用 `-o FILE.json` 可保存单个 JSON 文件，省略 `-o` 则输出到标准输出。输入文件名 `-` 表示从标准输入读取。只需要交换串时，可以直接使用 `factorithm generate examples/duo.json -o output/duo.txt`。
 
-`inspect` 接受上述布局目录、布局 JSON、单张蓝图的交换串或解码后的蓝图 JSON。它只统计变电站和插件塔的几何属性，与布局中的 `metrics.regularity` 对应。
+`inspect` 接受上述布局目录、布局 JSON、单张蓝图的交换串或解码后的蓝图 JSON。它从蓝图实体重新计算生产建筑占地率、设备排布和供电几何。如果实体重叠或坐标无法映射到地块，输出会保留可用的排布统计，并用 `footprint_error` 说明缺少面积的原因。
 
 | 字段 | 计算方法 |
 | --- | --- |
 | `substations`、`grid_columns`、`grid_rows` | 变电站总数和中心点占据的不同横坐标、纵坐标数 |
+| `machine_tiles`、`machine_occupancy` | 生产建筑的占地格数，以及占主体面积的比例。主体面积 `area` 等于 `depth` × `interface_width` |
 | `two_axes` | 同时有同行邻站和同列邻站的变电站数，两个方向均按普通变电站的 18 格距离统计 |
 | `power_links`、`axial_links` | 蓝图中显式记录的变电站间铜线数，以及其中两端同一行或列的铜线数 |
 | `beacons`、`interior`、`in_run` | 插件塔总数、处在连续三塔正中的塔数、属于至少一段连续三塔的塔数。连续三塔要求同一行或列且相邻中心间距为 3 格 |

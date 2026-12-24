@@ -87,7 +87,7 @@ pub const HELP: &str = r#"Factorithm · 异星工厂蓝图生成器
   factorithm plan [FILE] [--target ITEM=RATE ...] [--planner fixed|auto|milp] [--objective NAME]
   factorithm generate [FILE] [--effort LEVEL] [--attempts N] [--threads N] [--progress] [--verify [--candidates N] [--sample N] [--no-repair]] [-o DIR]
   factorithm network FILE [--generate] [--verify] [-o DIR]
-  factorithm inspect BLUEPRINT                 Substation and beacon geometry
+  factorithm inspect BLUEPRINT                 Production footprint and layout geometry
   factorithm regularize LAYOUT|BLUEPRINT [--radius N] [--verify] [-o DIR]
   factorithm book ARCHIVE ... [--label TEXT] [--offline] [-o BOOK.txt]
   factorithm rank ARCHIVE ... [--objective NAME|time] [--area-slack 0.05] [--policy JOB]

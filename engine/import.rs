@@ -135,10 +135,8 @@ pub(crate) fn annotate(b: &mut Board) {
     }
 }
 
-pub(crate) fn inspect(text: &str) -> Answer<Value> {
-    let raw = crate::exchange::decode(text)?;
-    let bp = raw.get("blueprint").ok_or("请选择一个单独的蓝图")?;
-    let mut b = read_board(bp, None)?;
+fn preview_board(bp: &Value) -> Answer<Board> {
+    let b = read_board(bp, None)?;
     if !b.entities.iter().any(|e| !e.external() && e.name != POWER) {
         return Err("蓝图中缺少厂内设备".into());
     }
@@ -148,6 +146,37 @@ pub(crate) fn inspect(text: &str) -> Answer<Value> {
     if w > 16384 || h > 16384 || i64::from(w) * i64::from(h) > 8_000_000 {
         return Err("蓝图外框超过预览范围".into());
     }
+    Ok(b)
+}
+
+/// Regularity can be computed from a subset of entities even when the
+/// entire blueprint cannot be represented on the production grid.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn inspect_geometry(blueprint: &Value) -> Answer<Value> {
+    let mut geometry = crate::regularity::measure(blueprint)?;
+    match preview_board(blueprint) {
+        Ok(b) => {
+            let metrics = report::metrics(&b);
+            for k in [
+                "depth",
+                "interface_width",
+                "area",
+                "machines",
+                "machine_tiles",
+                "machine_occupancy",
+            ] {
+                geometry[k] = metrics[k].clone();
+            }
+        }
+        Err(reason) => geometry["footprint_error"] = json!(reason),
+    }
+    Ok(geometry)
+}
+
+pub(crate) fn inspect(text: &str) -> Answer<Value> {
+    let raw = crate::exchange::decode(text)?;
+    let bp = raw.get("blueprint").ok_or("请选择一个单独的蓝图")?;
+    let mut b = preview_board(bp)?;
     annotate(&mut b);
     // Imported blueprints carry recipe identifiers but no material flow plan.
     let mut recipes = BTreeMap::new();
