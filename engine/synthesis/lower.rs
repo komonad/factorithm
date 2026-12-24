@@ -61,12 +61,13 @@ impl Policy {
                 .get("objective")
                 .and_then(Value::as_str)
                 .unwrap_or(match job.objective.as_str() {
-                    "area" | "compact" => "area",
+                    "area" | "compact" | "machine_occupancy" => "area",
                     "cost" => "cost",
                     _ => "arms",
                 })
                 .into(),
             direct: flag("direct", true),
+            dense: job.machine_density(),
             contact: None,
             row_limit: None,
             duplex: false,

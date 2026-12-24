@@ -500,3 +500,18 @@ fn shipping_limits_drops_and_shelf_life() {
         assert!(network(&graph.to_string(), false).is_err(), "{item}");
     }
 }
+
+#[test]
+fn machine_density_uses_the_active_ranking_or_a_lower_bound() -> Answer<()> {
+    let mut job = Job::parse(r#"{"spm":60,"objective":"machine_occupancy"}"#)?;
+    assert!(job.machine_density());
+    job.optimize = vec![json!("area")];
+    assert!(!job.machine_density());
+    job.optimize.push(json!({"machine_occupancy":0.01}));
+    assert!(job.machine_density());
+    job.optimize.pop();
+    job.constraints
+        .insert("min_machine_occupancy".into(), json!(0.28));
+    assert!(job.machine_density());
+    Ok(())
+}

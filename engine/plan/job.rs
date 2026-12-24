@@ -634,6 +634,18 @@ impl Job {
         }
     }
 
+    pub(crate) fn machine_density(&self) -> bool {
+        const KEY: &str = "machine_occupancy";
+        self.constraints.contains_key("min_machine_occupancy")
+            || if self.optimize.is_empty() {
+                self.objective == KEY
+            } else {
+                self.optimize
+                    .iter()
+                    .any(|v| v == KEY || v.get(KEY).is_some())
+            }
+    }
+
     pub(crate) fn route_targets(&self) -> [bool; 2] {
         if let Some(focus) = self.floor.get("route_focus").and_then(Value::as_bool) {
             return [focus; 2];

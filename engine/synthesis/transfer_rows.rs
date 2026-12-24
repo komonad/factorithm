@@ -10,6 +10,16 @@ mod local;
 pub(super) use facing::select as facing_rows;
 mod paths;
 mod side;
+#[cfg(test)]
+mod tests;
+mod wet;
+
+fn long_transfers(policy: &Policy, item: &str, per_machine: f64) -> usize {
+    let capacity = inserters::hand_capacity(LONG);
+    let service = inserters::throughput(LONG, "direct") * data().stack(item).min(capacity) as f64
+        / capacity as f64;
+    ((per_machine * policy.margin / (service * policy.hand_use) - EPS).ceil() as usize).max(1)
+}
 
 #[derive(Clone)]
 struct Line<'a> {
@@ -400,6 +410,11 @@ pub(super) fn select(
     if policy.contact.is_none() {
         if plan.outputs_s.contains_key(name) {
             if let Some(b) = paths::select(plan, policy, step, name, qty) {
+                return Some(b);
+            }
+        }
+        if policy.dense {
+            if let Some(b) = wet::select(plan, policy, step, name, qty) {
                 return Some(b);
             }
         }

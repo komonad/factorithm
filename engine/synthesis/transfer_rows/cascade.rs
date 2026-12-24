@@ -67,9 +67,17 @@ impl Chain<'_> {
         }
         let per = |q: f64| q / (repeat * 2) as f64;
         let pair = |s: &Stage| s.rate <= data().belt_rate(s.feed) + EPS;
+        let transfer_arms = if self.policy.dense {
+            long_transfers(self.policy, second, per(qty2))
+        } else if inserters::long_feed(per(qty2) * self.policy.margin, data().stack(second)) {
+            1
+        } else {
+            return None;
+        };
         if !pair(m)
             || !pair(z)
-            || !inserters::long_feed(per(qty2) * self.policy.margin, data().stack(second))
+            || transfer_arms > 2
+            || 2 * (1 + transfer_arms as i32) > inserters::tiers().primary().reach()
             || !inserters::long_feed(per(z.rate) * self.policy.margin, data().stack(z.feed))
         {
             return None;
@@ -87,6 +95,7 @@ impl Chain<'_> {
         };
         if next as f64 * upstream > limit + EPS
             || next < count
+                && !self.policy.dense
                 && !inserters::long_feed(upstream * self.policy.margin, data().stack(a.feed))
         {
             return None;
@@ -97,19 +106,37 @@ impl Chain<'_> {
             if n == 0 {
                 continue;
             }
-            let length = if height == -2 { next } else { count };
+            let turn_in = height == -3 && self.policy.dense;
+            let length = if height == -2 {
+                next * 3 - 1
+            } else if turn_in {
+                next * 3
+            } else {
+                count * 3 - 1
+            };
             let q = upstream * n as f64;
             block.inlet(a.feed, q, Pin::new(P(0, height), E), q > limit * 0.5 + EPS);
-            for x in 0..length as i32 * 3 - 1 {
+            for x in 0..length as i32 {
                 let p = P(x, height);
                 block.cell.board.belt(p, E).ok()?;
                 block.cell.board.tag(p, a.feed);
             }
-            block
-                .cell
-                .board
-                .reserved
-                .insert(P(length as i32 * 3 - 1, height));
+            if !turn_in {
+                block.cell.board.reserved.insert(P(length as i32, height));
+            } else {
+                // The second feed takes over one tile after the end of
+                // the first. Both machine groups use short pickups.
+                let b = &mut block.cell.board;
+                let turn = P(length as i32, height);
+                b.belt(turn, S).ok()?;
+                b.tag(turn, a.feed);
+                for x in length as i32..count as i32 * 3 - 1 {
+                    let p = P(x, height + 1);
+                    b.belt(p, E).ok()?;
+                    b.tag(p, a.feed);
+                }
+                b.reserved.insert(P(count as i32 * 3 - 1, height + 1));
+            }
         }
         for (s, y) in [(m, 8), (z, 15)] {
             block.inlet(
@@ -126,7 +153,7 @@ impl Chain<'_> {
             let x = i as i32 * 3 + 1;
             b.machine(&self.plan.processes[a.step], P(x, 1), N).ok()?;
             centers[0].push(P(x, 1));
-            if i < next {
+            if i < next || self.policy.dense {
                 hands::place(b, &[P(x, -1)], S, &input, &[a.feed])?;
             } else {
                 b.add(LONG, P(x, -1), N, json!({})).ok()?;
@@ -146,25 +173,27 @@ impl Chain<'_> {
                     None,
                 )?;
             }
-            if inserters::tiers().primary().reach() < 4 {
-                return None;
-            }
-            b.underground(P(base + 2, 8), P(base + 6, 8), E, 1).ok()?;
-            for dx in [0, 1, 2, 6, 7, 8] {
+            let left = 3 - transfer_arms as i32;
+            let right = 8 - left;
+            b.underground(P(base + left, 8), P(base + right, 8), E, 1)
+                .ok()?;
+            for dx in (0..=left).chain(right..=8) {
                 let tile = P(base + dx, 8);
                 if b.get(tile).is_none() {
                     b.belt(tile, E).ok()?;
                 }
                 b.tag(tile, m.feed);
             }
-            for (dx, arm) in [(2, 3), (6, 5)] {
+            for (dx, edge, dir) in [(2, left, 1), (6, right, -1)] {
                 let x = base + dx;
                 b.machine(&self.plan.processes[m.step], P(x, 5), N).ok()?;
                 centers[1].push(P(x, 5));
-                hands::place(b, &[P(x, 7)], N, &middle, &[m.feed])?;
-                let p = P(base + arm, 8);
-                b.add(LONG, p, N, json!({})).ok()?;
-                b.tag(p, second);
+                hands::place(b, &[P(base + edge, 7)], N, &middle, &[m.feed])?;
+                for i in 1..=transfer_arms as i32 {
+                    let p = P(base + edge + dir * i, 8);
+                    b.add(LONG, p, N, json!({})).ok()?;
+                    b.tag(p, second);
+                }
                 rows::fluid_machine(b, self.plan, z.step, P(x, 11), N, false)?;
                 centers[2].push(P(x, 11));
                 b.add(LONG, P(x - 1, 13), S, json!({})).ok()?;

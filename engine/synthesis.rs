@@ -46,6 +46,7 @@ struct Policy {
     taps: usize,
     objective: String,
     direct: bool,
+    dense: bool,
     contact: Option<String>,
     row_limit: Option<f64>,
     duplex: bool,
