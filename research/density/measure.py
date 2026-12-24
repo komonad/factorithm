@@ -325,6 +325,7 @@ def metrics(doc):
     for k in [
         "compact",
         "logistics_tiles",
+        "machine_tiles",
         "non_routing_tiles",
         "row_score",
         *geometry,

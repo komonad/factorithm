@@ -233,6 +233,7 @@
           <select id="product" aria-label="定位产物"></select>
           <select id="layer" aria-label="突出显示">
             <option value="all">所有图层</option>
+            <option value="footprint">生产建筑占地</option>
             <option value="beacons">插件塔</option>
             <option value="machines">生产设备</option>
             <option value="arms">机械臂</option>
@@ -270,6 +271,7 @@
         <summary>查看实测条件和评分规则</summary>
         <p id="order"></p>
         <p id="levels"></p>
+        <p>生产建筑占地率是生产建筑实际占用的格数除以主体外接矩形面积。机械臂、插件塔、物流和供电设施只影响外框。求解耗时包含本机搜索与导出，取决于并发负载。</p>
         <p>
           布局复杂度越低，整张图的行列和带路越简单。它等于机器排数、塔排数及传送带变化点数之和。
           横排竖排可混用，取覆盖全部同类设备的最少排数。同排机器按中心对齐，最多间隔 3 格，塔须紧邻。
@@ -292,9 +294,14 @@
       const label = (k) => db.labels[k] || k;
       const fmt = (v) => v.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
       const columns = {
-        layout_complexity: "布局复杂度 ↓",
         machine_occupancy: "生产建筑占地率 ↑",
         machine_tiles: "生产建筑占地",
+        area: "面积",
+        largest_void: "最大空矩形",
+        belt_tiles: "传送带",
+        pipe_tiles: "管道",
+        elapsed: "求解耗时（秒）",
+        layout_complexity: "布局复杂度 ↓",
         machine_lines: "机器排数",
         beacon_lines: "塔排数",
         belt_changes: "带路变化",
@@ -302,9 +309,6 @@
         belt_backtrack: "折返",
         splitters: "分流器",
         underground_pairs: "地下带对",
-        area: "面积",
-        belt_tiles: "传送带",
-        pipe_tiles: "管道",
         beacons: "插件塔",
         longest_beacon_run: "最长塔排",
         beacon_run_score: "塔排分",
@@ -318,6 +322,7 @@
         alignment: "设备成排分 ↑",
       };
       layer.beacons = (e) => e.family === "beacon";
+      layer.footprint = (e) => e.family === "machine";
       layer.arms = (e) => e.family === "arm";
       let plans = [],
         docs = [],
@@ -463,11 +468,15 @@
           }
           table.append(r);
         }
-        const visible=Object.keys(columns).filter(k=>!["pipe_tiles","beacon_lines","beacons","longest_beacon_run","beacon_run_score"].includes(k) || docs.some(d=>d.stats[k]));
+        const visible = Object.keys(columns).filter(
+          (k) => docs.every((d) => Number.isFinite(d.stats[k])) &&
+            (!["pipe_tiles","beacon_lines","beacons","longest_beacon_run","beacon_run_score"].includes(k) ||
+              docs.some((d) => d.stats[k])),
+        );
         row(["方案", ...visible.map(k=>columns[k])], true);
         docs.forEach(({ stats: m, blueprint }, i) => {
           const s = elements[i],
-            name = i ? "候选" : "原版";
+            name = db.names[i];
           s.querySelector("b").textContent = name + "　" + m.depth + " × " + m.interface_width;
           s.querySelector("span").textContent =
             "生产建筑 " + fmt(m.machine_tiles) + " / " + fmt(m.area) + " 格　" + (m.machine_occupancy * 100).toFixed(1) + "%　带长 " + fmt(m.belt_tiles);
@@ -498,6 +507,10 @@
         fit();
       }
       $("title").textContent = db.title;
+      db.names.forEach((name, i) => {
+        $("mode").querySelector(`option[value="${i}"]`).textContent = name;
+        elements[i].querySelector("canvas").setAttribute("aria-label", name + "布局");
+      });
       document.title = db.title + " · Factorithm";
       db.pairs.forEach(({ label }, i) => $("pair").add(new Option(label, i)));
       $("pair").onchange = select;

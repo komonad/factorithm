@@ -13,6 +13,34 @@ python research/density/search.py --case six-75 --attempts 1 --exe target/releas
 
 `--rank` 控制各代之间的选择，默认最小化占地与物流用量之和。原生程序内部仍按输入中的目标与容差选择。启用 `--verify` 时，按排名依次在游戏里校验，只有通过校验且窗口结束时没有欠货的候选可以进入下一代。没有改进时停止。未启用校验的结果只说明几何与静态检查通过。
 
+## 生产建筑占地率
+
+原生与浏览器求解器使用相同的 `machine_occupancy` 目标。它按生产建筑的实际占地格数除以主体外框面积排序。对无塔联合布局，求解器同时移动多个生产区，预计算每对生产区在各相对位移上的碰撞和接口占用，再用短程布线比较候选的冲突数。完整布线和约束检查通过后才参与最终排序。
+
+[五组对照](footprint.csv)在同一组原料、设备、种子和 5 轮预算下，分别选择面积和生产建筑占地率。目标会影响候选的生成，每轮计算量也会不同。测试使用 Factorio 2.1.28，预热 1,800 秒，每 4 秒取货一次，测量 1,200 秒。占地率单独衡量生产建筑的密度。蓝紫科技的最大空矩形从 108 格增至 360 格，红蓝电路的带长从 2,540 格增至 2,637 格。
+
+```powershell
+$cases = 'rocket-90','rocket-45','science-four-120','circuits-180','science-blue-purple-90'
+foreach ($goal in 'area','machine_occupancy') {
+    foreach ($action in 'generate','validate') {
+        python research/density/run.py $action "output/density/$goal" --exe target/release/factorithm.exe --cases $cases --objective $goal --seconds 1200 --period 4 --workers 5 --threads 2
+    }
+}
+python research/density/compare.py --pair "火箭三件套" output/density/area/rocket-90/layout.json output/density/machine_occupancy/rocket-90/layout.json --labels "最小面积" "生产建筑占地率" -o output/density/rocket.html
+```
+
+## CUDA 联合位移
+
+`--relax` 从原生解的实际生产区坐标出发。每个 CUDA 线程维护一套完整位移，按轮次改变更新顺序，允许中间步骤发生重叠。预计算表包含实体、保留格、进出口接近格和流体接口附近的空间。一次可处理 2 至 32 个生产区，各区沿每个轴最多平移 11 格。几何筛选通过后，`floor-model --probe` 对每组位移重新安装供料网络并估计布线冲突。完整布线、供电和产能检查仍由原生求解器完成。网页无需 CUDA。
+
+```powershell
+python research/density/search.py --input examples/rocket-90.json --exe target/release/factorithm.exe --model target/release/examples/floor-model.exe --run output/density/rocket-relax --rank machine_occupancy --relax --samples 1048576 --shrink 1 1 --keep 168 --top 16 --workers 7 --generations 1 --verify
+$env:FACTORITHM_CUDA_TEST = '1'
+python -m unittest discover -s research/density
+```
+
+火箭三件套每种每分钟 90 件。基准解为 114 × 36 格，1,565 格生产建筑。上述任务在 RTX 5090 上有 1,032,785 个样本通过占用检查，168 个进入预检，16 个尝试完整布线，2 个生成蓝图。实测胜者为 114 × 35 格，占地率 39.22%，带长 1,239 格，管长 875 格。蓝图 SHA-256 为 `284946d563d76aa7b7cd00b3fd390601a705dd6f3e31a0c65f3d411638854844`。裁边发生在布线前，最终外框还会受到接口位置和边缘清理的影响。
+
 ## 数据与边界
 
 - `experiment.json` 记录初始公开配置、预算、二进制和评估代码的摘要。原生搜索输出在 `initial`，每代的模型、提案与预检结果在 `geometry`。

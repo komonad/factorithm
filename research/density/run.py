@@ -40,6 +40,7 @@ def main():
         choices=[
             "original",
             "area",
+            "machine_occupancy",
             "wiring",
             "compact",
             "balanced",
@@ -51,6 +52,8 @@ def main():
     p.add_argument("--placement", choices=["adaptive", "standard"])
     p.add_argument("--attempts", type=int)
     p.add_argument("--seed", type=int)
+    p.add_argument("--seconds", type=int)
+    p.add_argument("--period", type=int)
     args = p.parse_args()
     args.exe = args.exe.resolve()
     args.cache = args.cache.resolve()
@@ -66,9 +69,11 @@ def main():
             job.pop("layout_search", None)
             job.pop("optimize", None)
             job["objective"] = args.objective
-        for k in ("attempts", "seed", "placement"):
+        for k in ("attempts", "seed", "placement", "seconds", "period"):
             if (v := getattr(args, k)) is not None:
                 job[k] = v
+        if min(job["seconds"], job["period"]) <= 0 or job["seconds"] % job["period"]:
+            p.error("the measurement window must contain whole withdrawal periods")
         cases.append((name, family, job))
     if not cases or args.cases and len(cases) != len(args.cases):
         p.error("unknown or duplicate case")

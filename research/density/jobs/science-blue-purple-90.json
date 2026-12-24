@@ -1,0 +1,78 @@
+{
+  "surface": "nauvis",
+  "per_min": {"chemical-science-pack": 90, "production-science-pack": 90},
+  "raw": ["coal", "stone", "water", "crude-oil", "iron-plate", "copper-plate", "steel-plate", "stone-brick"],
+  "quality": {"machines": "normal", "beacons": "normal", "modules": "normal", "inserters": "normal"},
+  "buildings": {
+    "iron-gear-wheel": "assembling-machine-3",
+    "copper-cable": "assembling-machine-3",
+    "electronic-circuit": "assembling-machine-3",
+    "advanced-circuit": "assembling-machine-3",
+    "engine-unit": "assembling-machine-3",
+    "pipe": "assembling-machine-3",
+    "electric-furnace": "assembling-machine-3",
+    "productivity-module": "assembling-machine-3",
+    "rail": "assembling-machine-3",
+    "iron-stick": "assembling-machine-3",
+    "chemical-science-pack": "assembling-machine-3",
+    "production-science-pack": "assembling-machine-3",
+    "plastic-bar": "chemical-plant",
+    "sulfur": "chemical-plant",
+    "heavy-oil-cracking": "chemical-plant",
+    "light-oil-cracking": "chemical-plant",
+    "advanced-oil-processing": "oil-refinery"
+  },
+  "beacons": false,
+  "machine_modules": false,
+  "inserters": ["inserter", "long-handed-inserter", "fast-inserter", "bulk-inserter"],
+  "power": {"pole": "medium-electric-pole"},
+  "belts": {
+    "allowed": [
+      "basic",
+      "fast",
+      "express"
+    ],
+    "input": {
+      "tier": "fast",
+      "stacked": false
+    },
+    "output": {
+      "tier": "fast",
+      "stacked": false
+    }
+  },
+  "levels": {
+    "steel-plate": 0,
+    "low-density-structure": 0,
+    "plastic-bar": 0,
+    "processing-unit": 0,
+    "asteroid": 0,
+    "rocket-fuel": 0,
+    "rocket-part": 0,
+    "scrap-recycling": 0
+  },
+  "objective": "machine_occupancy",
+  "seed": 4,
+  "keep": 1,
+  "attempts": 5,
+  "period": 4,
+  "warmup": 1800,
+  "seconds": 1200,
+  "utilization": 1.0,
+  "recipes": {
+    "iron-gear-wheel": "iron-gear-wheel",
+    "copper-cable": "copper-cable",
+    "electronic-circuit": "electronic-circuit",
+    "advanced-circuit": "advanced-circuit",
+    "engine-unit": "engine-unit",
+    "pipe": "pipe",
+    "electric-furnace": "electric-furnace",
+    "productivity-module": "productivity-module",
+    "rail": "rail",
+    "iron-stick": "iron-stick",
+    "chemical-science-pack": "chemical-science-pack",
+    "production-science-pack": "production-science-pack"
+  },
+  "inserter_capacity_level": 5,
+  "belt_stack_size": 1
+}

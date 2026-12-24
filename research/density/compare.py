@@ -24,6 +24,12 @@ def pack(path):
         "outputs_s",
     )
     info["arm_pairs"] = doc["metrics"]["arm_pairs"]
+    info["largest_void"] = doc["metrics"].get("largest_void")
+    summary = path.with_name("summary.json")
+    if summary.exists():
+        record = read(summary)
+        if record.get("hash") == info["sha256"]:
+            info["elapsed"] = record.get("elapsed")
     return {k: doc.get(k) for k in fields if k in doc} | {"stats": info}
 
 
@@ -59,6 +65,9 @@ def main():
     )
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--title", default="蓝图对比")
+    parser.add_argument(
+        "--labels", nargs=2, metavar=("LEFT", "RIGHT"), default=["原版", "候选"]
+    )
     args = parser.parse_args()
     pairs = []
     for name, a, b in args.pair:
@@ -70,6 +79,7 @@ def main():
         pairs.append({"label": name, "docs": [left, right]})
     db = {
         "title": args.title,
+        "names": args.labels,
         "pairs": pairs,
         "labels": read(ROOT / "resources/labels.json"),
     }

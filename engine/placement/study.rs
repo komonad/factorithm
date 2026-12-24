@@ -161,36 +161,68 @@ fn quote(
 }
 
 pub fn floor_model(input: &str) -> Answer<String> {
-    inspect(input, false)
+    inspect(input, Detail::Snapshot)
 }
 
 /// Short quotes share the full model's mount step and omit board snapshots.
 pub fn floor_quote(input: &str) -> Answer<String> {
-    inspect(input, true)
+    inspect(input, Detail::Quote)
 }
 
-fn inspect(input: &str, brief: bool) -> Answer<String> {
+/// A probe includes contention after the same negotiation budget as the
+/// production block search. It cannot certify a completed route.
+pub fn floor_probe(input: &str) -> Answer<String> {
+    inspect(input, Detail::Probe)
+}
+
+#[derive(Clone, Copy)]
+enum Detail {
+    Snapshot,
+    Quote,
+    Probe,
+}
+
+fn inspect(input: &str, detail: Detail) -> Answer<String> {
     let job = Job::parse(input)?;
     let plan = plan::for_layout(&job)?;
     let variant = job.floor.get("variant").and_then(Value::as_u64);
     let job = &*job.for_surface(&plan.surface);
     let demand = search::design_plan(job, &plan);
+    let evaluate =
+        |settings: &Job, trial: usize, g: &Graph, p: &super::Placement| -> Answer<Value> {
+            let mut value = quote(settings, &demand, trial, g, p);
+            if matches!(detail, Detail::Probe) && value["blocked"] == 0 {
+                let seed = settings
+                    .floor
+                    .get("seed")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default();
+                value["conflicts"] = json!(crate::fabric::congestion(
+                    &p.b,
+                    p.size,
+                    &p.links,
+                    seed as u32,
+                    settings
+                )?);
+            }
+            Ok(value)
+        };
     let run = || -> Answer<String> {
         if variant.is_none() && super::explore::large(job, &demand) {
             let (settings, g, p) = super::explore::draft(job, &demand, 0)?;
-            let mut value = quote(&settings, &demand, 0, &g, &p);
+            let mut value = evaluate(&settings, 0, &g, &p)?;
             value["replay"] = search::replay_settings(&settings, &plan, 0, true)?;
             return Ok(value.to_string());
         }
         let trial = variant.ok_or("需要完整的排布回放或大型生产任务")? as usize;
         let mut g = synthesis::lower(job, &demand, trial)?;
-        if !brief {
+        if matches!(detail, Detail::Snapshot) {
             return Ok(snapshot(job, &demand, g, trial)?.to_string());
         }
         crate::discharge::stage(&mut g, job, &demand)?;
         super::adaptive::apply(job, &mut g)?;
         let p = super::layout(job, &demand, &mut g, trial)?;
-        Ok(quote(job, &demand, trial, &g, &p).to_string())
+        Ok(evaluate(job, trial, &g, &p)?.to_string())
     };
     job.inserters.scope(|| {
         job.quality

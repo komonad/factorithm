@@ -10,9 +10,12 @@ from pathlib import Path
 from measure import read
 
 
-def model(exe, job):
+def model(exe, job, *flags):
     response = subprocess.run(
-        [exe], input=json.dumps(job).encode() + b"\n", capture_output=True, check=True
+        [exe, *flags],
+        input=json.dumps(job).encode() + b"\n",
+        capture_output=True,
+        check=True,
     )
     return json.loads(response.stdout)
 

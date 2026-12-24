@@ -89,13 +89,20 @@ def exchanges(path, count):
             lambda x: x["wire"] + 0.3 * changes(x),
             lambda x: x["wire"] + changes(x),
         )
+    if report["meta"].get("sampler") == "relax":
+        terms = (
+            lambda x: 32 * x["conflicts"] + x["wire"] + x["prediction"][0] / 15,
+            lambda x: 60 * x["conflicts"] + x["prediction"][2] * 4,
+            lambda x: 12 * x["conflicts"] + x["wire"],
+        )
     used = set()
     for i in range(min(count, len(options))):
         term = terms[i % len(terms)]
 
         def value(v, term=term):
             overlap = sum(tuple(q) in used for q in v["moves"])
-            return term(v) + 35 * overlap, v["tag"]
+            penalty = 2 if report["meta"].get("sampler") == "relax" else 35
+            return term(v) + penalty * overlap, v["tag"]
 
         choice = min(options, key=value)
         used.update(map(tuple, choice["moves"]))

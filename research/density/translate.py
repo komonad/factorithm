@@ -531,9 +531,15 @@ def campaign(args):
     seed = spec.get("seed", 0)
     print("base", base, flush=True)
     layout = read(args.reference) if args.reference else None
-    meta, jobs = proposals(
-        f, seed, args.samples, args.keep, layout, args.belt_only, args.ejections
-    )
+    if getattr(args, "relax", False):
+        import relax
+
+        meta, jobs = relax.proposals(f, seed, args.samples, args.keep, args.shrink)
+        meta["belt_only"] = args.belt_only
+    else:
+        meta, jobs = proposals(
+            f, seed, args.samples, args.keep, layout, args.belt_only, args.ejections
+        )
     if layout:
         meta["reference"] = hashlib.sha256(
             layout["blueprint"].strip().encode()
@@ -566,6 +572,19 @@ def campaign(args):
             "moves": [[k, *v] for k, v in sorted(changed.items()) if any(v)],
         }
         save(root / tag / "input.json", job)
+        if meta.get("sampler") == "relax":
+            probe = model(args.exe, job, "--probe")
+            if "conflicts" not in probe:
+                return dict(
+                    tag=tag, **edit, error=probe.get("error", "blocked approach")
+                )
+            return dict(
+                tag=tag,
+                **edit,
+                capacity=probe["coverage"],
+                wire=probe["wire"],
+                conflicts=probe["conflicts"],
+            )
         value = stats(model(args.exe, job))
         if value.get("capacity", 0) >= 1 - 1e-7:
             print(

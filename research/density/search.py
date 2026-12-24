@@ -46,6 +46,8 @@ def invoice(folder):
         "pipe_tiles",
         "arms",
         "machines",
+        "machine_tiles",
+        "machine_occupancy",
         "beacons",
         "cost_index",
         "beacon_run_score",
@@ -68,7 +70,7 @@ def score(m, rank):
     if rank == "belt_tiles":
         return m[rank], m["case"]
     return (
-        -m[rank] if rank == "alignment" else m[rank],
+        -m[rank] if rank in {"alignment", "machine_occupancy"} else m[rank],
         m["compact"],
         -m["alignment"],
         m["cost_index"],
@@ -85,13 +87,15 @@ def main(args):
     args.threads = args.multiplier = 1
     args.adaptive = False
     spec = task(args)
+    sampler = Path(translate.__file__)
+    kernel = sampler.with_name("relax.cu" if args.relax else "shifts.cu")
     state = {
         "config": spec,
         "initial_sha256": bench.digest(spec),
         "engine": args.binary,
         "model": fingerprint(args.model),
-        "sampler": fingerprint(Path(translate.__file__)),
-        "kernel": fingerprint(Path(translate.__file__).with_name("shifts.cu")),
+        "sampler": fingerprint(sampler),
+        "kernel": fingerprint(kernel),
         "settings": {
             k: getattr(args, k)
             for k in (
@@ -103,9 +107,12 @@ def main(args):
                 "verify",
                 "shrink",
                 "ejections",
+                "relax",
             )
         },
     }
+    if args.relax:
+        state["relaxation"] = fingerprint(sampler.with_name("relax.py"))
     root = args.run
     root.mkdir(parents=True, exist_ok=True)
     path = root / "experiment.json"
@@ -151,6 +158,7 @@ def main(args):
             belt_only=args.rank == "belt_tiles",
             ejections=args.ejections,
             shrink=args.shrink,
+            relax=args.relax,
         )
         output.mkdir(parents=True, exist_ok=True)
         report = output / "report.json"
@@ -217,6 +225,7 @@ if __name__ == "__main__":
         "--rank",
         choices=[
             "area",
+            "machine_occupancy",
             "compact",
             "alignment",
             "belt_tiles",
@@ -233,8 +242,15 @@ if __name__ == "__main__":
     p.add_argument("--keep", type=int, default=144)
     p.add_argument("--top", type=int, default=6)
     p.add_argument("--ejections", type=int, default=0)
+    p.add_argument(
+        "--relax",
+        action="store_true",
+        help="Price simultaneous block translations on CUDA",
+    )
     p.add_argument("--shrink", type=int, nargs=2, default=[0, 0])
     args = p.parse_args()
+    if args.relax and args.ejections:
+        p.error("--ejections applies only to the rigid group sampler")
     if (
         min(
             args.generations,
