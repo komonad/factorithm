@@ -297,6 +297,34 @@ impl Outline {
         if let Some(value) = job.floor.get("compaction") {
             adaptive::cut::refine(t, plan, &mut offsets, &mut size, value)?;
         }
+        Ok((size, offsets))
+    }
+
+    // An edit is relative to the mounted production cells. Supply-tree
+    // insertion may later renumber nodes and widen the inlet boundary.
+    fn arrange(&self, job: &Job, plan: &Plan, g: &mut Graph, f: &Settings) -> Answer<(P, Vec<P>)> {
+        let mut t = Topology::new(g)?;
+        t.shelves.clone_from(&self.order);
+        let (mut size, mut offsets) = self.positions(&t, job, plan, f)?;
+        if job.floor.contains_key("inlet_faces")
+            || job.floor.contains_key("tighten")
+            || job.design.contains_key("return_lanes")
+        {
+            crate::synthesis::orient_feeds(job, plan, g, &mut offsets)?;
+            if job.floor.contains_key("tighten") {
+                let variant = setting(job, "tighten", 0usize)?;
+                if variant >= explore::compaction::STEPS
+                    || !crate::fabric::lanes::flexible_feeds(job)
+                {
+                    return Err("生产排收紧参数无效".into());
+                }
+                explore::compaction::apply(g, &self.order, &mut offsets, &mut size, variant)?;
+                explore::manifolds::optimize(g, plan, &offsets, variant % 2)?;
+            }
+            if let Some(value) = job.design.get("return_lanes") {
+                crate::synthesis::returns::apply(g, plan, value)?;
+            }
+        }
         if let Some(value) = job.floor.get("refit") {
             let adjustment = serde_json::from_value::<Refit>(value.clone())
                 .map_err(|e| format!("floor.refit 格式无效 {e}"))?;
@@ -495,28 +523,9 @@ fn mount_cells(
         optimize: matches!(&*residual, "optimize" | "optimize_all"),
     };
 
+    let (mut size, mut offsets) = frame.arrange(job, plan, g, &f)?;
     let mut t = Topology::new(g)?;
     t.shelves.clone_from(&frame.order);
-    let (mut size, mut offsets) = frame.positions(&t, job, plan, &f)?;
-    if job.floor.contains_key("inlet_faces")
-        || job.floor.contains_key("tighten")
-        || job.design.contains_key("return_lanes")
-    {
-        crate::synthesis::orient_feeds(job, plan, g, &mut offsets)?;
-        if job.floor.contains_key("tighten") {
-            let variant = setting(job, "tighten", 0usize)?;
-            if variant >= explore::compaction::STEPS || !crate::fabric::lanes::flexible_feeds(job) {
-                return Err("生产排收紧参数无效".into());
-            }
-            explore::compaction::apply(g, &frame.order, &mut offsets, &mut size, variant)?;
-            explore::manifolds::optimize(g, plan, &offsets, variant % 2)?;
-        }
-        if let Some(value) = job.design.get("return_lanes") {
-            crate::synthesis::returns::apply(g, plan, value)?;
-        }
-        t = Topology::new(g)?;
-        t.shelves.clone_from(&frame.order);
-    }
     let mut b = Board::default();
     for &id in &t.shelves {
         append(&mut b, &g.blocks[id].cell.board, offsets[id])?;

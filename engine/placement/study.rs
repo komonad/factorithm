@@ -64,9 +64,9 @@ fn snapshot(job: &Job, plan: &Plan, mut g: Graph, trial: usize) -> Answer<Value>
     super::adaptive::apply(job, &mut g)?;
     let frame = Outline::prepare(job, plan, &mut g, trial)?;
     let f = Settings::new(job, plan, &g, trial)?;
-    let mut t = Topology::new(&g)?;
-    t.shelves.clone_from(&frame.order);
-    let (size, offsets) = frame.positions(&t, job, plan, &f)?;
+    let mut mounted = g.clone();
+    let (size, offsets) = frame.arrange(job, plan, &mut g, &f)?;
+    let t = Topology::new(&g)?;
     let mut blocks = Vec::new();
     for (i, b) in g.blocks.iter().enumerate() {
         let mut row = block(b, job, plan);
@@ -98,7 +98,7 @@ fn snapshot(job: &Job, plan: &Plan, mut g: Graph, trial: usize) -> Answer<Value>
         .collect::<Vec<_>>();
     let mut model =
         json!({"size":xy(size),"order":frame.order,"goals":t.goals,"blocks":blocks,"paths":paths});
-    match super::mount(job, plan, &mut g, trial, &frame) {
+    match super::mount(job, plan, &mut mounted, trial, &frame) {
         Ok(p) => {
             // Rebuilding the supply network may renumber non-production
             // nodes. The original shelf indices belong to the block table.
@@ -110,8 +110,8 @@ fn snapshot(job: &Job, plan: &Plan, mut g: Graph, trial: usize) -> Answer<Value>
                 .collect::<std::collections::BTreeMap<_, _>>());
             model["placed_size"] = json!(xy(p.size));
             model["intake"] = intake(&p);
-            model["reserve"] = json!(super::contention::reserve(&g));
-            model["coverage"] = crate::towers::quote(job, plan, trial, &g, &p);
+            model["reserve"] = json!(super::contention::reserve(&mounted));
+            model["coverage"] = crate::towers::quote(job, plan, trial, &mounted, &p);
             model["links"] = json!(p
                 .links
                 .iter()
@@ -196,4 +196,35 @@ fn inspect(input: &str, brief: bool) -> Answer<String> {
         job.quality
             .build(job.modules, || crate::inserters::supply(&plan, run))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mounted_links_follow_the_exported_cell_ports() -> Answer<()> {
+        let mut config: Value =
+            serde_json::from_str(include_str!("../../examples/green-circuits.json")).unwrap();
+        config["design"] = json!({"shared":true,"return_lanes":1,
+            "choices":[["electronic-circuit","contact","copper-cable"]]});
+        config["floor"] = json!({"crop":[0,0,0,0],"variant":1});
+        let model: Value = serde_json::from_str(&floor_model(&config.to_string())?).unwrap();
+        let links = model["links"].as_array().unwrap();
+        let row = model["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["count"].as_u64().is_some_and(|n| n > 0))
+            .unwrap();
+        for (key, end) in [("in", 3usize), ("out", 2)] {
+            for flow in row[key].as_array().unwrap() {
+                let p = [0, 1].map(|axis| {
+                    row["at"][axis].as_i64().unwrap() + flow[axis + 2].as_i64().unwrap()
+                });
+                assert!(links.iter().any(|l| l[0] == flow[0] && l[end] == json!(p)));
+            }
+        }
+        Ok(())
+    }
 }
