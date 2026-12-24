@@ -166,7 +166,10 @@ pub(super) fn fresh(
     }
     let lean = r.draw() < 0.85;
     let separate = lean || r.draw() < 0.6;
-    let area = matches!(job.objective.as_str(), "area" | "compact");
+    let area = matches!(
+        job.objective.as_str(),
+        "area" | "compact" | "machine_occupancy"
+    );
     let pitch = crate::inserters::tiers().primary().reach() + 1;
     let mut policy = json!({
         "fan_pitch":pitch, "pool_capacity":i%3!=1, "pair_bus":i%4!=2, "independent_feeds":i%5!=4,

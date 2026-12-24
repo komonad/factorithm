@@ -17,6 +17,7 @@ mod banks;
 pub(crate) mod contention;
 mod contour;
 mod crossings;
+pub(crate) mod density;
 mod estimate;
 pub(crate) mod explore;
 mod feeds;

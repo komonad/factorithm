@@ -202,8 +202,49 @@ pub(super) fn reclaims(before: &Value, after: &Value) -> bool {
         && matches!((before["double_beacon_span"].as_u64(),after["double_beacon_span"].as_u64()),(Some(a),Some(b))if b<a)
 }
 
+pub(super) fn density(job: &Job, plan: &Plan, base: &Candidate, round: usize) -> Vec<Job> {
+    if !job.machine_density()
+        || job.beacons
+        || job.platform()
+        || !job.design.is_empty()
+        || !job.floor.is_empty()
+        || !job.allocation.is_empty()
+        || !job.layout_search.is_empty()
+        || !plan.recycle_s.is_empty()
+        || data().heating.contains(&plan.surface)
+        || base.replay["design"]["shared"] != true
+    {
+        return Vec::new();
+    }
+    let Ok(mut cfg) = resolve(job, &base.replay) else {
+        return Vec::new();
+    };
+    if !cfg.floor.contains_key("crop")
+        || cfg.floor.contains_key("regions")
+        || cfg.floor.contains_key("transverse")
+    {
+        return Vec::new();
+    }
+    let Ok(trial) = super::variant(&cfg, 0) else {
+        return Vec::new();
+    };
+    cfg.floor.remove("refit");
+    // An exported intermediate and the consumers behind its split need
+    // headroom to replenish independent buffers between withdrawals.
+    if !plan
+        .processes
+        .iter()
+        .any(|op| op.inputs.keys().any(|k| plan.outputs_s.contains_key(k)))
+    {
+        cfg.design.insert("reserve".into(), json!(0.));
+    }
+    cfg.design.insert("return_lanes".into(), json!(0));
+    crate::placement::density::proposals(&cfg, plan, trial, job.seed.wrapping_add(round as u32))
+}
+
 pub(super) fn collectors(job: &Job, plan: &Plan, base: &Candidate) -> Vec<Job> {
     if job.design.contains_key("return_lanes")
+        || base.replay["design"].get("return_lanes").is_some()
         || base.replay["design"]["shared"] != true
         || synthesis::returns::filters(job).next().is_none()
         || job.platform()

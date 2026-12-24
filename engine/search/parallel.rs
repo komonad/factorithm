@@ -128,7 +128,16 @@ pub(super) fn evaluate(
                 area: v.metrics["area"].as_u64().ok_or("候选缺少面积")?,
             });
         }
-        validate(v)
+        let offers = super::lines::density(job, plan, &v, trial / plans.len());
+        let mut current = validate(v);
+        for cfg in offers {
+            let mut candidate = attempt(&cfg, plan, 0);
+            if let Ok(ref mut c) = candidate {
+                c.trial = trial;
+            }
+            current = super::choose(job, plan, current, candidate.and_then(&mut validate));
+        }
+        current
     };
     let mut result = run();
     if let Some(p) = parent.filter(|p| {

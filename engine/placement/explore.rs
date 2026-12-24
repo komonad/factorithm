@@ -113,8 +113,10 @@ pub(crate) fn local_supply(
 
 fn area_only(job: &Job) -> bool {
     match job.optimize.as_slice() {
-        [] => job.objective == "area",
-        [key] => key == "area" || key.get("area").and_then(Value::as_f64) == Some(0.),
+        [] => matches!(job.objective.as_str(), "area" | "machine_occupancy"),
+        [key] => ["area", "machine_occupancy"]
+            .iter()
+            .any(|k| key == k || key.get(*k).and_then(Value::as_f64) == Some(0.)),
         _ => false,
     }
 }
@@ -378,7 +380,10 @@ fn opening(job: &Job, demand: &Plan) -> Option<Draft> {
                 if let Some(revised) = rewrite::revise(&cfg, demand, &g.blocks[id], &mut rng) {
                     revisions.push(revised);
                 }
-                if matches!(job.objective.as_str(), "area" | "compact") {
+                if matches!(
+                    job.objective.as_str(),
+                    "area" | "compact" | "machine_occupancy"
+                ) {
                     let mut local = cfg;
                     local.floor.insert("repair".into(), json!([id]));
                     revisions.push(local);

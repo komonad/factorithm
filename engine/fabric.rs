@@ -154,7 +154,29 @@ pub(crate) fn inspect(
     seed: u32,
     prices: &BTreeMap<P, i32>,
 ) -> Answer<Preview> {
-    let opts = Rules::new(None, true);
+    estimate(b, size, links, prices, seed, Rules::new(None, true))
+}
+
+pub(crate) fn congestion(
+    b: &Board,
+    size: P,
+    links: &[Link],
+    seed: u32,
+    job: &crate::plan::Job,
+) -> Answer<usize> {
+    let mut opts = Rules::new(Some(job), true);
+    opts.rounds = 18;
+    estimate(b, size, links, &BTreeMap::new(), seed, opts).map(|p| p.hot.len())
+}
+
+fn estimate(
+    b: &Board,
+    size: P,
+    links: &[Link],
+    prices: &BTreeMap<P, i32>,
+    seed: u32,
+    opts: Rules,
+) -> Answer<Preview> {
     match solve(&mut b.clone(), size, links, seed, prices, Some(&opts))? {
         Run::Preview(view) => Ok(view),
         Run::Routed(_) => Err("预布线没有返回占用图".into()),

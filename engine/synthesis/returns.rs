@@ -624,6 +624,9 @@ pub(crate) fn selection(value: &Value) -> Answer<Selection> {
 
 pub(crate) fn apply(g: &mut Graph, plan: &Plan, value: &Value) -> Answer<()> {
     let Selection { count, filter } = selection(value)?;
+    if count == 0 {
+        return Ok(());
+    }
     let count = count as usize;
     let mut gains = g
         .blocks
