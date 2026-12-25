@@ -10,7 +10,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 
-fn intake(b: &mut Board, plant: &Plant<'_>, y: i32, slots: &[i32]) -> Answer<i32> {
+fn intake(b: &mut Board, plant: &Plant<'_>, fluid_row: i32, slots: &[i32]) -> Answer<i32> {
     let n = slots.len() as i32;
     let start = (slots[0] + slots[slots.len() - 1] + 1 - n) / 2;
     let k = plant.net.feed;
@@ -24,7 +24,7 @@ fn intake(b: &mut Board, plant: &Plant<'_>, y: i32, slots: &[i32]) -> Answer<i32
         .filter(|k| data().is_fluid(k))
         .enumerate()
     {
-        let row = (y / 2).min(start - 2) - i as i32 * 2;
+        let row = fluid_row.min(start - 2) - i as i32 * 2;
         b.port(P(0, row), liquid, false)?;
         b.pipe(P(1, row), liquid)?;
     }
@@ -36,23 +36,57 @@ fn assemble(
     plant: &mut Plant<'_>,
     mut graph: crate::synthesis::Graph,
     trial: usize,
+    lateral: bool,
 ) -> Answer<Candidate> {
     let demand = &plant.net.factory;
     let producers = graph.blocks.len();
     let mut placed = demand.clone();
     plant.processors(&mut graph, &mut placed.inputs_s)?;
-    let mut p = crate::placement::open(job, &placed, &mut graph, trial, plant.sources())?;
     let top = 2;
+    let mut sources = plant.sources();
+    let lanes = sources.ports.values().map(Vec::len).sum::<usize>() as i32;
+    let fluid_row = 2 * demand
+        .inputs_s
+        .keys()
+        .filter(|k| data().is_fluid(k))
+        .count() as i32
+        - 1;
+    let clearance = if trial.is_multiple_of(2) {
+        4
+    } else {
+        (lanes + 2).max(4)
+    }
+    .max(fluid_row + 2);
+    if lateral {
+        // The lower rack starts one tile below the manufacturing floor.
+        // Translate its pins into the coordinate frame of the first strip.
+        sources.lateral = true;
+        for pin in sources.ports.values_mut().flatten() {
+            pin.p.1 += clearance - top - 1;
+        }
+    }
+    let mut p = crate::placement::open(job, &placed, &mut graph, trial, sources)?;
     let height = p.size.1 + top;
     let mut b = Board::default();
-    plant.arrange(&graph, &p.offsets, p.size.0 - plant.rack.width - 1);
+    if !lateral {
+        plant.arrange(&graph, &p.offsets, p.size.0 - plant.rack.width - 1);
+    }
     let rack = &plant.rack;
-    let line = height + 1 - rack.board.bounds().0 .1;
+    let line = (if lateral { clearance } else { height + 1 }) - rack.board.bounds().0 .1;
     let slots = rack.slots.iter().map(|&y| y + line).collect::<Vec<_>>();
-    let start = intake(&mut b, plant, height, &slots)?;
+    let start = intake(
+        &mut b,
+        plant,
+        if lateral { fluid_row } else { height / 2 },
+        &slots,
+    )?;
     let shift = P(start, line);
     b.append(&rack.board, shift)?;
-    let right = (start + rack.width + 1).max(p.size.0);
+    let right = if lateral {
+        start + rack.width + 1 + p.size.0
+    } else {
+        (start + rack.width + 1).max(p.size.0)
+    };
     let size = crate::power::guard::powered_extent(&b, P(right, b.bounds().1 .1.max(height)), job)?;
     let by = P(size.0 - p.size.0, top);
     b.append(&p.b, by)?;
@@ -115,7 +149,21 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
     crate::discharge::stage(&mut graph, &local, &net.factory)?;
     let mut plant = Plant::new(job, net, &graph, trial)?;
     let mut result = loop {
-        match assemble(&local, &mut plant, graph.clone(), trial) {
+        // Both orientations use the same production graph and full material
+        // balance. Rank only after routing, powering and measuring each floor.
+        let side = job
+            .max_interface
+            .map(|_| assemble(&local, &mut plant, graph.clone(), trial, true));
+        let below = assemble(&local, &mut plant, graph.clone(), trial, false);
+        let measure = |mut c: Candidate| {
+            c.metrics = report::estimate(&c.b, job, plan, &Value::Null);
+            c
+        };
+        let mut result = below.map(measure);
+        if let Some(side) = side {
+            result = crate::search::choose(job, plan, result, side.map(measure));
+        }
+        match result {
             Ok(candidate) => break candidate,
             Err(reason) => {
                 if !plant.retry_feed() {
@@ -125,7 +173,6 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
         }
     };
     let b = &result.b;
-    let metrics = report::estimate(b, job, plan, &Value::Null);
     for p in plan.processes.iter().filter(|p| p.machine == "recycler") {
         let machines = b.entities.iter().filter(|e| e.recipe == p.recipe).count();
         let capacity = if p.recipe == plant.net.root.recipe {
@@ -143,7 +190,6 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
         };
         result.loads.as_array_mut().ok_or("缺少回收机的负载记录")?.push(json!({"recipe":p.recipe,"machines":machines,"capacity_s":capacity,"runs_s":p.runs_s,"fraction":p.runs_s/capacity}));
     }
-    result.metrics = metrics;
     result.replay = Value::Null;
     Ok(result)
 }

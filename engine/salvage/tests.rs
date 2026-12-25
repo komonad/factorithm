@@ -423,3 +423,31 @@ fn a_collector_cannot_use_material_sent_to_another_bank() -> crate::plan::Answer
         Ok(())
     })
 }
+
+#[test]
+fn narrow_recovery_floor_keeps_scrap_and_fluid_inputs() -> crate::plan::Answer<()> {
+    let mut config: serde_json::Value =
+        serde_json::from_str(include_str!("../../examples/fulgora-scrap.json")).unwrap();
+    config["per_min"]["electromagnetic-science-pack"] = json!(30);
+    config["levels"]["scrap-recycling"] = json!(0);
+    config["quality"] =
+        json!({"machines":"normal","beacons":"normal","inserters":"normal","modules":"normal"});
+    config["constraints"]["max_interface_width"] = json!(28);
+    config["placement"] = json!("adaptive");
+    config["objective"] = json!("area");
+    config["attempts"] = json!(3);
+    config.as_object_mut().unwrap().remove("period");
+    let result: serde_json::Value =
+        serde_json::from_str(&crate::generate(&config.to_string())?).unwrap();
+    assert!(result["metrics"]["interface_width"].as_u64().unwrap() <= 28);
+    for item in ["scrap", "heavy-oil"] {
+        assert!(result["inputs_s"][item].as_f64().unwrap() > 0.);
+        assert!(result["ports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["item"] == item));
+    }
+    assert_eq!(result["outputs_s"]["electromagnetic-science-pack"], 0.5);
+    Ok(())
+}

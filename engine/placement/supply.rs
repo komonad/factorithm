@@ -3,12 +3,13 @@
 use super::{Pin, P};
 use crate::catalog::Map;
 
-/// Horizontal offsets are relative to the outlet edge. A pin points into
-/// the strip area from either side, keeping its row relative to the strip.
+/// Lateral sources are relative to the inlet edge. Sources below the
+/// manufacturing floor are relative to its bottom right corner.
 #[derive(Clone, Default)]
 pub(crate) struct Sources {
     pub ports: Map<Vec<Pin>>,
     pub size: P,
+    pub lateral: bool,
 }
 
 impl Sources {
@@ -19,8 +20,8 @@ impl Sources {
             .flatten()
             .map(|p| {
                 P(
-                    size.0 + p.p.0,
-                    if p.d == crate::board::N {
+                    if self.lateral { p.p.0 } else { size.0 + p.p.0 },
+                    if !self.lateral && p.d == crate::board::N {
                         size.1 + p.p.1
                     } else {
                         p.p.1

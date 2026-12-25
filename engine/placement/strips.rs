@@ -263,7 +263,7 @@ pub(super) fn initial(
     };
     let mut rows = f.rows;
     if rows == 0 {
-        rows = if f.supplies.size.0 > 0 {
+        rows = if !f.supplies.lateral && f.supplies.size.0 > 0 {
             let base = f.supplies.size;
             (1..=t.shelves.len())
                 .min_by_key(|&n| {
@@ -318,7 +318,7 @@ pub(super) fn initial(
         .unwrap()
         + f.aisle;
     let natural_length: i64 = t.shelves.iter().map(|&i| i64::from(weights[i])).sum();
-    let rank_rows = if f.supplies.size.0 > 0 {
+    let rank_rows = if !f.supplies.lateral && f.supplies.size.0 > 0 {
         rows
     } else if f.rows > 0 {
         f.rows.min(t.shelves.len())
@@ -537,6 +537,17 @@ pub(super) fn initial(
             size,
         };
         members = estimate::improve(t, plan, f, geometry, members);
+    }
+    // Intermediate suppliers without a product goal can otherwise be
+    // placed beyond all their consumers on the far side of the floor.
+    if f.supplies.lateral && f.supply_order {
+        let mut upstream = vec![false; n];
+        for source in &g.supply {
+            upstream[source.owner] = true;
+        }
+        for band in &mut members {
+            band.sort_by_key(|&i| !upstream[i]);
+        }
     }
     for (strip, ids) in strips.iter().zip(members) {
         let free = strip.width - ids.iter().map(|&i| weights[i]).sum::<i32>();
