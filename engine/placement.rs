@@ -429,6 +429,11 @@ pub(crate) fn open(
     supplies: Sources,
 ) -> Answer<Placement> {
     let mut f = Settings::new(job, plan, g, trial)?;
+    if supplies.lateral && trial % 3 != 2 {
+        f.gap = setting(job, "gap", 1)?;
+        f.aisle = setting(job, "aisle", 2)?;
+        f.border = setting(job, "border", 1)?;
+    }
     f.supplies = supplies;
     f.intake = setting(job, "intake", 0.)?;
     let frame = Outline::frame(job, plan, g, &f)?;

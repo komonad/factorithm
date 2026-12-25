@@ -28,6 +28,7 @@ pub(super) struct Plant<'a> {
     retry_bands: Vec<i32>,
     pub draw_limits: Map<std::ops::RangeInclusive<f64>>,
     sinks: Sinks,
+    compact: bool,
 }
 
 fn products(op: &Process, rate: f64) -> Rates {
@@ -75,6 +76,7 @@ impl<'a> Plant<'a> {
         let first = products(net.root, take);
         let per_bank = net.bank_capacity(take, rows, banks);
         let utilization = (capacity / take).min(per_bank / (take * f64::from(rows)));
+        let mut mixed_headroom = true;
         let mut active = vec![Vec::new(); banks as usize];
         let mut draw_limits = Map::new();
         let mut target = vec![Rates::new(); banks as usize];
@@ -92,6 +94,9 @@ impl<'a> Plant<'a> {
                 n
             };
             let nominal = op.runs_s / n as f64;
+            // A shared belt can lose part of a batch to the terminal sink.
+            // Retain dedicated separation for branches needing nearly every item.
+            mixed_headroom &= nominal <= supply * super::distribution::MIN_DRAW;
             let branch = Branch::size(op, nominal / headroom);
             let cap = branch.rate.min(supply);
             branches.push(branch);
@@ -154,13 +159,35 @@ impl<'a> Plant<'a> {
             .zip(&target)
             .map(|(group, draw)| Split::plan(&net, &first, group, rows, draw, utilization))
             .collect::<Vec<_>>();
-        if splits.iter().any(Option::is_none) {
+        // A mixed belt needs room for both discharges. Each secondary
+        // filter unloads onto a single unstacked lane.
+        let lane =
+            crate::catalog::data().belts[crate::inserters::tiers().primary().key].speed * 240.;
+        let filter_capacity = crate::inserters::throughput(BULK, "feed-filtered")
+            .min(crate::inserters::throughput(BULK, "extract"))
+            .min(lane)
+            * headroom;
+        let compact = job.max_interface.is_some()
+            && trial % 3 != 2
+            && mixed_headroom
+            && rows == 1
+            && first.values().sum::<f64>() <= crate::catalog::data().belt_rate(net.feed) / 2.
+            && splits.iter().all(Option::is_some)
+            && net.branches.iter().all(|(_, op)| {
+                op.outputs.len() == 1
+                    || op
+                        .outputs
+                        .keys()
+                        .filter_map(|k| net.factory.inputs_s.get(k))
+                        .all(|&q| q <= filter_capacity)
+            });
+        if compact || splits.iter().any(Option::is_none) {
             draw_limits.clear();
         }
         let pitch = super::overflow::pitch_for_branch(body.max(banks), branch / choices.len());
         let mut sinks = Sinks::with_pitch(pitch);
         for (group, split) in active.iter().zip(&mut splits) {
-            if let Some(c) = split {
+            if let Some(c) = split.as_mut().filter(|_| !compact) {
                 let taps = c.direct.iter().filter(|k| c.protect.contains(*k)).count();
                 let projected = 11 + (c.direct.len() + group.len() - 1 + 3 * taps) as i32;
                 c.balance(&mut sinks, job, rows, &first, projected);
@@ -184,6 +211,7 @@ impl<'a> Plant<'a> {
             returns,
             branches,
             sinks,
+            compact,
             blocks: Vec::new(),
             rack: Rack::default(),
             retry_bands: Vec::new(),
@@ -285,7 +313,7 @@ impl<'a> Plant<'a> {
         let net = &self.net;
         let sign = if d == N { 1 } else { -1 };
         let mut output = Map::<P>::new();
-        if let Some(c) = split {
+        if let Some(c) = split.filter(|_| !self.compact) {
             let mut last: Option<P> = None;
             let mut crossings = Vec::new();
             let high = net.branches[c.target].0;
@@ -386,12 +414,18 @@ impl<'a> Plant<'a> {
                     .map(String::as_str)
                     .chain(group.iter().rev().map(|&i| net.branches[i].0))
                 {
-                    east(b, base.1, pos.0, pos.0 + 2, "")?;
+                    if self.compact && split.is_some_and(|s| s.protect.contains(k)) {
+                        output.insert(k.into(), tap(b, pos, k, d)?);
+                        pos.0 += 4;
+                        continue;
+                    }
+                    let step = if self.compact { 1 } else { 2 };
+                    east(b, base.1, pos.0, pos.0 + step, "")?;
                     let pin = collect(b, pos, k, d)?;
                     if let Some(lower) = output.insert(k.into(), pin) {
                         rise(b, lower.step(d, 1), pin.1 + sign * 5, k, d)?;
                     }
-                    pos.0 += 2;
+                    pos.0 += step;
                 }
                 self.sinks.place(b, pos, &self.first)?;
             }
@@ -472,11 +506,24 @@ impl<'a> Plant<'a> {
                 b.belt(to, d)?;
                 b.tag(to, product);
                 to
+            } else if self.compact {
+                b.belt(to, E)?;
+                b.add(
+                    BULK,
+                    to.step(d, 1),
+                    d ^ 2,
+                    json!({"use_filters":true,"filters":[{"index":1, "name":product,
+                         "quality":"normal","comparator":"="}]}),
+                )?;
+                let out = to.step(d, 2);
+                b.belt(out, d)?;
+                b.tag(out, product);
+                out
             } else {
                 tap(b, to, product, d)?
             };
             unit.exits.insert(product.clone(), pin);
-            to.0 += 4;
+            to.0 += if self.compact { 1 } else { 4 };
         }
         if op.outputs.len() > 1 {
             self.sinks.place(b, to, &self.returns[i])?;
