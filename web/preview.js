@@ -720,6 +720,17 @@ export function makePreview(root, label) {
     hot = null,
     pending = false;
   const pointers = new Map();
+  let selectRect = null, drag = null, rect = null;
+  function tile(event) {
+    const [x, y] = local(event);
+    return [clamp(Math.floor((x - frame.x) / frame.z), 0, plan.width - 1),
+      clamp(Math.floor((y - frame.y) / frame.z), 0, plan.height - 1)];
+  }
+  function updateRect(event) {
+    const [x, y] = tile(event);
+    rect = [Math.min(x, drag.x), Math.min(y, drag.y), Math.max(x, drag.x) + 1, Math.max(y, drag.y) + 1];
+    paintNext();
+  }
 
   function paintNext() {
     if (pending) return;
@@ -740,6 +751,17 @@ export function makePreview(root, label) {
       frame = viewBox(width, height, plan, zoom, pan);
       const overview = useThumbnail(mode.value, frame.z, options.trace);
       paint(context, frame, plan, options, hot, overview);
+      if (rect) {
+        const [x,y,u,v] = rect;
+        const box = [frame.x+x*frame.z, frame.y+y*frame.z, (u-x)*frame.z, (v-y)*frame.z];
+        context.save();
+        context.fillStyle = "#2768ff18";
+        context.strokeStyle = "#2058eb";
+        context.lineWidth = 2;
+        context.fillRect(...box);
+        context.strokeRect(...box);
+        context.restore();
+      }
       modeLabel.textContent =
         mode.value === "auto"
           ? overview
@@ -831,11 +853,23 @@ export function makePreview(root, label) {
     if (event.button !== 0 || !plan) return;
     cancelHint();
     canvas.setPointerCapture(event.pointerId);
+    if (selectRect && frame) {
+      if (!drag) {
+        const [x,y] = tile(event);
+        drag = { id: event.pointerId, x, y };
+        updateRect(event);
+      }
+      return;
+    }
     const at = local(event);
     pointers.set(event.pointerId, { at, start: at, moved: false });
     canvas.classList.add("dragging");
   });
   canvas.addEventListener("pointermove", (event) => {
+    if (selectRect) {
+      if (drag?.id === event.pointerId) updateRect(event);
+      return;
+    }
     const now = local(event),
       pointer = pointers.get(event.pointerId);
     if (!pointer) {
@@ -860,6 +894,14 @@ export function makePreview(root, label) {
     paintNext();
   });
   const release = (event) => {
+    if (drag?.id === event.pointerId) {
+      if (event.type === "pointerup") updateRect(event);
+      else rect = null;
+      drag = null;
+      if (rect) selectRect(rect);
+      paintNext();
+      return;
+    }
     const pointer = pointers.get(event.pointerId);
     if (pointer && !pointer.moved && event.type === "pointerup") {
       const point = local(event);
@@ -983,6 +1025,13 @@ export function makePreview(root, label) {
 
   return {
     trace,
+    selectRect(callback) {
+      cancelHint();
+      selectRect = callback;
+      rect = drag = null;
+      root.classList.toggle("selecting", Boolean(callback));
+      paintNext();
+    },
     set(result, refresh = false) {
       plan = result && scene(result, label);
       hot = null;

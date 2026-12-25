@@ -135,7 +135,7 @@ pub(crate) fn annotate(b: &mut Board) {
     }
 }
 
-fn preview_board(bp: &Value) -> Answer<Board> {
+pub(crate) fn preview_board(bp: &Value) -> Answer<Board> {
     let b = read_board(bp, None)?;
     if !b.entities.iter().any(|e| !e.external() && e.name != POWER) {
         return Err("蓝图中缺少厂内设备".into());

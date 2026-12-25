@@ -75,6 +75,11 @@ fn dispatch(op: u32) -> Result<String, String> {
                 if text.len() > MAX_BLUEPRINT {
                     return Err("蓝图串超过 10 MiB".into());
                 }
+                if let Some(bounds) = source.get("redraw") {
+                    let rect =
+                        serde_json::from_value(bounds.clone()).map_err(|_| "重绘范围无效")?;
+                    return crate::redraw::redraw(text, rect);
+                }
                 crate::inspect(text)
             }
             9 => {

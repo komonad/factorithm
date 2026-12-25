@@ -453,10 +453,11 @@ function current() {
 function indicate() {
   const badge = $("origin");
   const stale = Boolean(result && !current());
+  if (stale && redrawSession) closeRedraw();
   $("viewer").dataset.stale = String(stale);
-  $("copy").disabled = $("download").disabled = !result || stale;
+  $("copy").disabled = $("download").disabled = !result || stale || Boolean(redrawSession?.after);
   $("stale").hidden = !stale;
-  $("verification").hidden = !result || stale;
+  $("verification").hidden = !result || stale || Boolean(redrawSession?.after);
   badge.hidden = !result;
   if (!result) return;
   const origin = result.value.source;
@@ -1561,7 +1562,91 @@ function productNames(names) {
     .join(" · ");
 }
 
+let redrawSession, undoRedraw;
+function closeRedraw(restore = true) {
+  if (!redrawSession) return;
+  redrawSession.controller.abort();
+  if (restore && redrawSession.after && result === redrawSession.base) preview.set(result.value, true);
+  preview.selectRect(null);
+  redrawSession = null;
+  $("redraw-review").hidden = true;
+  $("redraw-tools").hidden = false;
+  indicate();
+}
+
+function startRedraw() {
+  if (!current() || request) return toast("请先停止搜索并打开蓝图。");
+  const edit = { base: result, controller: new AbortController() };
+  redrawSession = edit;
+  $("redraw-tools").hidden = true;
+  $("redraw-review").hidden = false;
+  $("redraw-apply").hidden = $("redraw-before").hidden = true;
+  $("redraw-status").textContent = "拖框选中绕路两端 · 仅重布地面带和管道，固定机器与接点";
+  preview.trace("");
+  preview.selectRect(async (rect) => {
+    if (edit.busy) return;
+    edit.busy = true;
+    $("redraw-status").textContent = "正在重布线路…";
+    try {
+      const next = await engine.inspect(edit.base.value.blueprint, edit.controller.signal, rect);
+      if (edit !== redrawSession || result !== edit.base) return;
+      const { runs, belts, pipes, turns } = next.redraw;
+      edit.after = next;
+      preview.selectRect(null);
+      preview.set(next, true);
+      $("verification").hidden = true;
+      $("copy").disabled = $("download").disabled = true;
+      $("redraw-before").hidden = $("redraw-apply").hidden = false;
+      $("redraw-before").textContent = "看原图";
+      $("redraw-status").textContent = `预览 · ${runs} 段，少 ${belts} 格带、${pipes} 格管，转弯 ${turns > 0 ? "−" : turns < 0 ? "+" : ""}${Math.abs(turns)}`;
+    } catch (err) {
+      if (edit === redrawSession) $("redraw-status").textContent = err.message;
+    } finally {
+      edit.busy = false;
+    }
+  });
+}
+
+function setupRedraw() {
+  $("redraw").onclick = startRedraw;
+  $("redraw-cancel").onclick = () => closeRedraw();
+  $("redraw-before").onclick = () => {
+    const edit = redrawSession;
+    if (!edit?.after) return;
+    edit.original = !edit.original;
+    preview.set(edit.original ? edit.base.value : edit.after, true);
+    $("redraw-before").textContent = edit.original ? "看新图" : "看原图";
+  };
+  $("redraw-apply").onclick = () => {
+    if (!redrawSession?.after || !current()) return;
+    const { base, after } = redrawSession;
+    const title = $("name").textContent;
+    endSearch();
+    display(after, "局部重绘", false, true);
+    undoRedraw = { base, title };
+    $("redraw-undo").hidden = false;
+    toast("已应用。请在游戏中确认供料与交付。");
+  };
+  $("redraw-undo").onclick = () => {
+    if (!undoRedraw) return;
+    const { base, title } = undoRedraw;
+    display(base.value, title, base.sample, true);
+    result.signature = base.signature;
+    indicate();
+  };
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && redrawSession) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeRedraw();
+    }
+  }, true);
+}
+
 function display(value, title, sample, refresh = false) {
+  closeRedraw(false);
+  undoRedraw = null;
+  $("redraw-undo").hidden = true;
   if (!value?.blueprint || !value.layout?.entities?.length || !value.metrics)
     throw new Error("求解器没有返回有效的工厂布局。");
   cancelPreview();
@@ -1600,6 +1685,7 @@ function display(value, title, sample, refresh = false) {
 }
 
 function clearResult() {
+  closeRedraw(false);
   result = null;
   $("name").textContent = "蓝图预览";
   $("name").title = "";
@@ -1612,6 +1698,7 @@ function clearResult() {
 }
 
 function setupResult() {
+  setupRedraw();
   $("drawing").addEventListener("trace", (event) => {
     for (const b of document.querySelectorAll("button[data-item]"))
       b.setAttribute("aria-pressed", String(event.detail === b.dataset.item));
@@ -1686,6 +1773,7 @@ function endSearch(phase) {
 }
 
 function busy(controller) {
+  if (controller) closeRedraw();
   request = controller;
   const running = Boolean(controller);
   const state = session?.search.state;

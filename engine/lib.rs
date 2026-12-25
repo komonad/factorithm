@@ -26,6 +26,8 @@ mod quality;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ranking;
 mod recovery;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod redraw;
 pub mod regularity;
 mod report;
 mod router;

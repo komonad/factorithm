@@ -522,6 +522,16 @@
               <i data-icon="angle"></i>
             </div>
           </div>
+          <div id="redraw-tools" class="toolbar">
+            <button type="button" id="redraw" title="框选区域，重新布置独立的地面传送带和管道">框选重绘</button>
+            <button type="button" id="redraw-undo" hidden>撤销</button>
+          </div>
+          <div id="redraw-review" class="toolbar" hidden>
+            <span id="redraw-status" role="status"></span>
+            <button type="button" id="redraw-before" hidden>看原图</button>
+            <button type="button" id="redraw-apply" hidden>应用</button>
+            <button type="button" id="redraw-cancel">取消</button>
+          </div>
           <div id="layer-options" class="menu" popover="auto">
             <label for="layer">显示图层</label>
             <select class="field" id="layer">

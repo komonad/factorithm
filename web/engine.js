@@ -143,11 +143,11 @@ export function equipment(config, signal) {
   return run(11, config, signal);
 }
 
-export async function inspect(blueprint, signal) {
+export async function inspect(blueprint, signal, redraw) {
   blueprint = blueprint.trim();
   if (blueprint.length > blueprintLimit || encoded.encode(blueprint).byteLength > blueprintLimit)
     throw new Error("蓝图串不能超过 10 MiB。");
-  return run(8, { blueprint }, signal);
+  return run(8, { blueprint, redraw }, signal);
 }
 
 export async function networkExample() {

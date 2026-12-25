@@ -3107,3 +3107,20 @@ noscript {
     display: none;
   }
 }
+
+#redraw-tools {
+  top: calc(var(--pad) + 48px);
+  left: var(--pad);
+}
+#redraw-review {
+  top: calc(var(--pad) + 48px);
+  left: var(--pad);
+  max-width: calc(100% - 2 * var(--pad));
+  padding-left: 9px;
+  flex-wrap: wrap;
+  z-index: 3;
+}
+#redraw-review button { white-space: nowrap; }
+#redraw-apply { color: var(--accent, #2255dc); font-weight: 600; }
+#drawing.selecting #canvas { cursor: crosshair; }
+#viewer[data-stale="true"] #redraw-tools { display: none; }
