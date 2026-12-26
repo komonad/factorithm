@@ -74,7 +74,37 @@
     ]
   },
   "circuits-normal": {
-    "blueprint_sha256": "841ad0eabdcc8a8b1ce8e9b2edaa4ac8462a34d7bd6dec341774c84084edeb52",
+    "blueprint_sha256": "9c05a933765e0c2c47a5f5f6b4e14c579e6456d1d9277391c0151a2eb0eda381",
+    "levels": {
+      "low-density-structure": 1,
+      "plastic-bar": 0,
+      "processing-unit": 1,
+      "steel-plate": 6
+    },
+    "game": "2.1.28",
+    "mode": "demand",
+    "warmup_s": 960,
+    "window_s": 3600,
+    "period_s": 1,
+    "products": [
+      {
+        "product": "advanced-circuit",
+        "target": 24,
+        "minimum": 4,
+        "total": 86580,
+        "withdrawn": 86400
+      },
+      {
+        "product": "processing-unit",
+        "target": 12,
+        "minimum": 4,
+        "total": 43204,
+        "withdrawn": 43200
+      }
+    ]
+  },
+  "circuits-normal-depth": {
+    "blueprint_sha256": "3c9dc6f8a1117e19cf2b798232a1564c2e67d725d50aceb88c3cbbca86106273",
     "levels": {
       "low-density-structure": 1,
       "plastic-bar": 0,
@@ -99,36 +129,6 @@
         "target": 12,
         "minimum": 12,
         "total": 7200,
-        "withdrawn": 7200
-      }
-    ]
-  },
-  "circuits-normal-depth": {
-    "blueprint_sha256": "abeafaa703be7e1869454ff8928cd1d46f2cc1101d0d278d2ff377afa359b387",
-    "levels": {
-      "low-density-structure": 1,
-      "plastic-bar": 0,
-      "processing-unit": 1,
-      "steel-plate": 6
-    },
-    "game": "2.1.28",
-    "mode": "demand",
-    "warmup_s": 960,
-    "window_s": 600,
-    "period_s": 1,
-    "products": [
-      {
-        "product": "advanced-circuit",
-        "target": 24,
-        "minimum": 24,
-        "total": 14400,
-        "withdrawn": 14400
-      },
-      {
-        "product": "processing-unit",
-        "target": 12,
-        "minimum": 0,
-        "total": 7212,
         "withdrawn": 7200
       }
     ]
@@ -265,8 +265,32 @@
       }
     ]
   },
+  "fulgora-arrival": {
+    "blueprint_sha256": "de66bce352b0dee341468873ff8d058c335be7cf0d036632d2c036675fa8546f",
+    "levels": {
+      "low-density-structure": 1,
+      "plastic-bar": 0,
+      "processing-unit": 1,
+      "scrap-recycling": 0,
+      "steel-plate": 6
+    },
+    "game": "2.1.28",
+    "mode": "demand",
+    "warmup_s": 1800,
+    "window_s": 3600,
+    "period_s": 1,
+    "products": [
+      {
+        "product": "electromagnetic-science-pack",
+        "target": 1,
+        "minimum": 0,
+        "total": 3617,
+        "withdrawn": 3600
+      }
+    ]
+  },
   "fulgora-scrap": {
-    "blueprint_sha256": "ef1a2e67c95012c27bb824c38a1c5a418a08ca5b80e4e756220ddd58222fe812",
+    "blueprint_sha256": "c35f48af41bdc59a8b9a9fcd322f266f574a5ee4246ac5b967d358b34384fc4a",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -316,7 +340,7 @@
     ]
   },
   "green-circuits-depth": {
-    "blueprint_sha256": "9209da052d3c5bacb3f580f5cfa712acc2e1306df69e9d423890e023dbc8095b",
+    "blueprint_sha256": "e65a12c2f3d9873fb96fff7c44c22b8c639644115539821d24e7178f7bac3302",
     "levels": {
       "low-density-structure": 0,
       "plastic-bar": 0,
@@ -431,7 +455,7 @@
     ]
   },
   "planet-vulcanus": {
-    "blueprint_sha256": "d1a592158a41eb3e74626203b297997a73833650258da00e75c691e4cf92d764",
+    "blueprint_sha256": "fa3a3d3bd4c5a4ab1e82af90afabc70ee05c9cf7b717520c8e1f18c0a4abb571",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -520,7 +544,7 @@
     ]
   },
   "rocket-90": {
-    "blueprint_sha256": "90228bd50ea3337f5ca77a94f2bad0b21db8057c7a0681d4011ef56c1a63a79d",
+    "blueprint_sha256": "0e7b07db64c629eb1cdc0891fa484b2a191627d8b5fee36eb8679b5f7c1a1c21",
     "levels": {
       "asteroid": 0,
       "low-density-structure": 0,
@@ -561,7 +585,7 @@
     ]
   },
   "rocket-supplies": {
-    "blueprint_sha256": "34fa2efa0ccb24f9100e1f8e3ff712f8df118829b5dccd4cf601c406306fe8e1",
+    "blueprint_sha256": "2265a4671501793858b02d9273aafdcd12fa8723564b42a52521fdd3200ad410",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -588,8 +612,8 @@
       {
         "product": "processing-unit",
         "target": 240,
-        "minimum": 232,
-        "total": 143992,
+        "minimum": 228,
+        "total": 144000,
         "withdrawn": 144000
       },
       {
@@ -602,7 +626,7 @@
     ]
   },
   "science-61": {
-    "blueprint_sha256": "f11ead6502d362bf508fdce212390add2e933eafd5eccfc734f178ad58a4ba15",
+    "blueprint_sha256": "043b4588d56f88674558578b61e078daa77afe5e0848130670d6b861a7cd090a",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 1,
@@ -664,7 +688,7 @@
     ]
   },
   "science-75": {
-    "blueprint_sha256": "3c229d1c3a78f2800ffed4cd2b0ef380e518830736788ca132f75d57313ea78c",
+    "blueprint_sha256": "a544d5b96a222b27425dfd612394f71caae75da2403608def92cc79112d0c4be",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 1,
@@ -726,7 +750,7 @@
     ]
   },
   "science-75-legendary": {
-    "blueprint_sha256": "80dc537bd9caa4fd8074a300463938cad87e857407e00f60608c053f735071a5",
+    "blueprint_sha256": "f68dbb1fe33dafbf13ced0fc48cf4b6f443ebc21888916a5a7ead19f4cd39d1d",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -788,7 +812,7 @@
     ]
   },
   "science-compact": {
-    "blueprint_sha256": "d20532154e51ebf4489b04476dd446c984c3a5988409be1145e00fa1c6bd8a9b",
+    "blueprint_sha256": "68ca38696b1df8a9fbd6c107917270619ffcfbcbb430d05e87abc9216b97ff82",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 1,
@@ -850,7 +874,7 @@
     ]
   },
   "science-legendary": {
-    "blueprint_sha256": "af1d96dc55d8e1bcdd82f917df6b24f45e9014f95b8a2749c3df5e1dd3b19b04",
+    "blueprint_sha256": "752233fdacd598c6e47cc1ac4e71fecfd70bcb214a5648dae4e0edddb0ecf46a",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -912,7 +936,7 @@
     ]
   },
   "science-legendary-box": {
-    "blueprint_sha256": "50e8fe7d0d94ed9b3ed2edd17b5c559266c512543bf1949c27b95b426df3036e",
+    "blueprint_sha256": "31568b392cfaa7ffef0d4a750b824561917db7e5eb560948c89666bd9edae3d1",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -974,7 +998,7 @@
     ]
   },
   "science-legendary-depth": {
-    "blueprint_sha256": "024e0d069319f317ea6e5283d0d7293b7f5625c278594a1612e32934ba894242",
+    "blueprint_sha256": "58605338091a3dae09bee120902750d07bfefe72ed3ff49e27373139fad3b27f",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -1001,8 +1025,8 @@
       {
         "product": "chemical-science-pack",
         "target": 240,
-        "minimum": 236,
-        "total": 143996,
+        "minimum": 240,
+        "total": 144000,
         "withdrawn": 144000
       },
       {
@@ -1036,7 +1060,7 @@
     ]
   },
   "science-legendary-width": {
-    "blueprint_sha256": "c286e37d587785d5fbcf0deb8abc797b533fb1eb04eb6dd4e910c2e82122c921",
+    "blueprint_sha256": "84f2389aff80e7ee94091972d11ccce24c2ca145b275a765eecd56ae459edd0a",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -1098,7 +1122,7 @@
     ]
   },
   "science-lines": {
-    "blueprint_sha256": "4e8b84a4dc16c4ec9dda6f1d9229177698b2ca66cdb6282adaf113c7a44fafae",
+    "blueprint_sha256": "451ed8024146fdb1c90217a7c0bbd200aa8ffacae703d9043b68618fd461306f",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -1160,7 +1184,7 @@
     ]
   },
   "science-narrow": {
-    "blueprint_sha256": "acca9c37266ddd6fe7183cab8c9df2aa35db87a6cd38df39d06c464358bc4b75",
+    "blueprint_sha256": "db9e0039826a1de276675558b9c0170bce8aa02ee1957f505ee4b8c6006732a3",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 1,
@@ -1280,7 +1304,7 @@
     ]
   },
   "science-pair": {
-    "blueprint_sha256": "cb8151d12cbee5c3442d3a32fac90a055f1113740426b817409546736c430386",
+    "blueprint_sha256": "4f6c258fcf67f33ac2802b3bc02e438582171852c82ede51efcb57cc9de70561",
     "levels": {
       "low-density-structure": 0,
       "plastic-bar": 0,
@@ -1296,15 +1320,15 @@
       {
         "product": "automation-science-pack",
         "target": 40,
-        "minimum": 20,
-        "total": 24124,
+        "minimum": 24,
+        "total": 24088,
         "withdrawn": 24000
       },
       {
         "product": "logistic-science-pack",
         "target": 40,
-        "minimum": 16,
-        "total": 24096,
+        "minimum": 20,
+        "total": 24064,
         "withdrawn": 24000
       }
     ]

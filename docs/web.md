@@ -17,6 +17,8 @@
 3. 拖动画布平移，用滚轮或双指放大查看配方、机械臂和传送带方向。点击设备、出入口或“物料流量”中的物料追踪路径，按 `Esc` 退出。切换和退出追踪时画布位置和缩放保持不变。点击“适应画布”或在画布上按 `0` 可查看全图。
 4. 在游戏中启用太空时代和 Editor Extensions。点击“复制蓝图串”，在游戏快捷栏中选择“导入字符串”并粘贴。蓝图使用永续接口。供电栏会标明行星工厂是否带测试电源。实际接入生产线时需提供等效的物料供应、成品回收和供电。
 
+导入已有蓝图后，点击 **框选重绘**，拖框包含要改线的两端。可重排的对象限于独立的地面带和管道。机器、地下段、取放点以及框外接口保持原位。可以比较前后布局并撤销。重绘不重新计算整厂产量。
+
 ## 设备与电网
 
 “设备与电网”中，生产设备、插件塔和机械臂各有独立的品质设置。机内产能插件、机内速度插件和塔内速度插件可分别选择等级（1 至 3 级）和品质（普通至传说）。例如，给生产设备装 2 级稀有产能插件时，塔内仍可用 3 级传说速度插件。供电范围和电线长度取决于电杆型号及其品质。
@@ -51,13 +53,17 @@
 
 [祝融星的冶金工厂](https://factorithm.pages.dev/?example=planet-vulcanus)把钨矿分成两路，分别制造钨板和碳化钨，合成每分钟 28,800 个冶金科技包。[玄冥星的低温工厂](https://factorithm.pages.dev/?example=cryogenic)每分钟生产 28,800 个低温科技包，外供钬板、氨水、氟、锂盐水和原油。冷启动时需要给供热塔预装固体燃料，升温后工厂自行生产燃料并循环使用氟酮。
 
+[电磁科技包 60 SPM](https://factorithm.pages.dev/?example=fulgora-arrival)使用普通品质、二级插件和单层蓝带，可在配置中修改运量加成或废料回收增产等级。
+
+[雷神星的废料循环](https://factorithm.pages.dev/?example=fulgora-scrap)用废料和重油生产电磁科技包。在“工艺计算”中开启余料回收，再用“混合余料处理”比较直接回收、自动选择和优先制造后回收。点击“预计余料流向”可分别查看新取料与就地返料。工艺计算展示首个方案，生成后可在负载页核对实际布置的工序。
+
 ## 布局对照
 
 打开 **示例库 → [布局对照](https://factorithm.pages.dev/?gallery=layouts)**。每组固定产量、设备、科技和外供原料，卡片列出实际占地、传送带和管道总长。地下段计入长度，外部供料和取货接口不计入尺寸。卡片上的种子和轮数对应已实测的蓝图，载入后可以继续修改。
 
-例如把六色工厂放进 150 × 122 格的场地。[只限进深](https://factorithm.pages.dev/?example=science-legendary-depth)时需要 126 格宽，[只限宽度](https://factorithm.pages.dev/?example=science-legendary-width)时需要 175 格深。[同时限制两边](https://factorithm.pages.dev/?example=science-legendary-box)得到 148 × 114。三份配置的生产条件、种子和 12 轮预算都相同。
+例如把六色工厂放进 150 × 122 格的场地。[只限进深](https://factorithm.pages.dev/?example=science-legendary-depth)时需要 125 格宽，[只限宽度](https://factorithm.pages.dev/?example=science-legendary-width)时需要 156 格深。[同时限制两边](https://factorithm.pages.dev/?example=science-legendary-box)得到 147 × 114。三份配置的生产条件和种子相同。
 
-打开其中一张后，在“高级设置 → 布局条件”里修改边界。要按示例的预算重搜，选择“固定轮数”，填入 12。切换回“均衡”或“持续搜索”可继续探索其他布局。
+打开其中一张后，在“高级设置 → 布局条件”里修改边界。要按示例的预算重搜，选择“固定轮数”。限进深的示例填 3，其余两份填 12。切换回“均衡”或“持续搜索”可继续探索其他布局。
 
 ## 六色科技包示例
 
@@ -68,11 +74,11 @@
 | 59 格 | [272 × 59](https://factorithm.pages.dev/?example=science-compact) | [science-compact.json](../examples/science-compact.json) |
 | 61 格 | [282 × 61](https://factorithm.pages.dev/?example=science-61) | [science-61.json](../examples/science-61.json) |
 | 70 格 | [249 × 69](https://factorithm.pages.dev/?example=science-narrow) | [science-narrow.json](../examples/science-narrow.json) |
-| 75 格 | [216 × 75](https://factorithm.pages.dev/?example=science-75) | [science-75.json](../examples/science-75.json) |
+| 75 格 | [216 × 74](https://factorithm.pages.dev/?example=science-75) | [science-75.json](../examples/science-75.json) |
 
-使用 10 级增产科技和传说变电站时，可比较 [255 × 59](https://factorithm.pages.dev/?example=science-legendary) 与 [222 × 71](https://factorithm.pages.dev/?example=science-75-legendary)。后者将接口上限放宽到 75 格，进深限制为 222 格。
+使用 10 级增产科技和传说变电站时，可比较 [254 × 59](https://factorithm.pages.dev/?example=science-legendary) 与 [222 × 71](https://factorithm.pages.dev/?example=science-75-legendary)。后者将接口上限放宽到 75 格，进深限制为 222 格。
 
-点击“生成蓝图”会用示例显示的参数重新求解。216 × 75 示例展开“分排搜索”，可调整边距、裁边、进深压缩量、退火轮数和转弯代价。选择“恢复自动搜索”清空这些参数。见[字段说明](configuration.md#分排搜索)。游戏实测按出口检查每个取货周期的累计交付量。
+点击“生成蓝图”会用示例显示的参数重新求解。216 × 74 示例展开“分排搜索”，可调整边距、裁边、进深压缩量、退火轮数和转弯代价。选择“恢复自动搜索”清空这些参数。见[字段说明](configuration.md#分排搜索)。游戏实测按出口检查每个取货周期的累计交付量。
 
 ## 工艺规划与布局约束
 
@@ -80,7 +86,7 @@
 
 “跨地表运输”按各地需求、可用原料和有向航线计算平均运量。点击“生成各地蓝图”后，可以逐地查看和导出工厂。航线运量与发射频次是规划值，火箭和运输平台需要另行建设。
 
-在“高级设置 → 布局条件”中可以限制尺寸和最低地面利用率。宽度沿接口所在边测量，进深沿物流方向测量。只限制一个方向时，另一项留空。地面利用率是主体内建筑占用格数与主体矩形面积的比值，外部接口和地板不计入。
+在“高级设置 → 布局条件”中可以限制尺寸和最低地面利用率。默认勾选“未达标时显示最接近的布局”。若完整方案超出限制，结果会列出目标值、实际值和差额。场地没有余量时可关闭这个选项。原料和设备限制始终生效。宽度沿接口所在边测量，进深沿物流方向测量。只限制一个方向时，另一项留空。地面利用率是主体内建筑占用格数与主体矩形面积的比值，外部接口和地板不计入。
 
 将“排布方式”改为“自适应（实验）”可尝试拆排、转向和调整工序之间的直插关系。每轮可能花费更多时间。手动填写的分排参数优先。尚未找到合规布局时，进度区会提示已布线候选中最接近尺寸上限的一张及超出格数。出现“供料风险”表示部分产能可能无法送到需要的支路。见[自适应排布](configuration.md#自适应排布)。
 

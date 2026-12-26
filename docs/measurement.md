@@ -4,7 +4,7 @@
 
 ## 六色工厂的求解与取货
 
-以下结果来自生成器 0.2.0-beta.2 和 Factorio 2.1.25。六种科技包每分钟各需 14,400 件。先用固定种子和轮数从[公开任务](../examples/science-75.json)重新求解，再对生成的布局按每口每秒 240 件取货。时间单位为游戏秒。
+下表使用 Factorithm 0.3.5 和 Factorio 2.1.28。六种科技包每分钟各需 14,400 件。先用固定种子和轮数从[公开任务](../examples/science-75.json)重新求解，再对生成的布局按每口每秒 240 件取货。时间单位为游戏秒。
 
 ```sh
 factorithm generate examples/science-75.json -o output/science-75
@@ -15,26 +15,26 @@ factorithm validate output/science-75 --native --warmup 1800 --seconds 600 --per
 
 | 任务 | 增产 | 进深 × 接口边长 | 面积 | 地面利用率 | 带长 | 管线长 | 管类实体 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| [science-compact](../examples/science-compact.json) | 基准 | 272 × 59 | 16,048 | 77.24% | 7,960 | 1,626 | 684 |
-| [science-61](../examples/science-61.json) | 基准 | 282 × 61 | 17,202 | 77.42% | 9,488 | 2,061 | 834 |
-| [science-narrow](../examples/science-narrow.json) | 基准 | 249 × 69 | 17,181 | 72.72% | 7,910 | 1,481 | 631 |
-| [science-75](../examples/science-75.json) | 基准 | 216 × 75 | 16,200 | 75.40% | 7,246 | 1,792 | 730 |
-| [science-legendary](../examples/science-legendary.json) | 10 级 | 255 × 59 | 15,045 | 78.06% | 7,637 | 1,571 | 653 |
-| [science-75-legendary](../examples/science-75-legendary.json) | 10 级 | 222 × 71 | 15,762 | 77.24% | 7,465 | 1,609 | 663 |
+| [science-compact](../examples/science-compact.json) | 基准 | 272 × 59 | 16,048 | 77.29% | 7,974 | 1,685 | 675 |
+| [science-61](../examples/science-61.json) | 基准 | 282 × 61 | 17,202 | 77.33% | 9,473 | 2,061 | 833 |
+| [science-narrow](../examples/science-narrow.json) | 基准 | 249 × 69 | 17,181 | 72.64% | 7,883 | 1,460 | 626 |
+| [science-75](../examples/science-75.json) | 基准 | 216 × 74 | 15,984 | 75.44% | 7,069 | 1,736 | 715 |
+| [science-legendary](../examples/science-legendary.json) | 10 级 | 254 × 59 | 14,986 | 77.91% | 7,582 | 1,516 | 617 |
+| [science-75-legendary](../examples/science-75-legendary.json) | 10 级 | 222 × 71 | 15,762 | 76.86% | 7,351 | 1,609 | 663 |
 
-表中前三项预热 960 秒，后三项预热 1,800 秒。每张图单厂测量 600 秒，六口各取足 144,000 件，逐刻无欠货。更换任务文件时按其中的 `warmup`、`seconds` 和 `period` 设置测量条件。见[配置存档](figures/paper-search-jobs.json)、[布局与交换串摘要](figures/paper-search.csv)和[逐口取货记录](figures/paper-search-ports.csv)。
+表中各厂按配置预热，随后连续取货 600 秒，六个出口各取足 144,000 件。当前示例按蓝图串摘要匹配[游戏测量记录](../web/measurements.json)。论文中的早期实验另有[配置存档](figures/paper-search-jobs.json)、[布局与交换串摘要](figures/paper-search.csv)和[逐口记录](figures/paper-search-ports.csv)。
 
 ### 混带取料与场地限制
 
-0.3.2 的三份传说六色任务使用四项 10 级增产科技、传说变电站、种子 49 和 12 轮搜索。预热 1,800 秒后按每口每秒 240 件取货 600 秒，三张首选图的六个出口均取足。尺寸不计外部接口，带长和管长都计入地下跨度。
+三份传说六色任务使用四项 10 级增产科技、传说变电站、种子 49。预热 1,800 秒后按每口每秒 240 件取货 600 秒，各出口均取足。尺寸不计外部接口，带长和管长均计入地下跨度。
 
-| 尺寸上限 | 进深 × 接口边长 | 排数 | 带长 | 管长 |
+| 尺寸上限 | 进深 × 接口边长 | 轮数 | 带长 | 管长 |
 | --- | --- | ---: | ---: | ---: |
-| [进深 150](../examples/science-legendary-depth.json) | 129 × 126 | 11 | 7,058 | 1,723 |
-| [接口 122](../examples/science-legendary-width.json) | 156 × 103 | 9 | 7,113 | 1,577 |
-| [进深 150、接口 122](../examples/science-legendary-box.json) | 148 × 114 | 10 | 7,231 | 1,542 |
+| [进深 150](../examples/science-legendary-depth.json) | 132 × 125 | 3 | 8,920 | 1,603 |
+| [接口 122](../examples/science-legendary-width.json) | 156 × 102 | 12 | 7,135 | 1,597 |
+| [进深 150、接口 122](../examples/science-legendary-box.json) | 147 × 114 | 12 | 7,214 | 1,519 |
 
-接口上限为 122 格时，蓝瓶、灰瓶、黄瓶分别有 34、14、20 台机器连排。与 0.3.0 的 175 × 92 方案相比，机器从 281 台增至 285 台，机械臂从 767 个增至 771 个，插件塔从 328 座降到 291 座，分流器从 5 个增至 13 个。紫瓶和蓝瓶之间有 16 座塔同时覆盖两侧。石矿带在铁轨组装机旁转向，末段只需一对地下带。各版蓝图按交换串摘要匹配[实测记录](../web/measurements.json)。
+限制接口宽度时，34 台蓝瓶组装机连排。两个方向都有限制时，蓝瓶区分成两个 17 台的生产排，地下带从 547 对减少到 502 对，管带总长多 1 格。
 
 论文的混带实验固定使用 0.3.0 的限进深蓝图。五台生产集成电路的机器共用一条混带，最后两台供给电炉支路。只改动上游一只集装机械臂，保持默认抓取量、限制为两件和限制为一件时，生产科技包分别取到 138,736、141,564 和 144,000 个。其他五种均满足目标。限为一件的方案另测一小时，每 600 秒核对一次，六个出口各取足 864,000 个，取货缓存净变化为零。[逐口结果](figures/paper-adaptive.json)记录配置、蓝图摘要与各次测量参数。[取料对照](../research/adaptive/README.md#混带取料与支路竞争)说明如何复现干预。
 
@@ -176,19 +176,26 @@ factorithm verify output/ice --native --copies 32 --warmup 210 --seconds 240 --o
 
 ### 废料回收整厂验收
 
-[雷神星整厂](../examples/fulgora-scrap.json)的外部输入只有废料和重油。废料的产物有随机性，测量时要同时观察电磁科技包的交付量和回收区的库存。出口按每秒 240 个的速率分别取货，`--period 1` 要求每个出口每秒都能供足。下面两次验收使用同一份蓝图，分别从空厂启动。
+[雷神星整厂](../examples/fulgora-scrap.json)从废料和重油起步，目标是每分钟 28,800 个电磁科技包。游戏按固定速率从两条出口带各取每秒 240 个。两次测试分别从空厂启动，预热 1,800 秒。试验环境为《异星工厂》2.1.28 和 Editor Extensions 2.6.1。
 
 ```shell
+factorithm plan examples/fulgora-scrap.json -o output/fulgora-plan.json
 factorithm generate examples/fulgora-scrap.json -o output/fulgora
-factorithm validate output/fulgora --native --warmup 1800 --seconds 600 --period 1 --job fulgora-start -o output/fulgora-start
-factorithm validate output/fulgora --native --warmup 3600 --seconds 600 --period 1 --job fulgora-late -o output/fulgora-late
+factorithm validate output/fulgora --native --activity --hands --warmup 1800 --seconds 600 --period 1 --job fulgora-start -o output/fulgora-start
+factorithm validate output/fulgora --native --activity --hands --warmup 1800 --seconds 3600 --period 1 --job fulgora-hour -o output/fulgora-hour
+python research/constraints/recovery.py output/fulgora-plan.json output/fulgora-start
 ```
 
-在《异星工厂》2.1.25 和 Editor Extensions 2.6.1 中，本体为 165 × 134 格，含 70 台固定配方回收机和 256 台随进料切换配方的回收机。两次采样中每个出口都实取 144,000 个科技包，合计每分钟 28,800 个。每条出口带的两侧各送出 72,000 个。
+本体 169 × 134 格，含 71 台专用回收机、246 台混合回收机和 9 台处理余料的组装机。蓝图串 SHA-256 为 `c35f48af41bdc59a8b9a9fcd322f266f574a5ee4246ac5b967d358b34384fc4a`。
 
-`measurement.json` 中的 `cases[0].outputs` 记录各出口的交付量，`cases[0].recovery` 记录废料消耗、固定配方与混合回收的加工次数以及窗口两端的库存。其中 `fixed_buffers` 的 `opening` 和 `closing` 是固定配方回收机的出口和相连箱子在采样开始与结束时的库存总和。`machines[].recovery` 保存单台机器的记录，可按配方定位积压。
+| 观测时长 | 各出口实取 | 峰值欠货 | 废料消耗 / 秒 | 混合回收区库存变化 |
+| --- | ---: | ---: | ---: | ---: |
+| 600 秒 | 144,000 | 0 | 4,319.81 | 5,631 → 5,807 |
+| 3,600 秒 | 864,000 | 0 | 4,319.98 | 5,631 → 5,384 |
 
-两次实测每秒分别消耗 4,257.84 和 4,257.37 份废料。两者都高于[物料平衡](production.md#从废料到电磁科技包)给出的每秒 4,217.94 份，回收区还要处理超出生产需求的来料。
+600 秒内，钢箱组装机从带上取走 8,756 块钢材，从旁边的回收机接回 2,924 块。组装机完成 1,461 次合成，专用回收机完成 1,461 次拆解。其余 8 台组装机制造 1,670 座变电站和 2,082 台回收机，混合回收机分别拆解 1,670 座和 2,085 台。窗口两端的在途物品、机器及箱内库存会影响计数。
+
+`measurement.json` 的 `cases[0].outputs` 记录每个出口的实际交付，`cases[0].recovery` 记录废料消耗和按配方汇总的回收次数。混合回收区的 `opening` 与 `closing` 统计回收机出口和箱内库存。专用回收机的数值在 `fixed_buffers` 中。实际废料消耗高于[按期望产量估算的每秒 4,217.94 份](production.md#从废料到电磁科技包)。两个窗口中的库存变化不足以证明长期平衡。
 
 ### 轨道选择
 

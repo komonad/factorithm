@@ -1,0 +1,79 @@
+{
+  "surface": "fulgora",
+  "per_min": {
+    "electromagnetic-science-pack": 60
+  },
+  "raw": [
+    "scrap",
+    "heavy-oil"
+  ],
+  "planner": "auto",
+  "objective": "area",
+  "levels": {
+    "scrap-recycling": 0
+  },
+  "expected": true,
+  "byproducts": true,
+  "recycle_overflow": true,
+  "constraints": {
+    "construction": "connected",
+    "max_interface_width": 28
+  },
+  "seed": 3,
+  "attempts": 6,
+  "keep": 1,
+  "period": 1,
+  "warmup": 1800,
+  "seconds": 3600,
+  "quality": {
+    "machines": "normal",
+    "beacons": "normal",
+    "modules": "normal",
+    "inserters": "normal"
+  },
+  "placement": "adaptive",
+  "belt_stack_size": 1,
+  "belts": {
+    "allowed": [
+      "basic",
+      "fast",
+      "express"
+    ],
+    "input": {
+      "tier": "express",
+      "stacked": false
+    },
+    "output": {
+      "tier": "express",
+      "stacked": false
+    }
+  },
+  "inserter_capacity_level": 5,
+  "inserters": [
+    "inserter",
+    "fast-inserter",
+    "bulk-inserter",
+    "long-handed-inserter"
+  ],
+  "buildings": {
+    "holmium-plate": "assembling-machine-3"
+  },
+  "modules": {
+    "productivity": {
+      "tier": 2,
+      "quality": "normal"
+    },
+    "speed": {
+      "tier": 2,
+      "quality": "normal"
+    },
+    "beacon": {
+      "tier": 2,
+      "quality": "normal"
+    }
+  },
+  "power": {
+    "pole": "substation",
+    "quality": "normal"
+  }
+}

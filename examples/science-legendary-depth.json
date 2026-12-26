@@ -16,7 +16,7 @@
     "wiring"
   ],
   "seed": 49,
-  "attempts": 12,
+  "attempts": 3,
   "keep": 1,
   "warmup": 1800,
   "seconds": 600,
