@@ -1,0 +1,93 @@
+//! Recovery, sorting and manufacturing use a single placement graph.
+//! Only the supply locations are bound after the cell poses are known.
+use super::*;
+use crate::placement::{joint, Placement, Sources};
+use crate::synthesis::Graph;
+
+pub(crate) fn independent(
+    job: &Job,
+    plan: &Plan,
+    trial: usize,
+) -> Answer<crate::solver::floor::Floor> {
+    let (_, mut graph, plant) = assembly(job, plan, trial, true)?;
+    let mut placed = plant.net.factory.clone();
+    plant.expose(&mut graph, &mut placed)?;
+    joint::independent(&graph, &placed)
+}
+
+pub(super) fn place(
+    job: &Job,
+    plant: &Plant<'_>,
+    mut graph: Graph,
+    trial: usize,
+) -> Answer<(Graph, Placement, P)> {
+    let mut placed = plant.net.factory.clone();
+    plant.expose(&mut graph, &mut placed)?;
+    let mut supplies = Sources {
+        lateral: true,
+        ..Default::default()
+    };
+    let feed = plant.net.feed;
+    supplies
+        .ports
+        .insert(feed.to_owned(), vec![Pin::new(P(0, 0), E)]);
+    let mut p = crate::placement::open(job, &placed, &mut graph, trial, supplies)?;
+    let mut bus = Bus {
+        draw_limits: plant.draw_limits.clone(),
+        ..Bus::default()
+    };
+    for &z in &graph.external {
+        bus.add(graph.sink(z).clone(), p.offsets[z.owner], false);
+    }
+    for &a in &graph.supply {
+        bus.add(graph.source(a).clone(), p.offsets[a.owner], true);
+    }
+    let n = plant.net.input_belts();
+    let amount = plant.net.root.runs_s / f64::from(n);
+    let mut sinks = bus
+        .sinks
+        .get(feed)
+        .ok_or("缺少回收进料口")?
+        .iter()
+        .map(|s| s.pin.p)
+        .collect::<Vec<_>>();
+    sinks.sort_by_key(|q| q.1);
+    for i in 0..n {
+        let y = sinks[((i * 2 + 1) as usize * sinks.len()) / (2 * n as usize)].1;
+        let at = inlet(&p, y, false)?;
+        p.b.port(at, feed, false)?;
+        p.b.feeder_load.insert(at, amount);
+        bus.add(Flow::new(feed, amount, at, E), P::default(), true);
+    }
+    for item in placed.inputs_s.keys().filter(|k| data().is_fluid(k)) {
+        let target =
+            p.b.terminals
+                .get(item)
+                .and_then(|ps| ps.iter().min_by_key(|q| q.0))
+                .map_or(p.size.1 / 2, |q| q.1);
+        let at = inlet(&p, target, true)?;
+        p.b.port(at, item, false)?;
+        p.b.pipe(at.step(E, 1), item)?;
+    }
+    p.links
+        .extend(flow::distributed(bus, &mut p.b, p.size, &p.links)?);
+    Ok((graph, p, P::default()))
+}
+
+fn inlet(p: &Placement, y: i32, liquid: bool) -> Answer<P> {
+    let free = |q| p.b.get(q).is_none() && !p.b.reserved.contains(&q);
+    (0..p.size.1)
+        .map(|t| P(0, t))
+        .filter(|&at| {
+            let mouth = at.step(E, 1);
+            free(at)
+                && free(mouth)
+                && (!liquid
+                    || mouth
+                        .neighbors()
+                        .iter()
+                        .all(|q| !p.b.pipes.values().any(|ps| ps.contains(q))))
+        })
+        .min_by_key(|&at| ((at.1 - y).abs(), at.1))
+        .ok_or_else(|| "入口边界没有空闲通道".into())
+}

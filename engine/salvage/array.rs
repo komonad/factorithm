@@ -29,6 +29,7 @@ pub(super) struct Plant<'a> {
     pub draw_limits: Map<std::ops::RangeInclusive<f64>>,
     sinks: Sinks,
     compact: bool,
+    detached: bool,
 }
 
 fn products(op: &Process, rate: f64) -> Rates {
@@ -44,6 +45,16 @@ impl<'a> Plant<'a> {
         net: Network<'a>,
         graph: &crate::synthesis::Graph,
         trial: usize,
+    ) -> Answer<Self> {
+        Self::create(job, net, graph, trial, false)
+    }
+
+    pub fn create(
+        job: &Job,
+        net: Network<'a>,
+        graph: &crate::synthesis::Graph,
+        trial: usize,
+        detached: bool,
     ) -> Answer<Self> {
         let beacons = if job.beacons { 2 } else { 0 };
         let take = net.machine_rate(beacons);
@@ -213,6 +224,7 @@ impl<'a> Plant<'a> {
             branches,
             sinks,
             compact,
+            detached,
             blocks: Vec::new(),
             rack: Rack::default(),
             retry_bands: Vec::new(),
@@ -237,6 +249,9 @@ impl<'a> Plant<'a> {
                     continue;
                 }
             };
+            if detached {
+                return Ok(plant);
+            }
             match Rack::pack(&plant.blocks, &order, rows, pitch, plant.net.feed) {
                 Ok((rack, retry_bands)) => {
                     plant.retry_bands = retry_bands;
@@ -438,6 +453,9 @@ impl<'a> Plant<'a> {
         let net = &self.net;
         super::stacks::support(&mut unit.board, net.root, self.beacons)?;
         unit.seal();
+        if self.detached {
+            return Ok(unit);
+        }
         for &i in group {
             let mut choices = Vec::new();
             for side in self.branches[i].orientations() {
@@ -491,6 +509,60 @@ impl<'a> Plant<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Each bank is a producer with real supply pins. Its processors and
+    /// downstream consumers compete for the same space around those pins.
+    pub fn expose(
+        &self,
+        graph: &mut crate::synthesis::Graph,
+        plan: &mut crate::plan::Plan,
+    ) -> Answer<()> {
+        use crate::synthesis::{Block as Producer, Endpoint};
+        self.processors(graph, &mut plan.inputs_s)?;
+        let rate = self.net.root.runs_s / (self.blocks.len() as f64 * f64::from(self.rows));
+        let mut count = Map::<usize>::new();
+        for item in self.blocks.iter().flat_map(|b| b.exits.keys()) {
+            *count.entry(item.clone()).or_default() += 1;
+        }
+        let mut demand = Rates::new();
+        for &p in &graph.external {
+            let flow = graph.sink(p);
+            *demand.entry(flow.name.clone()).or_default() += flow.rate;
+        }
+        for &p in &graph.supply {
+            let flow = graph.source(p);
+            *demand.entry(flow.name.clone()).or_default() -= flow.rate;
+        }
+        for bank in &self.blocks {
+            let mut source = Producer::new("recovery", 0);
+            source.cell.board = bank.board.clone();
+            for row in 0..self.rows {
+                source.inlet(
+                    self.net.feed,
+                    rate,
+                    Pin::new(P(0, row * self.pitch), E),
+                    true,
+                );
+            }
+            for (item, &p) in &bank.exits {
+                let q = demand.get(item).copied().unwrap_or_default() / count[item] as f64;
+                source.outlet(item, q, Pin::new(p, N));
+                plan.inputs_s.remove(item);
+            }
+            let owner = graph.blocks.len();
+            let source = source.finish()?;
+            graph
+                .supply
+                .extend((0..source.cell.outputs.len()).map(|port| Endpoint { owner, port }));
+            graph
+                .external
+                .extend((0..source.cell.inputs.len()).map(|port| Endpoint { owner, port }));
+            graph.blocks.push(source);
+        }
+        plan.inputs_s
+            .insert(self.net.feed.into(), self.net.root.runs_s);
+        graph.audit(plan)
     }
 
     fn branch(&self, i: usize, d: u8, side: i32) -> Answer<Block> {

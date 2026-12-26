@@ -1,5 +1,6 @@
 //! The recovery floor and manufacturing cells share one routing and power graph.
 
+mod mixed;
 use super::{array::Plant, junction::feed, production::Network};
 use crate::{
     board::*,
@@ -8,6 +9,7 @@ use crate::{
     plan::{Answer, Job, Plan},
     report::{self, Candidate},
 };
+pub(crate) use mixed::independent;
 use serde_json::{json, Value};
 
 fn intake(b: &mut Board, plant: &Plant<'_>, fluid_row: i32, slots: &[i32]) -> Answer<i32> {
@@ -87,6 +89,9 @@ fn mount(
     trial: usize,
     lateral: bool,
 ) -> Answer<(crate::synthesis::Graph, crate::placement::Placement, P)> {
+    if crate::placement::joint::free(job) {
+        return mixed::place(job, plant, graph, trial);
+    }
     let Station {
         placed,
         top,
@@ -181,6 +186,7 @@ fn assembly<'a>(
     job: &Job,
     plan: &'a Plan,
     trial: usize,
+    detached: bool,
 ) -> Answer<(Job, crate::synthesis::Graph, Plant<'a>)> {
     let net = Network::new(plan)?;
     let mut local = job.clone();
@@ -192,7 +198,11 @@ fn assembly<'a>(
     }
     let mut graph = crate::synthesis::unfed(&local, &net.factory, trial)?;
     crate::discharge::stage(&mut graph, &local, &net.factory)?;
-    let plant = Plant::new(job, net, &graph, trial)?;
+    let plant = if detached {
+        Plant::create(job, net, &graph, trial, true)
+    } else {
+        Plant::new(job, net, &graph, trial)
+    }?;
     Ok((local, graph, plant))
 }
 
@@ -202,7 +212,7 @@ pub(crate) fn decision_floor(
     trial: usize,
     lateral: bool,
 ) -> Answer<crate::solver::floor::Floor> {
-    let (local, mut graph, plant) = assembly(job, plan, trial)?;
+    let (local, mut graph, plant) = assembly(job, plan, trial, crate::placement::joint::free(job))?;
     let Station {
         placed, sources, ..
     } = station(&plant, &mut graph, trial, lateral)?;
@@ -220,18 +230,21 @@ pub(crate) fn decision_probe(
     crate::placement::Placement,
     P,
 )> {
-    let (local, graph, mut plant) = assembly(job, plan, trial)?;
+    let (local, graph, mut plant) = assembly(job, plan, trial, crate::placement::joint::free(job))?;
     let (graph, p, by) = mount(&local, &mut plant, graph, trial, lateral)?;
     Ok((plant.net.factory.clone(), graph, p, by))
 }
 
 pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
-    let (local, graph, mut plant) = assembly(job, plan, trial)?;
-    let fixed = job
-        .floor
-        .get("assignment")
-        .and_then(|v| v.get("lateral"))
-        .and_then(Value::as_bool);
+    let (local, graph, mut plant) = assembly(job, plan, trial, crate::placement::joint::free(job))?;
+    let fixed = if crate::placement::joint::free(job) {
+        Some(false)
+    } else {
+        job.floor
+            .get("assignment")
+            .and_then(|v| v.get("lateral"))
+            .and_then(Value::as_bool)
+    };
     let compare =
         job.max_interface.is_some() || job.placement == crate::plan::PlacementMode::Adaptive;
     let mut result = loop {

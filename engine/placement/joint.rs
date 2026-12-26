@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct Assignment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lateral: Option<bool>,
+    #[serde(default)]
+    pub free: bool,
     original: [i32; 2],
     size: [i32; 2],
     // Production block index, pose, and the new upper-left tile.
@@ -25,6 +27,7 @@ impl Assignment {
     pub fn encode(old: P, proposal: &Proposal) -> Self {
         Self {
             lateral: None,
+            free: old == P::default(),
             original: [old.0, old.1],
             size: [proposal.size.0, proposal.size.1],
             sites: proposal
@@ -36,10 +39,26 @@ impl Assignment {
     }
 }
 
+pub(crate) fn free(job: &Job) -> bool {
+    job.floor
+        .get("assignment")
+        .is_some_and(|a| a["free"] == true)
+}
+
+fn rotatable(block: &Block) -> bool {
+    let b = &block.cell.board;
+    pose::turnable(block)
+        || (matches!(
+            block.kind,
+            "recovery" | "fluid" | "row" | "transfer" | "coupled"
+        ) && b.ports.is_empty()
+            && (block.kind == "recovery" || !block.cell.services.is_empty()))
+}
+
 fn variant(block: &Block, code: u8) -> Option<Block> {
     match code {
         0 => Some(block.clone()),
-        1..=3 if pose::turnable(block) => {
+        1..=3 if rotatable(block) => {
             let mut b = block.clone();
             for _ in 0..code {
                 pose::quarter_turn(&mut b).ok()?;
@@ -59,7 +78,7 @@ fn variant(block: &Block, code: u8) -> Option<Block> {
 
 pub(super) fn apply(graph: &mut Graph, size: &mut P, offsets: &mut [P], raw: &Value) -> Answer<()> {
     let a: Assignment = serde_json::from_value(raw.clone()).map_err(|_| "布局赋值格式无效")?;
-    if a.original != [size.0, size.1] {
+    if a.original != [size.0, size.1] || a.free != (*size == P::default()) {
         return Err("生产区尺寸与布局赋值不匹配".to_owned());
     }
     let bounds = P(a.size[0], a.size[1]);
@@ -77,6 +96,9 @@ pub(super) fn apply(graph: &mut Graph, size: &mut P, offsets: &mut [P], raw: &Va
         }
         offsets[id] = at - block.cell.origin;
     }
+    if a.free && !available.is_empty() {
+        return Err("自由布局缺少生产单元的位置".into());
+    }
     for id in ids {
         let c = &graph.blocks[id].cell;
         let lo = c.origin + offsets[id];
@@ -89,7 +111,7 @@ pub(super) fn apply(graph: &mut Graph, size: &mut P, offsets: &mut [P], raw: &Va
     Ok(())
 }
 
-fn shape(block: &Block, code: u8, fluids: &BTreeMap<&str, usize>) -> Shape {
+fn shape(plan: &Plan, block: &Block, code: u8, fluids: &BTreeMap<&str, usize>) -> Shape {
     let c = &block.cell;
     let by = P::default() - c.origin;
     let b = &c.board;
@@ -107,7 +129,27 @@ fn shape(block: &Block, code: u8, fluids: &BTreeMap<&str, usize>) -> Shape {
         .chain(inputs.iter().map(|p| p.before()))
         .chain(outputs.iter().map(|p| p.next()))
         .collect();
+    let mut beacon_load = Vec::new();
+    for group in &c.services {
+        let op = &plan.processes[group.step];
+        let towers = (0..=crate::catalog::data().beacon.profile.len())
+            .find(|&t| {
+                op.capacity(t) * group.centers.len() as f64 + crate::plan::EPS >= group.required
+            })
+            .unwrap_or(0);
+        if towers > 0 {
+            let side = crate::catalog::data().machines[&op.machine].size;
+            beacon_load.extend(group.centers.iter().map(|p| (*p + by, side, towers)));
+        }
+    }
     Shape {
+        beacon_load,
+        beacons: b
+            .entities
+            .iter()
+            .filter(|e| e.name == crate::board::BEACON)
+            .map(|e| e.pos + by)
+            .collect(),
         code,
         size: c.size,
         inputs,
@@ -233,10 +275,10 @@ fn compile(g: &Graph, plan: &Plan, size: P, offsets: &[P], supplies: &Sources) -
         .collect::<BTreeMap<_, _>>();
     for &id in &topology.shelves {
         let b = &g.blocks[id];
-        let mut shapes = vec![shape(b, 0, &fluids)];
+        let mut shapes = vec![shape(plan, b, 0, &fluids)];
         for code in 1..=6 {
             if let Some(v) = variant(b, code) {
-                shapes.push(shape(&v, code, &fluids));
+                shapes.push(shape(plan, &v, code, &fluids));
             }
         }
         map[id] = Some(model.units.len());
@@ -284,6 +326,15 @@ fn compile(g: &Graph, plan: &Plan, size: P, offsets: &[P], supplies: &Sources) -
     }
     fluid_nets(&mut model, plan, g);
     Ok(model)
+}
+
+pub(crate) fn independent(g: &Graph, plan: &Plan) -> Answer<Floor> {
+    let offsets = g
+        .blocks
+        .iter()
+        .map(|b| P::default() - b.cell.origin)
+        .collect::<Vec<_>>();
+    compile(g, plan, P::default(), &offsets, &Sources::default())
 }
 
 pub(crate) fn prepare(

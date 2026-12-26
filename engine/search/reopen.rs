@@ -58,7 +58,10 @@ fn problem(base: &Job, plan: &Plan, round: usize, seed: Option<&Candidate>) -> A
     if job.recycle_overflow {
         let lateral = seed
             .is_none_or(|c| c.metrics["depth"].as_i64() > c.metrics["interface_width"].as_i64());
-        let floor = crate::salvage::decision_floor(&job, plan, variant, lateral)?;
+        let floor = match crate::salvage::independent(&job, plan, variant) {
+            Ok(floor) if floor.global_window() => floor,
+            _ => crate::salvage::decision_floor(&job, plan, variant, lateral)?,
+        };
         return Ok(Problem {
             floor,
             job,
@@ -74,7 +77,14 @@ fn problem(base: &Job, plan: &Plan, round: usize, seed: Option<&Candidate>) -> A
         crate::discharge::stage(&mut g, &job, &demand)?;
         placement::adaptive::apply(&job, &mut g)?;
     }
-    let floor = placement::joint::prepare(&job, &demand, g.clone(), variant, Default::default())?;
+    let independent = (!crate::catalog::data().heating.contains(&plan.surface) && round % 3 == 2)
+        .then(|| placement::joint::independent(&g, &demand).ok())
+        .flatten()
+        .filter(Floor::global_window);
+    let floor = match independent {
+        Some(floor) => floor,
+        None => placement::joint::prepare(&job, &demand, g.clone(), variant, Default::default())?,
+    };
     Ok(Problem {
         floor,
         job,
@@ -163,7 +173,13 @@ impl Problem {
     }
 
     fn offers(&self, round: usize, stats: &mut Survey) -> Vec<Offer> {
-        let mut choices = self.floor.propose(&self.job, round, &[], &mut stats.stats);
+        let independent = self.floor.size == P::default();
+        let mut choices = if independent {
+            self.floor.pack(&self.job, round, &mut stats.stats)
+        } else {
+            self.floor.propose(&self.job, round, &[], &mut stats.stats)
+        };
+        let limit = if independent { 24 } else { 8 };
         let target_wire = self.job.route_targets().contains(&true);
         let rank = |p: &Proposal| {
             let size = p.size;
@@ -195,7 +211,7 @@ impl Problem {
         pending.append(&mut alternatives);
         let mut offers = Vec::new();
         while let Some((p, mut pressure, prev)) = pending.pop_front() {
-            if stats.inspected >= 8 || offers.len() >= 4 {
+            if stats.inspected >= limit || offers.len() >= if independent { 8 } else { 4 } {
                 break;
             }
             if !tried.insert((p.size, p.changes.clone())) {
@@ -222,7 +238,7 @@ impl Problem {
                     stats.reason.get_or_insert(e);
                 }
             }
-            if !pressure.focus.is_empty() && prev.is_none() && stats.inspected < 8 {
+            if !pressure.focus.is_empty() && prev.is_none() && stats.inspected < limit {
                 if let Some(next) = self
                     .floor
                     .repair(&self.job, &p, &pressure, &mut stats.stats)
@@ -252,9 +268,25 @@ pub(super) fn solve(
     let mut run = || -> Answer<Candidate> {
         let problem = problem(job, plan, round, base)?;
         trace["units"] = json!(problem.floor.units.len());
+        let independent = problem.floor.size == P::default();
+        trace["free"] = json!(independent);
+        if independent {
+            trace["mass"] = json!(problem
+                .floor
+                .units
+                .iter()
+                .map(|u| u.shapes[0].body.len())
+                .sum::<usize>());
+        }
         let offers = problem.offers(round, &mut survey);
         let mut error = None;
-        for offer in offers.into_iter().take(if base.is_some() { 1 } else { 2 }) {
+        for offer in offers.into_iter().take(if independent {
+            4
+        } else if base.is_some() {
+            1
+        } else {
+            2
+        }) {
             trace["moves"] = json!(offer.edits);
             match super::attempt(&offer.job, plan, 0) {
                 Ok(mut v) => {

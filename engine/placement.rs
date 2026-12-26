@@ -410,6 +410,10 @@ impl Refit {
 }
 
 pub(crate) fn layout(job: &Job, plan: &Plan, g: &mut Graph, trial: usize) -> Answer<Placement> {
+    if joint::free(job) {
+        let f = Settings::new(job, plan, g, trial)?;
+        return mount_cells(job, plan, g, None, f);
+    }
     let frame = Outline::prepare(job, plan, g, trial)?;
     mount(job, plan, g, trial, &frame)
 }
@@ -422,7 +426,7 @@ pub(crate) fn mount(
     frame: &Outline,
 ) -> Answer<Placement> {
     let f = Settings::new(job, plan, g, trial)?;
-    mount_cells(job, plan, g, frame, f)
+    mount_cells(job, plan, g, Some(frame), f)
 }
 
 /// Leave external pins available for supplies distributed through the floor.
@@ -434,15 +438,17 @@ pub(crate) fn open(
     supplies: Sources,
 ) -> Answer<Placement> {
     let f = joint::open_settings(job, plan, g, trial, supplies)?;
-    let frame = Outline::frame(job, plan, g, &f)?;
-    mount_cells(job, plan, g, &frame, f)
+    let frame = (!joint::free(job))
+        .then(|| Outline::frame(job, plan, g, &f))
+        .transpose()?;
+    mount_cells(job, plan, g, frame.as_ref(), f)
 }
 
 fn mount_cells(
     job: &Job,
     plan: &Plan,
     g: &mut Graph,
-    frame: &Outline,
+    frame: Option<&Outline>,
     f: Settings,
 ) -> Answer<Placement> {
     use crate::plan::EPS;
@@ -527,12 +533,18 @@ fn mount_cells(
         optimize: matches!(&*residual, "optimize" | "optimize_all"),
     };
 
-    let (mut size, mut offsets) = frame.arrange(job, plan, g, &f)?;
+    let (mut size, mut offsets) = if let Some(frame) = frame {
+        frame.arrange(job, plan, g, &f)?
+    } else {
+        (P::default(), vec![P::default(); g.blocks.len()])
+    };
     if let Some(value) = job.floor.get("assignment") {
         joint::apply(g, &mut size, &mut offsets, value)?;
     }
     let mut t = Topology::new(g)?;
-    t.shelves.clone_from(&frame.order);
+    if let Some(frame) = frame {
+        t.shelves.clone_from(&frame.order);
+    }
     let mut b = Board::default();
     for &id in &t.shelves {
         append(&mut b, &g.blocks[id].cell.board, offsets[id])?;

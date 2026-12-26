@@ -39,10 +39,12 @@ pub(crate) struct Shape {
     pub pipes: Vec<P>,
     pub wet: Vec<(P, usize)>,
     pub openings: Vec<(P, usize)>,
+    pub beacon_load: Vec<(P, i32, usize)>,
+    pub beacons: Vec<P>,
 }
 
 impl Shape {
-    fn at(&self, port: Port, origin: P) -> Pin {
+    pub(super) fn at(&self, port: Port, origin: P) -> Pin {
         let pin = match port {
             Port::In(i) => self.inputs[i],
             Port::Out(i) => self.outputs[i],
@@ -97,7 +99,7 @@ pub(crate) struct Prices {
     pub movement: i32,
 }
 
-fn wire(a: Pin, b: Pin) -> i32 {
+pub(super) fn wire(a: Pin, b: Pin) -> i32 {
     let d = b.p - a.p;
     let forward = |face| {
         let f = P::default().step(face, 1);
@@ -115,7 +117,7 @@ fn wire(a: Pin, b: Pin) -> i32 {
 
 // Occupancy and clearances are independent: two launch clearances can be
 // the same tile, but a body must not cover a reserved approach.
-struct Footprint {
+pub(super) struct Footprint {
     size: P,
     tiles: Vec<u8>,
     low: P,
@@ -124,7 +126,7 @@ struct Footprint {
     wet: Vec<(P, usize)>,
 }
 impl Footprint {
-    fn new(shape: &Shape) -> Self {
+    pub(super) fn new(shape: &Shape) -> Self {
         let mut low = P::default();
         let mut high = shape.size;
         for p in &shape.clear {
@@ -164,7 +166,7 @@ impl Footprint {
         }
     }
 
-    fn fits(&self, p: P, size: P) -> bool {
+    pub(super) fn fits(&self, p: P, size: P) -> bool {
         let lo = p + self.low;
         let hi = p + self.high;
         lo.0 >= 1 && lo.1 >= 0 && hi.0 < size.0 && hi.1 <= size.1
@@ -178,7 +180,7 @@ impl Footprint {
                 .any(|&(p, id)| self.contacts.get(&(p + delta)).is_some_and(|&k| k != id))
     }
 
-    fn overlaps(&self, other: &Self, delta: P) -> bool {
+    pub(super) fn overlaps(&self, other: &Self, delta: P) -> bool {
         if self.mixes(other, delta) || other.mixes(self, P::default() - delta) {
             return true;
         }
@@ -210,7 +212,7 @@ struct Pair {
 }
 
 impl Floor {
-    fn pin(&self, i: usize, pick: Placement, port: Port) -> Pin {
+    pub(super) fn pin(&self, i: usize, pick: Placement, port: Port) -> Pin {
         self.units[i].shapes[pick.shape].at(port, pick.at)
     }
 
@@ -269,8 +271,12 @@ impl Floor {
                     let (a, b) = (pick.at + mask.low, pick.at + mask.high);
                     lo = P(lo.0.min(a.0), lo.1.min(a.1));
                     hi = P(hi.0.max(b.0), hi.1.max(b.1));
-                    let mut cost = prices.movement
-                        * (pick.at.distance(self.units[i].at) + i32::from(pick.shape != 0));
+                    let mut cost = if self.size == P::default() {
+                        0
+                    } else {
+                        prices.movement
+                            * (pick.at.distance(self.units[i].at) + i32::from(pick.shape != 0))
+                    };
                     for &(p, w) in heat {
                         let relative = p - a;
                         if relative.inside(mask.size)
@@ -367,7 +373,7 @@ impl Floor {
         for (i, (&k, v)) in values.iter().zip(&r.domains).enumerate() {
             let chosen = v[k];
             let u = &self.units[i];
-            if chosen.shape != 0 || u.at != chosen.at {
+            if self.size == P::default() || chosen.shape != 0 || u.at != chosen.at {
                 changes.push(Move {
                     id: u.id,
                     at: chosen.at,

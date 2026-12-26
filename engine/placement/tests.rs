@@ -192,3 +192,30 @@ fn assignment_round_trips_pose_and_rejects_foreign_or_repeated_units() {
     invalid["original"][1] = json!(0);
     assert!(run(invalid).is_err());
 }
+
+#[test]
+fn independent_assignments_cover_all_physical_units_and_leave_goals_open() {
+    let (job, plan, graph) = two_rows();
+    let floor = joint::independent(&graph, &plan).unwrap();
+    assert_eq!(floor.units.len(), 2);
+    let mut stats = crate::solver::domain::Stats::default();
+    let offers = floor.pack(&job, 0, &mut stats);
+    let mut copy = offers.into_iter().next().unwrap();
+    let apply = |p: &crate::solver::floor::Proposal| {
+        let mut g = graph.clone();
+        let mut offsets = vec![P::default(); g.blocks.len()];
+        let mut size = P::default();
+        let raw = json!(joint::Assignment::encode(floor.size, p));
+        joint::apply(&mut g, &mut size, &mut offsets, &raw)?;
+        let mut b = Board::default();
+        for site in &p.changes {
+            b.append(&g.blocks[site.id].cell.board, offsets[site.id])?;
+        }
+        assert_eq!(size, p.size);
+        assert!(b.occ.keys().all(|p| p.inside(size)));
+        Ok::<_, String>(())
+    };
+    apply(&copy).unwrap();
+    copy.changes.pop();
+    assert!(apply(&copy).is_err());
+}
