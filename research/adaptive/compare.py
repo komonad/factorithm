@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from statistics import median
 
-from bench import HERE, METRICS, ROOT, digest, geometry, jobs, read
+from bench import HERE, METRICS, ROOT, adaptive_stats, digest, geometry, jobs, read
 
 
 def status(score):
@@ -61,9 +61,7 @@ def load(folder, name, job, limit=1):
             if line.startswith('{"step":') and '"adaptive":' in line
         ]
         if samples:
-            score["alternatives"] = len(samples)
-            score["feasible_alternatives"] = sum("area" in s for s in samples)
-            score["rescued"] = sum(not s["standard"] and "area" in s for s in samples)
+            score.update(adaptive_stats(samples))
     else:
         layout = None
     score["status"] = status(score)
@@ -99,6 +97,9 @@ def flatten(score):
         "alternatives",
         "feasible_alternatives",
         "rescued",
+        "joint_attempts",
+        "joint_routed",
+        "joint_improved",
         *METRICS,
         "machine_tiles",
         "machine_occupancy",

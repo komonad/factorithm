@@ -77,7 +77,8 @@ def jobs(suite):
     for name, base, attempts, seed, depth, interface, extras in cases:
         assert name not in seen
         seen.add(name)
-        job = read(ROOT / "examples" / (base + ".json"))
+        fixture = HERE / "fixtures" / (base + ".json")
+        job = read(fixture if fixture.is_file() else ROOT / "examples" / (base + ".json"))
         limits = job.setdefault("constraints", {})
         for key, value in [("max_depth", depth), ("max_interface_width", interface)]:
             limits.pop(key, None)
@@ -128,6 +129,26 @@ def geometry(layout):
     return row
 
 
+def adaptive_stats(samples):
+    # A trial can produce both a shelf alternative and a joint solution.
+    # Count trial coverage once and preserve the per-solver evidence.
+    attempts = [s["joint"] for s in samples if "joint" in s]
+    return dict(
+        alternatives=len(samples),
+        feasible_alternatives=sum(
+            "area" in s or "area" in s.get("joint", {}) for s in samples
+        ),
+        rescued=sum(
+            (s.get("standard") is False and "area" in s)
+            or (s.get("joint", {}).get("baseline") is False and s["joint"].get("improved") is True)
+            for s in samples
+        ),
+        joint_attempts=len(attempts),
+        joint_routed=sum("area" in s for s in attempts),
+        joint_improved=sum(s.get("improved") is True for s in attempts),
+    )
+
+
 def generate(args, spec):
     name, base, job = spec
     job = dict(job)
@@ -170,9 +191,7 @@ def generate(args, spec):
         row["failures"] = end["failures"]
         trials = [p["adaptive"] for p in progress if "adaptive" in p]
         if trials:
-            row["alternatives"] = len(trials)
-            row["feasible_alternatives"] = sum("area" in t for t in trials)
-            row["rescued"] = sum("area" in t and not t["standard"] for t in trials)
+            row.update(adaptive_stats(trials))
     row["exit"] = code
     if not code:
         assert len(progress) == job["attempts"]

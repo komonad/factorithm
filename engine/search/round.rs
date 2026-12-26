@@ -270,6 +270,7 @@ pub(super) fn evaluate(
     {
         let previous = batch.leader().map(|v| v.metrics.clone());
         batch.submit(other.and_then(&mut validate));
+        trace["baseline"] = serde_json::json!(previous.is_some());
         trace["improved"] = serde_json::json!(batch
             .leader()
             .is_some_and(|v| Some(&v.metrics) != previous.as_ref()));

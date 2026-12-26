@@ -1,0 +1,18 @@
+{
+  "surface": "fulgora",
+  "per_min": {"electromagnetic-science-pack": 28800},
+  "raw": ["scrap", "heavy-oil"],
+  "planner": "auto",
+  "objective": "inputs",
+  "levels": {"scrap-recycling": 10},
+  "expected": true,
+  "byproducts": true,
+  "recycle_overflow": true,
+  "constraints": {"construction": "connected"},
+  "seed": 7,
+  "attempts": 1,
+  "keep": 1,
+  "period": 1,
+  "warmup": 1800,
+  "seconds": 600
+}
