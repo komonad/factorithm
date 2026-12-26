@@ -16,6 +16,7 @@ struct Loop {
     returned: Rates,
     pickups: i32,
     exported: f64,
+    frontage: i32,
     pocket: bool,
     recipe: String,
     output: String,
@@ -157,6 +158,7 @@ impl Loop {
                             returned: Rates::new(),
                             pickups: 2,
                             exported: rate * product,
+                            frontage: super::super::frontage(job),
                             pocket: false,
                             recipe: name.clone(),
                             output: output.clone(),
@@ -232,6 +234,7 @@ impl Loop {
                         .collect(),
                     pickups,
                     exported: 0.,
+                    frontage: 0,
                     pocket: mixed && job.beacons,
                     recipe: name.clone(),
                     output: output.clone(),
@@ -278,34 +281,48 @@ impl Loop {
 
     fn width(&self) -> i32 {
         if self.returns_to_belt() {
-            5
+            self.frontage
         } else {
             self.pickups + 4
         }
     }
 
+    fn shared(&self, b: &mut Board, p: P, side: i32) -> Answer<()> {
+        let attrs = if self.assembly == 0 {
+            json!({})
+        } else {
+            json!({"items":modules(0,self.assembly,4)})
+        };
+        let mut machine = Entity::new(&self.machine, p + P(1, side * 3), N, attrs);
+        machine.recipe = self.recipe.clone();
+        machine.disposal = Some(self.dispatch());
+        machine.cargo.push(self.output.clone());
+        b.insert(machine)?;
+        let inward = if side > 0 { N } else { S };
+        for x in 0..2 {
+            let arm = p + P(x, side);
+            b.add(BULK, arm, inward, json!({}))?;
+            for item in self.fresh.keys() {
+                b.tag(arm, item);
+            }
+        }
+        let drop = p + P(2, side);
+        b.add(BULK, drop, inward ^ 2, json!({}))?;
+        b.tag(drop, &self.output);
+        Ok(())
+    }
+
     fn build(&self, b: &mut Board, p: P) -> Answer<()> {
         if self.returns_to_belt() {
-            let attrs = if self.assembly == 0 {
-                json!({})
-            } else {
-                json!({"items":modules(0,self.assembly,4)})
-            };
-            let mut machine = Entity::new(&self.machine, p + P(2, 2), N, attrs);
-            machine.recipe = self.recipe.clone();
-            machine.disposal = Some(self.dispatch());
-            machine.cargo.push(self.output.clone());
-            b.insert(machine)?;
-            for x in 1..=2 {
-                let arm = p + P(x, 0);
-                b.add(BULK, arm, N, json!({}))?;
-                for input in self.fresh.keys() {
-                    b.tag(arm, input);
-                }
-            }
-            b.add(BULK, p + P(3, 0), S, json!({}))?;
-            b.tag(p + P(3, 0), &self.output);
-            return Ok(());
+            return self.shared(
+                b,
+                p + if self.frontage == 5 {
+                    P(1, -1)
+                } else {
+                    P::default()
+                },
+                1,
+            );
         }
         let shift = self.pickups - 2;
         let q = p + P(shift, 0);
@@ -366,8 +383,21 @@ impl Layout {
             && self.bank.gaps == 0
     }
 
+    // Stages that release onto the belt precede enclosed loops. Adjacent
+    // stages use opposite faces of the same three tiles and drop on opposite lanes.
+    fn frontage<'a>(stages: impl Iterator<Item = &'a Loop>) -> i32 {
+        let (mut width, mut shared) = (0, false);
+        for s in stages {
+            if !shared || !s.returns_to_belt() {
+                width += s.width();
+            }
+            shared = !shared && s.returns_to_belt() && s.frontage < 5;
+        }
+        width
+    }
+
     fn offset(&self) -> i32 {
-        self.stages.iter().map(Loop::width).sum::<i32>() - 2 * i32::from(self.pocket())
+        Self::frontage(self.stages.iter()) - 2 * i32::from(self.pocket())
     }
 
     pub(super) fn size(&self) -> P {
@@ -378,7 +408,7 @@ impl Layout {
         span
     }
 
-    fn score(&self) -> (usize, usize, i32, usize, usize) {
+    pub(super) fn score(&self) -> (usize, usize, i32, usize, usize) {
         let n = self.bank.pairs as usize;
         let arms = self.bank.arms as usize;
         let mut machines = 2 * n;
@@ -396,7 +426,7 @@ impl Layout {
         (machines, wires, self.size().0, hands, modules)
     }
 
-    fn work(&self, job: &Job) -> f64 {
+    pub(super) fn work(&self, job: &Job) -> f64 {
         let db = job.rules();
         let salvage = self
             .bank
@@ -506,11 +536,7 @@ impl Layout {
             {
                 continue;
             }
-            let cost = path
-                .iter()
-                .chain(std::iter::once(unit))
-                .map(Loop::width)
-                .sum::<i32>();
+            let cost = Self::frontage(path.iter().chain(std::iter::once(unit)));
             let minimum = super::buffered(1, profiles.depth.max(super::BEACON_COLUMN))
                 .size
                 .0;
@@ -544,10 +570,9 @@ impl Layout {
             if candidate.size().0 <= width && candidate.better(self, profiles.job) {
                 *self = candidate;
             }
-            if choices[i + 1..]
-                .iter()
-                .any(|next| cost + next.width() + minimum - 2 <= width)
-            {
+            if choices[i + 1..].iter().any(|next| {
+                Self::frontage(path.iter().chain(std::iter::once(next))) + minimum - 2 <= width
+            }) {
                 self.explore(profiles, &rest, &choices[i + 1..], path, width, stacked);
             }
             path.pop();
@@ -557,7 +582,29 @@ impl Layout {
     pub(super) fn build(&self, b: &mut Board, start: P, rates: &Rates) -> Answer<()> {
         let mut feed = rates.clone();
         let mut x = 0;
-        for (index, unit) in self.stages.iter().enumerate() {
+        let n = self
+            .stages
+            .partition_point(|s| s.returns_to_belt() && s.frontage < 5);
+        for shared in self.stages[..n].chunks(2) {
+            let p = start + P(x, 0);
+            for (unit, side) in shared.iter().zip([1, -1]) {
+                unit.shared(b, p, side)?;
+            }
+            for i in 0..shared[0].width() {
+                let at = p + P(i, 0);
+                if i == 2 {
+                    for unit in shared {
+                        *feed.entry(unit.output.clone()).or_default() += unit.exported;
+                    }
+                }
+                b.belt(at, E)?;
+                for k in feed.keys() {
+                    b.tag(at, k);
+                }
+            }
+            x += shared[0].width();
+        }
+        for (index, unit) in self.stages.iter().enumerate().skip(n) {
             let p = start + P(x, 0);
             let corner = if unit.returns_to_belt() {
                 4
@@ -582,11 +629,11 @@ impl Layout {
                 }
             }
             unit.build(b, p)?;
-            if unit.pocket {
-                b.beacon(p + P(width - 2, -3))?;
-            }
             if unit.returns_to_belt() {
                 *feed.entry(unit.output.clone()).or_default() += unit.exported;
+            }
+            if unit.pocket {
+                b.beacon(p + P(width - 2, -3))?;
             }
             x += width;
         }
@@ -718,6 +765,49 @@ mod tests {
         let mut board = Board::default();
         unit.build(&mut board, P(0, 0))?;
         assert_eq!(board.get(P(3, 0)).unwrap().d, S);
+        Ok(())
+    }
+
+    #[test]
+    fn two_independent_products_share_one_straight_pickup_belt() -> Answer<()> {
+        let job = Job::parse(r#"{"surface":"fulgora","surplus_strategy":"manufacture"}"#)?;
+        let feed = blended_feed();
+        let mut stages = Loop::candidates(&feed, &job, true);
+        stages.retain(|s| {
+            s.returns_to_belt() && matches!(s.recipe.as_str(), "recycler" | "landfill")
+        });
+        assert_eq!(stages.len(), 2);
+        let mut rest = feed.clone();
+        let mut products = Rates::new();
+        for stage in &stages {
+            for (k, q) in &stage.fresh {
+                *rest.get_mut(k).unwrap() -= q;
+            }
+            rest.insert(stage.output.clone(), stage.product_s);
+            products.insert(stage.output.clone(), stage.product_s);
+        }
+        let bank = Bank::with_returns(
+            &rest,
+            true,
+            &products,
+            &mut super::super::Returns::new(&job),
+        )?;
+        let program = Layout { bank, stages };
+        let mut b = Board::default();
+        program.build(&mut b, P::default(), &feed)?;
+        assert_eq!(program.offset(), 3);
+        assert_eq!(crate::salvage::operations(&b).len(), 2);
+        for x in 0..3 {
+            assert_eq!(b.get(P(x, 0)).unwrap().d, E);
+        }
+        for y in [-1, 1] {
+            let arm = b.get(P(2, y)).unwrap();
+            assert_eq!(arm.pos.step(arm.d, -1), P(2, 0));
+        }
+        for product in products.keys() {
+            assert!(!b.get(P(1, 0)).unwrap().cargo.contains(product));
+            assert!(b.get(P(2, 0)).unwrap().cargo.contains(product));
+        }
         Ok(())
     }
 

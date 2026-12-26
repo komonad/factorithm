@@ -737,12 +737,15 @@ impl Job {
     }
 
     fn validate(&mut self, site: bool) -> Answer<()> {
-        if self
-            .floor
-            .get("recovery_supply")
-            .is_some_and(|v| v != "priority" && v != "pooled" && v != "separate")
-        {
-            return Err("floor.recovery_supply 需要 priority、separate 或 pooled".into());
+        if self.floor.get("recovery_supply").is_some_and(|v| {
+            !matches!(
+                v.as_str(),
+                Some("priority" | "pooled" | "separate" | "joint" | "service")
+            )
+        }) {
+            return Err(
+                "floor.recovery_supply 需要 priority、separate、pooled、joint 或 service".into(),
+            );
         }
         if self.overflow_threshold() > 99 {
             return Err("熔融铜溢流阈值应为 1 到 99，填 0 可停用".into());

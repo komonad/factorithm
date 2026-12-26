@@ -5,7 +5,7 @@ use super::junction::{rise, track};
 use crate::{board::*, catalog::Map, plan::Answer};
 use std::collections::BTreeSet;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Block {
     pub board: Board,
     pub exits: Map<P>,

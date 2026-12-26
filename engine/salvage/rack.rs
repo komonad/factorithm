@@ -1,6 +1,7 @@
 //! Recovery inlets advance across occupied rows. Each turn stays on a
 //! surface belt to keep both lanes available to the next pair.
 
+mod order;
 use super::{
     junction::{draw, east, path},
     packing::Block,

@@ -24,6 +24,29 @@ pub(crate) mod study;
 pub(crate) use layout::{decision_floor, decision_probe, estimate, independent, synthesize};
 pub(crate) use production::{sorting_conflict, validate};
 
+pub(super) fn joint(job: &Job) -> bool {
+    job.floor.get("recovery_supply").map_or(
+        job.surplus_strategy == crate::plan::SurplusStrategy::Manufacture,
+        |v| v == "joint" || v == "service",
+    )
+}
+
+// A straight bay can leave one four-tile face for a construction station.
+// Recessed delivery has a separate inlet and outlet on the centre line.
+fn frontage(job: &Job) -> i32 {
+    if job
+        .floor
+        .get("recovery_supply")
+        .is_some_and(|v| v == "service")
+    {
+        4
+    } else if joint(job) {
+        3
+    } else {
+        5
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

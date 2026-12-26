@@ -7,6 +7,9 @@ use crate::{
     plan::{Answer, Job},
 };
 
+mod allocation;
+pub(super) use allocation::allocate;
+
 type Feed = Vec<(String, u64)>;
 
 /// Size alternatives within a single job and build only selected return circuits.
@@ -14,6 +17,7 @@ type Feed = Vec<(String, u64)>;
 pub(super) struct Sinks {
     pitch: i32,
     sizes: std::collections::BTreeMap<Feed, Answer<P>>,
+    programs: std::collections::BTreeMap<(Feed, Feed), Answer<overflow::Schedule>>,
     modules: std::collections::BTreeMap<(Feed, Feed), (Board, P)>,
 }
 
@@ -43,16 +47,24 @@ impl Sinks {
         self.provision(rates, rates, job)
     }
 
+    fn schedule(
+        &mut self,
+        rates: &Rates,
+        available: &Rates,
+        job: &Job,
+    ) -> Answer<&overflow::Schedule> {
+        self.programs
+            .entry((Self::key(rates), Self::key(available)))
+            .or_insert_with(|| overflow::Schedule::plan(rates, available, job, self.pitch))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
     pub fn provision(&mut self, rates: &Rates, available: &Rates, job: &Job) -> Answer<()> {
         let key = (Self::key(rates), Self::key(available));
-        if let std::collections::btree_map::Entry::Vacant(entry) = self.modules.entry(key) {
-            let mut unit = Board::default();
-            let size = if rates == available {
-                overflow::stacked_build(&mut unit, P(0, 0), rates, job, self.pitch)?
-            } else {
-                overflow::sized_build(&mut unit, rates, available, job, self.pitch)?
-            };
-            entry.insert((unit, size));
+        if !self.modules.contains_key(&key) {
+            let module = self.schedule(rates, available, job)?.install(rates, job)?;
+            self.modules.insert(key, module);
         }
         Ok(())
     }
@@ -72,6 +84,7 @@ impl Sinks {
 
 /// Peak flow sizes the terminal bank. Manufacturing may draw only material
 /// left after the primary consumer has taken its share at the priority tap.
+#[derive(Clone)]
 pub(super) struct Blend {
     pub peak: Rates,
     pub available: Rates,
@@ -127,6 +140,7 @@ pub(super) fn draw_limits(nominal: f64, available: f64) -> std::ops::RangeInclus
     nominal * MIN_DRAW..=max
 }
 
+#[derive(Clone)]
 pub(super) struct Split {
     pub protect: std::collections::BTreeSet<String>,
     pub direct: Vec<String>,
@@ -237,6 +251,18 @@ impl Split {
             sinks.prepare(&self.waste, job)?;
             return sinks.prepare(&self.residue, job);
         }
+        self.streams(rows, fresh, high, draw);
+        self.materialize(sinks, job)
+    }
+
+    pub(super) fn materialize(&self, sinks: &mut Sinks, job: &Job) -> Answer<()> {
+        for blend in self.discharges.iter().chain(&self.collector) {
+            sinks.provision(&blend.peak, &blend.available, job)?;
+        }
+        Ok(())
+    }
+
+    fn streams(&mut self, rows: i32, fresh: &Rates, high: &str, draw: &Rates) {
         let mut remaining = draw.get(high).copied().unwrap_or_default();
         let mut discharges = Vec::new();
         for _ in 0..rows {
@@ -246,9 +272,7 @@ impl Split {
                 remaining -= take;
                 *q -= take;
             }
-            let mix = Blend::new(&self.waste, &available);
-            sinks.provision(&mix.peak, &mix.available, job)?;
-            discharges.push(mix);
+            discharges.push(Blend::new(&self.waste, &available));
         }
         discharges.reverse();
         self.discharges = discharges;
@@ -261,10 +285,7 @@ impl Split {
                 )
             })
             .collect();
-        let mix = Blend::new(&self.residue, &available);
-        sinks.provision(&mix.peak, &mix.available, job)?;
-        self.collector = Some(mix);
-        Ok(())
+        self.collector = Some(Blend::new(&self.residue, &available));
     }
 
     pub fn balance(
@@ -275,6 +296,26 @@ impl Split {
         first: &Rates,
         projected: i32,
     ) {
+        let mut best = None;
+        for option in self.routes(job, rows, first) {
+            if let (Ok(w), Ok(r)) = (
+                sinks.size(&option.waste, job),
+                sinks.size(&option.residue, job),
+            ) {
+                let width = (14 + w.0).max(projected + r.0);
+                let terms = rows * w.0 + r.0;
+                let key = (width, terms, option.residue.len());
+                if best.is_none_or(|old| key < old) {
+                    best = Some(key);
+                    *self = option;
+                }
+            }
+        }
+    }
+
+    // A selector can move a complete item stream from the row to its
+    // collector when both the combined belt and the shared hands have room.
+    fn routes(&self, job: &Job, rows: i32, first: &Rates) -> Vec<Self> {
         let cap = self
             .owners
             .keys()
@@ -297,26 +338,17 @@ impl Split {
             })
             .collect::<Vec<_>>();
         movable.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let mut best = None;
-        let mut chosen = Vec::new();
+        let mut routes = Vec::new();
         let mut stack = vec![(0, space, Vec::<usize>::new())];
         while let Some((index, free, items)) = stack.pop() {
-            let mut waste = self.waste.clone();
-            let mut residue = self.residue.clone();
+            let mut split = self.clone();
             for &j in &items {
                 let (k, q) = &movable[j];
-                waste.remove(k);
-                residue.insert(k.clone(), *q);
+                split.waste.remove(k);
+                split.residue.insert(k.clone(), *q);
+                split.owners.insert(k.clone(), 0);
             }
-            if let (Ok(w), Ok(r)) = (sinks.size(&waste, job), sinks.size(&residue, job)) {
-                let width = (14 + w.0).max(projected + r.0);
-                let terms = rows * w.0 + r.0;
-                let key = (width, terms, items.len());
-                if best.is_none_or(|old| key < old) {
-                    best = Some(key);
-                    chosen = items.clone();
-                }
-            }
+            routes.push(split);
             for (j, (_, q)) in movable.iter().enumerate().skip(index) {
                 if *q <= free {
                     let mut next = items.clone();
@@ -325,12 +357,7 @@ impl Split {
                 }
             }
         }
-        for j in chosen {
-            let (k, q) = &movable[j];
-            self.waste.remove(k);
-            self.residue.insert(k.clone(), *q);
-            self.owners.insert(k.clone(), 0);
-        }
+        routes
     }
 }
 

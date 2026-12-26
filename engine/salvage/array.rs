@@ -248,32 +248,39 @@ impl<'a> Plant<'a> {
         let pitch = super::overflow::pitch_for_branch(body.max(banks), pass);
         let mut sinks = Sinks::with_pitch(pitch);
         let fresh = products(net.root, net.root.runs_s / f64::from(banks * rows));
-        for ((group, split), sum) in active.iter().zip(&mut splits).zip(&target) {
-            if let Some(c) = split.as_mut().filter(|_| !compact) {
-                let taps = c.direct.iter().filter(|k| c.protect.contains(*k)).count();
-                let projected = 11 + (c.direct.len() + group.len() - 1 + 3 * taps) as i32;
-                c.balance(&mut sinks, job, rows, &first, projected);
-                let mut draw = sum.clone();
-                for &i in group {
-                    let (item, op) = net.branches[i];
-                    let n = active.iter().filter(|g| g.contains(&i)).count();
-                    draw.insert(item.into(), op.runs_s / n as f64);
+        let selection = if super::joint(job) && !compact {
+            super::distribution::allocate(job, &net, &target, &first, rows, utilization, &mut sinks)
+        } else {
+            None
+        };
+        if selection.is_none() {
+            for ((group, split), sum) in active.iter().zip(&mut splits).zip(&target) {
+                if let Some(c) = split.as_mut().filter(|_| !compact) {
+                    let taps = c.direct.iter().filter(|k| c.protect.contains(*k)).count();
+                    let projected = 11 + (c.direct.len() + group.len() - 1 + 3 * taps) as i32;
+                    c.balance(&mut sinks, job, rows, &first, projected);
+                    let mut draw = sum.clone();
+                    for &i in group {
+                        let (item, op) = net.branches[i];
+                        let n = active.iter().filter(|g| g.contains(&i)).count();
+                        draw.insert(item.into(), op.runs_s / n as f64);
+                    }
+                    c.provision(
+                        &mut sinks,
+                        job,
+                        rows,
+                        &fresh,
+                        net.branches[c.target].0,
+                        &draw,
+                    )?;
+                } else {
+                    sinks.prepare(&first, job)?;
                 }
-                c.provision(
-                    &mut sinks,
-                    job,
-                    rows,
-                    &fresh,
-                    net.branches[c.target].0,
-                    &draw,
-                )?;
-            } else {
-                sinks.prepare(&first, job)?;
             }
-            for &i in group {
-                if net.branches[i].1.outputs.len() > 1 {
-                    sinks.prepare(&returns[i], job)?;
-                }
+        }
+        for (i, (_, op)) in net.branches.iter().enumerate() {
+            if op.outputs.len() > 1 {
+                sinks.prepare(&returns[i], job)?;
             }
         }
         let mut plant = Self {
@@ -292,23 +299,38 @@ impl<'a> Plant<'a> {
             retry_bands: Vec::new(),
             draw_limits,
         };
-        let physical = shape_height.max(plant.sinks.height());
+        let physical = shape_height
+            .max(plant.sinks.height())
+            .max(selection.as_ref().map_or(0, |s| s.max_height()));
         let mut err = String::new();
         let order = (0..active.len()).collect::<Vec<_>>();
         // A separate unobstructed track per remaining inlet supplies a
         // physical bound on row pitch when no underground passage fits.
         for pitch in body.max(plant.sinks.height()).max(banks)..=physical + banks - 1 {
             plant.pitch = pitch;
-            plant.blocks = match active
-                .iter()
-                .zip(&splits)
-                .map(|(group, split)| plant.bank(group, split.as_ref(), N))
-                .collect::<Answer<_>>()
-            {
-                Ok(blocks) => blocks,
-                Err(e) => {
-                    err = e;
+            plant.blocks = if let Some(plan) = &selection {
+                let Some(blocks) = plan.realize(pitch, |group, split| {
+                    split.materialize(&mut plant.sinks, job).ok()?;
+                    let block = plant.bank(group, Some(split), N).ok()?;
+                    let (lo, hi) = block.board.bounds();
+                    Some((hi.0 - lo.0, block))
+                }) else {
+                    err = "分拣与余料设备在当前行距内无法同时布置".into();
                     continue;
+                };
+                blocks
+            } else {
+                match active
+                    .iter()
+                    .zip(&splits)
+                    .map(|(group, split)| plant.bank(group, split.as_ref(), N))
+                    .collect::<Answer<_>>()
+                {
+                    Ok(blocks) => blocks,
+                    Err(e) => {
+                        err = e;
+                        continue;
+                    }
                 }
             };
             if detached {
@@ -320,7 +342,18 @@ impl<'a> Plant<'a> {
                     plant.rack = rack;
                     return Ok(plant);
                 }
-                Err(failure) => err = failure,
+                Err(failure) => {
+                    if selection.is_some() {
+                        if let Some((rack, retry_bands)) =
+                            Rack::reorder(&mut plant.blocks, rows, pitch, plant.net.feed)
+                        {
+                            plant.retry_bands = retry_bands;
+                            plant.rack = rack;
+                            return Ok(plant);
+                        }
+                    }
+                    err = failure;
+                }
             }
         }
         Err(err)

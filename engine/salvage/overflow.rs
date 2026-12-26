@@ -454,19 +454,37 @@ pub(super) fn stacked_fit(rates: &Rates, job: &Job, pitch: i32) -> Answer<P> {
     Ok(Layout::fit(rates, job, true, pitch)?.size())
 }
 
-pub(super) fn sized_build(
-    b: &mut Board,
-    rates: &Rates,
-    available: &Rates,
-    job: &Job,
-    pitch: i32,
-) -> Answer<P> {
-    let layout = Layout::allocate(rates, available, job, true, pitch)?;
-    job.quality
-        .build(job.modules, || layout.build(b, P::default(), rates))?;
-    Ok(layout.size())
+pub(super) struct Schedule(Layout);
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Charge {
+    pub size: P,
+    pub devices: usize,
+    pub work: f64,
 }
 
+impl Schedule {
+    pub fn plan(peak: &Rates, available: &Rates, job: &Job, pitch: i32) -> Answer<Self> {
+        Layout::allocate(peak, available, job, true, pitch).map(Self)
+    }
+
+    pub fn charge(&self, job: &Job) -> Charge {
+        Charge {
+            size: self.0.size(),
+            devices: self.0.score().0,
+            work: self.0.work(job),
+        }
+    }
+
+    pub fn install(&self, rates: &Rates, job: &Job) -> Answer<(Board, P)> {
+        let mut b = Board::default();
+        job.quality
+            .build(job.modules, || self.0.build(&mut b, P::default(), rates))?;
+        Ok((b, self.0.size()))
+    }
+}
+
+#[cfg(test)]
 pub(super) fn stacked_build(
     b: &mut Board,
     start: P,
@@ -484,6 +502,7 @@ pub(crate) fn build(b: &mut Board, start: P, rates: &Rates, job: &Job) -> Answer
     install(b, start, rates, job, false, 0)
 }
 
+#[cfg(test)]
 fn install(
     b: &mut Board,
     start: P,
