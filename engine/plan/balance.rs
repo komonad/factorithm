@@ -409,6 +409,7 @@ impl Scope<'_> {
             .job
             .constraints
             .get("max_input_belts")
+            .filter(|_| !self.job.best_effort)
             .and_then(Value::as_f64);
         let individual = self.job.floor.get("inlets");
         if self.job.equipment.is_empty() || (total.is_none() && individual.is_none()) {

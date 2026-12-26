@@ -167,12 +167,19 @@ impl Search {
             .filter(|&n| Some(n) != self.convergence.trial)
             .and_then(|n| {
                 let best = self.score(n)?;
-                let scores = ranking(&self.job)
+                let (worst, total) = super::limits::penalty(&self.job, &best.metrics);
+                if self.job.effort == Some(Effort::First) && worst > 0. {
+                    return None;
+                }
+                let mut scores = ranking(&self.job)
                     .ok()?
                     .into_iter()
                     .map(|(key, tol)| crate::report::score(&best.metrics, key).map(|s| (s, tol)))
                     .collect::<Result<Vec<_>, _>>()
                     .ok()?;
+                if super::limits::active(&self.job) {
+                    scores.splice(0..0, [(worst, 0.), (total, 0.)]);
+                }
                 Some((n, scores))
             });
         let improved = self.telemetry.last_improvement == Some(self.n);

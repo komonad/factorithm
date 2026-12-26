@@ -220,6 +220,7 @@ function normalized(source) {
     throw new Error("配置应为 JSON 对象。");
   const cfg = structuredClone(source);
   normalizeEffort(cfg);
+  cfg.best_effort ??= true;
   cfg.surface ??= "nauvis";
   cfg.objective ??= "balanced";
   cfg.seed ??= 0;
@@ -343,6 +344,7 @@ function renderInfrastructure(surface) {
 function renderOptions() {
   renderLayoutSearch(draft.layout_search);
   $("placement").value = draft.placement ?? "standard";
+  $("best-effort").checked = draft.best_effort;
   renderBelts(draft);
   renderEffort();
   $("construction").value = draft.constraints?.construction ?? "";
@@ -398,6 +400,10 @@ function setupOptions() {
       changed();
     };
   }
+  $("best-effort").onchange = () => {
+    draft.best_effort = $("best-effort").checked;
+    changed();
+  };
   $("threads").onchange = showWorkload;
   const { auto, max } = engine.threadOptions();
   $("threads").add(new Option("自动（" + auto + "）", "0"));
@@ -450,6 +456,18 @@ function current() {
   return result && (result.value.source === "import" || signature(draft) === result.signature);
 }
 
+function layoutWarning(violations) {
+  const names = { max_arms: "机械臂", max_cost: "造价", max_entities: "实体", max_input_belts: "输入带" };
+  const parts = violations.map(({ key, limit, actual }) => {
+    const field = bounds.find((f) => f.key === key);
+    const format = (n) => field?.percent ? number.format(n * 100) + "%" : number.format(n);
+    const op = key.startsWith("min_") ? "低于" : "超过";
+    const name = field?.label.replace(/^(最大|最低)|上限$/g, "") || names[key] || key;
+    return name + " " + format(actual) + "，" + op + "目标 " + format(limit);
+  });
+  return "未满足全部布局条件 · " + parts.join(" ｜ ");
+}
+
 function indicate() {
   const badge = $("origin");
   const stale = Boolean(result && !current());
@@ -458,8 +476,23 @@ function indicate() {
   $("copy").disabled = $("download").disabled = !result || stale || Boolean(redrawSession?.after);
   $("stale").hidden = !stale;
   $("verification").hidden = !result || stale || Boolean(redrawSession?.after);
+  const misses = result?.value.search?.violations;
+  const warning = $("layout-warning");
+  warning.hidden = stale || !misses?.length || Boolean(redrawSession?.after);
+  if (!warning.hidden) {
+    warning.textContent = layoutWarning(misses);
+    if (result.value.metrics?.connected_supply < 1 - 1e-7)
+      warning.textContent += " ｜ 已连通的供料线路可能无法满足目标产量";
+  }
   badge.hidden = !result;
   if (!result) return;
+  if (misses?.length && !stale) {
+    badge.dataset.state = "changed";
+    badge.textContent = "近似解";
+    badge.title = layoutWarning(misses);
+    $("download-layout").hidden = false;
+    return;
+  }
   const origin = result.value.source;
   const labels = { import: "导入预览", archive: "论文归档" };
   badge.dataset.state = stale
@@ -1463,7 +1496,7 @@ function renderDetails({ layout, metrics: m, surface, search, heating, belts, be
     ["热管", m.heat_pipes, "格"],
     ["独立热网", heating?.networks, "个"],
     ["上下对接", heating?.edge_columns?.length ? heating.edge_columns.map((x) => "第 " + (x + 1) + " 列").join("、") : null],
-    ["搜索成功次数", search && search.solved + " / " + search.attempts, "", "search-count"],
+    ["出图轮数", search && search.solved + " / " + search.attempts, "", "search-count"],
   ];
   $("details").replaceChildren(
     ...rows
@@ -1595,6 +1628,7 @@ function startRedraw() {
       preview.selectRect(null);
       preview.set(next, true);
       $("verification").hidden = true;
+      $("layout-warning").hidden = true;
       $("copy").disabled = $("download").disabled = true;
       $("redraw-before").hidden = $("redraw-apply").hidden = false;
       $("redraw-before").textContent = "看原图";

@@ -241,11 +241,12 @@ impl Ledger {
                 }
             }
         }
-        if job
-            .constraints
-            .get("max_input_belts")
-            .and_then(Value::as_f64)
-            .is_some_and(|n| n < belts as f64)
+        if !job.best_effort
+            && job
+                .constraints
+                .get("max_input_belts")
+                .and_then(Value::as_f64)
+                .is_some_and(|n| n < belts as f64)
         {
             return Err(format!("至少需要 {belts} 条输入传送带"));
         }

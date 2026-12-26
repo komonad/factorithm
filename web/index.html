@@ -254,6 +254,7 @@
             <details id="options">
               <summary>布局条件 <small id="option-count"></small><i data-icon="angle"></i></summary>
               <p id="size-hint">进深是从左到右的距离，宽度是接口边的长度。只限制一个方向时，另一项留空。</p>
+              <label class="layout-fallback"><input type="checkbox" id="best-effort" checked />未达标时显示最接近的布局</label>
               <div class="limits">
                 <div>
                   <label for="max_interface_width">最大宽度</label>
@@ -396,11 +397,11 @@
                 <dd id="search-rounds"></dd>
               </div>
               <div>
-                <dt>可行</dt>
+                <dt>出图</dt>
                 <dd id="search-solved"></dd>
               </div>
               <div>
-                <dt>去重可行</dt>
+                <dt>去重后</dt>
                 <dd id="search-unique"></dd>
               </div>
             </dl>
@@ -458,6 +459,7 @@
 
       <article id="viewer" aria-label="蓝图工作区">
         <div id="loading" data-boot>
+          <div id="layout-warning" role="status" hidden></div>
           <div class="asset-status" id="engine-loading">
             <strong role="status">载入界面与配方</strong>
             <span></span>

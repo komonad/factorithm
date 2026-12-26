@@ -304,6 +304,9 @@ impl Candidate {
             let got = m[column(k)]
                 .as_f64()
                 .ok_or_else(|| format!("无法估计指标 {k}"))?;
+            if job.best_effort {
+                continue;
+            }
             match op {
                 "max" if got <= limit => (),
                 "min" if got >= limit => (),
@@ -330,6 +333,9 @@ impl Candidate {
                 _ => return Err(format!("未知约束 {key}")),
             }
         }
+        if job.best_effort {
+            return Ok(());
+        }
         for (key, limit) in [
             ("height", job.max_interface.map(|x| x as usize)),
             ("width", job.max_depth.map(|x| x as usize)),
@@ -352,7 +358,7 @@ impl Candidate {
     }
 }
 
-fn column(key: &str) -> &str {
+pub(crate) fn column(key: &str) -> &str {
     match key {
         "cost" => "cost_index",
         "inputs" => "input_index",
@@ -431,7 +437,9 @@ impl Candidate {
             .collect::<Vec<_>>();
         let mut search =
             json!({"trial":self.trial,"rounds":self.rounds,"attempts":attempts,"solved":solved});
-        if !self.replay.is_null() {
+        if let Some(round) = self.replay.get("unrestricted_trial") {
+            search["unrestricted_trial"] = round.clone();
+        } else if !self.replay.is_null() {
             search["replay"] = self.replay.clone();
         }
         let mut result = json!({"blueprint":blueprint,"guards":crate::switching::guards(b),"recyclers":crate::recovery::probes(b),"layout":null,

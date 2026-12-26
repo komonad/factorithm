@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 mod effort;
+mod limits;
 mod lines;
 mod parallel;
 mod schedule;
@@ -924,7 +925,9 @@ fn resolve(base: &Job, replay: &Value) -> Answer<Job> {
 }
 
 fn reproduce(job: &Job, plan: &Plan, trial: usize, replay: &Value) -> Answer<Candidate> {
-    if replay.is_object() {
+    if replay.get("unrestricted_trial").is_some() {
+        limits::unrestricted(job, plan, trial)
+    } else if replay.is_object() {
         attempt(&resolve(job, replay)?, plan, 0)
     } else {
         attempt(job, plan, trial)
@@ -1024,7 +1027,11 @@ impl Search {
                 plans = plan::layout_candidates(&job, steps)?;
             }
         }
-        check_limits(&job, &plans, steps)?;
+        if job.best_effort {
+            check_grid_bound(&plans)?;
+        } else {
+            check_limits(&job, &plans, steps)?;
+        }
         let dependent = plans.iter().map(|p| Refinement::enabled(&job, p)).collect();
         Ok(Self {
             job,
@@ -1227,6 +1234,7 @@ impl Search {
         let trial = candidate.trial;
         let selected = trial % count;
         let mut result = candidate.report(&self.plans[selected], attempts, solved);
+        limits::annotate(&self.job, &mut result);
         if !self.job.equipment.is_empty() {
             result["search"]["plan_count"] = json!(count);
             result["search"]["plan_index"] = json!(selected);
@@ -1334,6 +1342,18 @@ fn select_metrics(job: &Job, metrics: &[&Value]) -> Answer<Option<usize>> {
     {
         eligible.retain(|&i| !supply_deficit(metrics[i]));
     }
+    if limits::active(job) {
+        let costs = metrics
+            .iter()
+            .map(|m| limits::penalty(job, m))
+            .collect::<Vec<_>>();
+        let best = eligible
+            .iter()
+            .map(|&i| costs[i])
+            .reduce(|a, b| if a < b { a } else { b })
+            .unwrap();
+        eligible.retain(|&i| costs[i] == best);
+    }
     let keys = ranking(job)?;
     for (name, tol) in keys {
         if name == "occupancy" || name == "used_fraction" {
@@ -1393,7 +1413,11 @@ pub(crate) fn repair(config: &str, layout: &Value, feedback: &Value) -> Answer<O
     let replay = layout["search"]
         .get("base_replay")
         .unwrap_or(&layout["search"]["replay"]);
-    let mut candidate = reproduce(&job, &plan, layout_trial, replay)?;
+    let mut candidate = if layout["search"].get("unrestricted_trial").is_some() {
+        limits::unrestricted(&job, &plan, layout_trial)?
+    } else {
+        reproduce(&job, &plan, layout_trial, replay)?
+    };
     candidate.trial = trial;
     let previous = &layout["search"]["repair"];
     let Some(changes) = job.inserters.scope(|| {
@@ -1412,7 +1436,13 @@ pub(crate) fn repair(config: &str, layout: &Value, feedback: &Value) -> Answer<O
         layout["search"]["attempts"].as_u64().unwrap_or(1) as usize,
         layout["search"]["solved"].as_u64().unwrap_or(1) as usize,
     );
-    for key in ["plan_index", "plan_count", "layout_trial"] {
+    limits::annotate(&job, &mut result);
+    for key in [
+        "plan_index",
+        "plan_count",
+        "layout_trial",
+        "unrestricted_trial",
+    ] {
         if let Some(v) = layout["search"].get(key) {
             result["search"][key] = v.clone();
         }

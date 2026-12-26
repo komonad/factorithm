@@ -265,6 +265,17 @@ pub(super) fn evaluate(
             result = super::compete(job, plan, result, other, &mut spare);
         }
     }
+    // Some floor builders apply the size target before they can route anything.
+    // Reopen those placements without changing the production or equipment plan.
+    if super::limits::active(job)
+        && result
+            .as_ref()
+            .ok()
+            .is_none_or(|v| super::limits::penalty(job, &v.metrics).0 > 0.)
+    {
+        let other = super::limits::unrestricted(job, plan, trial / plans.len());
+        result = super::choose(job, plan, result, other);
+    }
     let mut cached = None;
     let score = |v: &Candidate| -> Answer<Score> {
         let mut metrics = v.metrics.clone();

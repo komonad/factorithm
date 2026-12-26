@@ -300,6 +300,7 @@ pub struct Job {
     pub expected: bool,
     pub power: Map<Value>,
     pub constraints: Map<Value>,
+    pub best_effort: bool,
     pub planner: String,
     pub oil: String,
     pub discharge: String,
