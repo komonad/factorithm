@@ -329,7 +329,15 @@ impl Problem {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Domain {
+    FixedTaps,
+    Full,
+    Relaxed,
+}
+
 pub(super) fn solve(
+    domain: Domain,
     job: &Job,
     plan: &Plan,
     round: usize,
@@ -339,9 +347,23 @@ pub(super) fn solve(
         return None;
     }
     let mut survey = Survey::default();
+    survey.stats.relax = domain == Domain::Relaxed;
     let mut trace = json!({});
     let mut run = || -> Answer<Candidate> {
-        let problem = problem(job, plan, round, base)?;
+        let mut problem = problem(job, plan, round, base)?;
+        let mask = synthesis::forms::SORTER_FACES * synthesis::forms::STRIDE;
+        if domain == Domain::FixedTaps {
+            for u in &mut problem.floor.units {
+                u.shapes.retain(|s| s.code < mask);
+            }
+        } else if problem
+            .floor
+            .units
+            .iter()
+            .any(|u| u.shapes.iter().any(|s| s.code >= mask))
+        {
+            trace["variable_taps"] = json!(true);
+        }
         trace["units"] = json!(problem.floor.units.len());
         trace["substitutable"] = json!(problem
             .floor
@@ -409,6 +431,10 @@ pub(super) fn solve(
     trace["pruned"] = json!(s.pruned);
     trace["complete"] = json!(s.complete);
     trace["solutions"] = json!(s.solutions);
+    if s.relax {
+        trace["relax"] =
+            json!({"sampled":s.sampled,"contributed":s.contributed,"lowered":s.lowered});
+    }
     if s.worker.is_some() || s.error.is_some() {
         trace["worker"] = json!({"name":s.worker,"sampled":s.sampled,"contributed":s.contributed,"invalid":s.invalid,"lowered":s.lowered,"error":s.error});
     }

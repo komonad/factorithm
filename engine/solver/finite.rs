@@ -1,6 +1,7 @@
 //! A finite domain per decision. Costs on a pair are conditional on both
 //! choices. A missing support is a hard conflict, never a high score.
 use std::cmp::Reverse;
+mod relax;
 
 pub(crate) const BLOCKED: i32 = i32::MAX;
 pub(crate) const WIDTH: usize = u64::BITS as usize;
@@ -138,7 +139,6 @@ impl Model {
         Ok(body)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn cost(&self, values: &[usize]) -> Option<i64> {
         if values.len() != self.domains.len() {
             return None;

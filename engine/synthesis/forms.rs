@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 pub(crate) const STRIDE: u8 = 8;
 pub(crate) const RECOVERY: u8 = 3;
+pub(crate) const SORTER_FACES: u8 = RECOVERY + 3;
 
 fn same_flows(a: &[Flow], b: &[Flow]) -> bool {
     a.len() == b.len()

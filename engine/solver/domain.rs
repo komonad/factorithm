@@ -12,6 +12,7 @@ pub(crate) struct Stats {
     pub pruned: usize,
     pub complete: usize,
     pub solutions: usize,
+    pub relax: bool,
     pub worker: Option<String>,
     pub sampled: u64,
     pub contributed: usize,
@@ -190,8 +191,30 @@ impl Floor {
         let run = r.problem.project(4, limit, r.domains.len());
         #[cfg(not(target_arch = "wasm32"))]
         let run = augment(job, r, run, stats);
-        #[cfg(target_arch = "wasm32")]
-        let _ = job;
+        let run = if stats.relax
+            && !(run.exhausted && run.ranked.len() < 4)
+            && r.domains.iter().filter(|v| v.len() > 1).count() >= 2
+        {
+            let mut run = run;
+            let (n, candidates) = r.problem.relax(&run.ranked, job.seed, r.domains.len());
+            let before = run.ranked.first().map(|s| s.cost);
+            let count = run.ranked.len();
+            run.ranked.extend(candidates);
+            run.ranked.sort_unstable();
+            run.ranked.dedup();
+            stats.sampled += n;
+            stats.contributed += run.ranked.len() - count;
+            if run
+                .ranked
+                .first()
+                .is_some_and(|s| before.is_none_or(|c| s.cost < c))
+            {
+                stats.lowered += 1;
+            }
+            run
+        } else {
+            run
+        };
         stats.visited += run.visited;
         stats.pruned += run.pruned;
         stats.complete += usize::from(run.exhausted);

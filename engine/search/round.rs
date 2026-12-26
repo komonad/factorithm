@@ -1,5 +1,6 @@
 //! A logical trial is independent of how workers are scheduled. A proposal
 //! may inspect a current leader, but cannot discard a better-ranked peer.
+use super::reopen::Domain;
 use super::{
     attempt, resolve, selection, Answer, Candidate, Job, Pending, Plan, Refinement, Score,
 };
@@ -278,26 +279,53 @@ pub(super) fn evaluate(
         }
     }
     if let Some((mut trace, other)) =
-        super::reopen::solve(job, plan, trial / plans.len(), batch.target())
+        super::reopen::solve(Domain::Full, job, plan, trial / plans.len(), batch.target())
     {
         let previous = batch.leader().map(|v| v.metrics.clone());
-        // The probe budget is finite. A new assignment can displace a
-        // routable one before the first wire is installed. Retain the native
-        // search as an independent source of verification candidates.
+        // Each family has a separate probe budget. A lower factor cost
+        // alone cannot evict a placement that already has a complete route.
+        let round = trial / plans.len();
+        let base = batch.target();
+        let mut others = Vec::new();
         #[cfg(not(target_arch = "wasm32"))]
-        if job.worker.is_some()
+        let (native, device) = {
+            let mut native = job.clone();
+            let device = native.worker.take().is_some();
+            (native, device)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (native, device) = (job.clone(), false);
+        if trace["variable_taps"] == true {
+            if let Some((t, c)) =
+                super::reopen::solve(Domain::FixedTaps, &native, plan, round, base)
+            {
+                trace["fixed_taps"] = t;
+                others.push(c);
+            }
+        }
+        let mut native_missed = other.is_err();
+        if device
             && trace["worker"]["contributed"]
                 .as_u64()
                 .is_some_and(|n| n > 0)
         {
-            let mut native = job.clone();
-            native.worker = None;
-            if let Some((cpu, fallback)) =
-                super::reopen::solve(&native, plan, trial / plans.len(), batch.target())
-            {
-                trace["native"] = cpu;
-                batch.submit(fallback.and_then(&mut validate));
+            if let Some((t, c)) = super::reopen::solve(Domain::Full, &native, plan, round, base) {
+                native_missed = c.is_err();
+                trace["native"] = t;
+                others.push(c);
             }
+        }
+        if trace["problems"].as_u64().is_some_and(|n| n > 0)
+            && (round % 2 == 1 || native_missed && trace["variable_taps"] == true)
+        {
+            if let Some((t, c)) = super::reopen::solve(Domain::Relaxed, &native, plan, round, base)
+            {
+                trace["relaxed"] = t;
+                others.push(c);
+            }
+        }
+        for c in others {
+            batch.submit(c.and_then(&mut validate));
         }
         batch.submit(other.and_then(&mut validate));
         trace["baseline"] = serde_json::json!(previous.is_some());

@@ -26,9 +26,27 @@ fn expose(
     if probing && !joint::independent(graph, placed)?.global_window() {
         return Ok(());
     }
+    let offset_form = forms::SORTER_FACES;
+    let orient = |block: &mut crate::synthesis::Block, cell: &crate::cell::Cell, group: u8| {
+        for pattern in 0..3 {
+            let id = offset_form + 3 * group + pattern;
+            if probing || ids.contains(&id) {
+                if let Some(candidate) = super::super::sorting::orient(cell, pattern) {
+                    block.offer(id, candidate);
+                }
+            }
+        }
+    };
+    if super::super::production::unstacked() {
+        for block in &mut graph.blocks[offset..] {
+            let base = block.cell.clone();
+            orient(block, &base, 0);
+        }
+    }
     for (index, mode) in ["shallow", "narrow", "return"].into_iter().enumerate() {
         let code = forms::RECOVERY + index as u8;
-        if !probing && !ids.contains(&code) {
+        let start = offset_form + 3 * (index as u8 + 1);
+        if !probing && !ids.contains(&code) && !(start..start + 3).any(|i| ids.contains(&i)) {
             continue;
         }
         let mut config = job.clone();
@@ -58,6 +76,9 @@ fn expose(
                 roles
             };
             if fixed(&block.cell.board) == fixed(&next.cell.board) {
+                if super::super::production::unstacked() {
+                    orient(block, &next.cell, index as u8 + 1);
+                }
                 block.offer(code, next.cell);
             }
         }

@@ -205,10 +205,124 @@ pub(super) fn join(b: &mut Board, a: P, z: P) -> Answer<P> {
     Ok(center.step(E, 1))
 }
 
+/// Independent filtered pickups can discharge on either side of the
+/// through belt. The half-turn leaves the pickup tile and its filter intact.
+pub(super) fn orient(cell: &crate::cell::Cell, pattern: u8) -> Option<crate::cell::Cell> {
+    let mut c = cell.clone();
+    let b = &mut c.board;
+    let mut n = 0usize;
+    let mut changed = false;
+    for outlet in &mut c.outputs {
+        let p = outlet.pin;
+        let tip = b.get(p.p)?;
+        if !matches!(
+            tip.recovery.as_deref(),
+            Some(super::Role::Tap { kind: "pickup", .. })
+        ) {
+            continue;
+        }
+        let skip = pattern != 0 && (n % 2) + 1 != usize::from(pattern);
+        n += 1;
+        if skip {
+            continue;
+        }
+        let mut tip = tip.clone();
+        let arm = p.p.step(p.d, -1);
+        let turn = p.p.step(p.d, -2);
+        let Some(mut hand) = b.get(arm).cloned() else {
+            continue;
+        };
+        if hand.name != BULK
+            || hand.d != (p.d ^ 2)
+            || hand.attrs["use_filters"] != true
+            || !b
+                .get(turn)
+                .is_some_and(|e| e.name.ends_with("transport-belt") && e.d % 2 != p.d % 2)
+            || b.wires.iter().any(|&[a, _, z, _]| {
+                [a, z]
+                    .into_iter()
+                    .any(|i| [arm, p.p].contains(&b.entities[i - 1].pos))
+            })
+        {
+            continue;
+        }
+        let opposite = crate::board::Pin::new(turn.step(p.d, -2), p.d ^ 2);
+        if [opposite.p, opposite.before(), opposite.next()]
+            .into_iter()
+            .any(|q| b.occ.contains_key(&q) || b.reserved.contains(&q))
+            || c.inputs.iter().any(|f| f.pin.before() == opposite.next())
+        {
+            continue;
+        }
+        b.remove_unwired(&std::collections::BTreeSet::from([p.p, arm]));
+        hand.pos = opposite.before();
+        hand.d = p.d;
+        tip.pos = opposite.p;
+        tip.d = opposite.d;
+        b.insert(hand).ok()?;
+        b.insert(tip).ok()?;
+        outlet.pin = opposite;
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    let (lo, hi) = b.bounds();
+    c.origin = lo;
+    c.size = hi - lo;
+    Some(c)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::catalog::Rates;
+
+    #[test]
+    fn alternate_faces_keep_the_filtered_pickup_on_the_same_stream() -> Answer<()> {
+        use crate::board::Flow;
+        let mut sorter = Sorter::default();
+        sorter.add(Mode::Flow, "stone", 2., 0.05, false);
+        sorter.add(Mode::Flow, "iron-plate", 2., 0.05, false);
+        sorter.add(Mode::Flow, "steel-plate", 2., 2., true);
+        let mut board = Board::default();
+        let mut exits = Map::new();
+        sorter.place(&mut board, P(0, 0), N, &mut exits)?;
+        let (origin, hi) = board.bounds();
+        let cell = crate::cell::Cell {
+            outputs: ["stone", "iron-plate", "steel-plate"]
+                .into_iter()
+                .map(|k| Flow::new(k, if k == "steel-plate" { 2. } else { 0.05 }, exits[k], N))
+                .collect(),
+            board,
+            origin,
+            size: hi - origin,
+            inputs: vec![],
+            services: vec![],
+            step: 0,
+            count: 0,
+            required: 0.,
+        };
+        for (mask, expected) in [(0, [S, S, N]), (1, [S, N, N]), (2, [N, S, N])] {
+            let next = orient(&cell, mask).unwrap();
+            assert_eq!(next.board.entities.len(), cell.board.entities.len());
+            for ((source, target), d) in cell.outputs.iter().zip(&next.outputs).zip(expected) {
+                assert_eq!(target.pin.d, d);
+                assert_eq!(source.name, target.name);
+                assert_eq!(source.rate, target.rate);
+                if source.pin.d == d {
+                    assert_eq!(source.pin.p, target.pin.p);
+                } else {
+                    assert_eq!(source.pin.p.step(N, -2), target.pin.p.step(S, -2));
+                    assert!(next.board.get(source.pin.before()).is_none());
+                    let hand = next.board.get(target.pin.before()).unwrap();
+                    assert_eq!(hand.attrs["filters"][0]["name"], source.name);
+                    assert_eq!(hand.d, N);
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn guarantees_apply_to_individual_taps_on_both_sides() -> Answer<()> {
