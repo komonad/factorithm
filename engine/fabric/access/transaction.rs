@@ -36,18 +36,7 @@ fn revise(b: &Board, edits: &[(Segment, Edit)], set: &Contacts, prices: &Rates) 
     next.tunnels.retain(|u| !removed.contains(&u.a));
     next.remove_unwired(&removed);
     for (run, edit) in edits {
-        for &(p, d) in &edit.ground {
-            let id = next.add(run.kind, p, d, serde_json::json!({})).ok()?;
-            next.entities[id].cargo.extend(run.cargo.iter().cloned());
-        }
-        let (name, _, _) = level(run.kind);
-        for t in &edit.bores {
-            for (p, k) in [(t.a, "input"), (t.b, "output")] {
-                let id = next.add(name, p, t.d, serde_json::json!({"type":k})).ok()?;
-                next.entities[id].cargo.extend(run.cargo.iter().cloned());
-            }
-            next.tunnels.push(t.clone());
-        }
+        install(&mut next, run, edit)?;
     }
     // A crossing can lose its last obstruction when a neighboring path
     // retracts. A fixed contact or new side feed makes that edit unsafe.
@@ -98,4 +87,20 @@ pub(super) fn commit(
     } else {
         0
     }
+}
+
+pub(super) fn install(b: &mut Board, run: &Segment, edit: &Edit) -> Option<()> {
+    for &(p, d) in &edit.ground {
+        let id = b.add(run.kind, p, d, serde_json::json!({})).ok()?;
+        b.entities[id].cargo.extend(run.cargo.iter().cloned());
+    }
+    let (name, _, _) = level(run.kind);
+    for t in &edit.bores {
+        for (p, k) in [(t.a, "input"), (t.b, "output")] {
+            let id = b.add(name, p, t.d, serde_json::json!({"type":k})).ok()?;
+            b.entities[id].cargo.extend(run.cargo.iter().cloned());
+        }
+        b.tunnels.push(t.clone());
+    }
+    Some(())
 }

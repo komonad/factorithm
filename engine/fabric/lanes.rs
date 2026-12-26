@@ -10,6 +10,7 @@ use std::cmp::Reverse;
 mod branch;
 pub(crate) mod collector;
 mod faces;
+pub(crate) mod terminal;
 mod upstream;
 pub(crate) use faces::{dock, reconsider};
 pub(crate) use upstream::{prepare, rewire};

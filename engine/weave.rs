@@ -66,7 +66,41 @@ pub(crate) fn schedule_access(
     through: Option<usize>,
     access: impl FnMut(i32) -> (bool, bool),
 ) -> Option<Vec<u8>> {
-    schedule(left, right, windows, initial, through, None, access)
+    schedule(
+        left,
+        right,
+        windows,
+        initial,
+        through,
+        Boundary::Free,
+        access,
+    )
+}
+
+enum Boundary {
+    Free,
+    Split(i32),
+    SideInlet(i32),
+}
+
+/// The secondary track starts with a turn at its rightmost surface tile.
+/// The primary track must continue to the facing outlet on its own tier.
+pub(crate) fn returning(
+    left: i32,
+    right: i32,
+    windows: &[(i32, i32, usize, usize)],
+    turn: i32,
+    access: impl FnMut(i32) -> (bool, bool),
+) -> Option<Vec<u8>> {
+    schedule(
+        left,
+        right,
+        windows,
+        [DORMANT; 2],
+        Some(0),
+        Boundary::SideInlet(turn),
+        access,
+    )
 }
 
 fn schedule(
@@ -75,7 +109,7 @@ fn schedule(
     windows: &[(i32, i32, usize, usize)],
     initial: [i32; 2],
     through: Option<usize>,
-    cut: Option<i32>,
+    boundary: Boundary,
     mut access: impl FnMut(i32) -> (bool, bool),
 ) -> Option<Vec<u8>> {
     if left > right
@@ -110,10 +144,15 @@ fn schedule(
             for (i, u) in moves(a, primary) {
                 // The last tile before an opposed feed must be exposed.
                 // A tunnel across this boundary would join the two inlets.
-                if cut == Some(x + 1) && u != 0 {
+                if matches!(boundary,Boundary::Split(cut) if cut==x+1) && u != 0 {
                     continue;
                 }
                 for (j, v) in moves(b, secondary) {
+                    if let Boundary::SideInlet(turn) = boundary {
+                        if x == turn && j != BELT || x > turn && j != GAP {
+                            continue;
+                        }
+                    }
                     if aux.is_none() && u > 0 && v > 0 {
                         continue;
                     }
@@ -204,9 +243,15 @@ pub(crate) fn opposed_feed(
             ENDED
         },
     ];
-    let path = schedule(left, right, windows, initial, Some(0), Some(cut), |x| {
-        (b.get(P(x, y)).is_none(), b.get(P(x, y + 1)).is_none())
-    })?;
+    let path = schedule(
+        left,
+        right,
+        windows,
+        initial,
+        Some(0),
+        Boundary::Split(cut),
+        |x| (b.get(P(x, y)).is_none(), b.get(P(x, y + 1)).is_none()),
+    )?;
     draw(b, left, y, &path, initial, |x| {
         [if x < cut { E } else { crate::board::W }, E]
     })

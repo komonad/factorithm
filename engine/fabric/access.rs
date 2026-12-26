@@ -156,6 +156,7 @@ impl Contacts {
     }
 }
 
+#[derive(Clone)]
 struct Segment {
     start: Pin,
     end: Pin,
@@ -257,10 +258,7 @@ impl Segment {
                 break;
             }
         }
-        if length <= start.next().distance(end.before()) + 1
-            || end.p == start.p
-            || !receive(b, end.p, end.d)
-        {
+        if end.p == start.p || !receive(b, end.p, end.d) {
             return None;
         }
         Some(Self {
@@ -301,6 +299,11 @@ pub(crate) fn shorten(b: &mut Board, size: P, prices: &Rates) -> usize {
             continue;
         };
 
+        // This lower bound applies only to fixed contacts. Reversing a
+        // producer or consumer changes the endpoints and the bound.
+        if run.length <= run.start.next().distance(run.end.before()) + 1 {
+            continue;
+        }
         let Some((run, edit)) = run.repair(b, &set, size, &bores) else {
             continue;
         };
@@ -308,4 +311,59 @@ pub(crate) fn shorten(b: &mut Board, size: P, prices: &Rates) -> usize {
         edits.push((run, edit));
     }
     commit(b, &edits, &set, prices)
+}
+
+pub(super) fn relocate(
+    b: &mut Board,
+    size: P,
+    old: (Pin, Pin),
+    new: (Pin, Pin),
+    prices: &Rates,
+) -> bool {
+    let mut set = Contacts::new(b);
+    let Some(original) = Segment::trace(b, &set, old.0) else {
+        return false;
+    };
+    if original.end.p != old.1.p || original.end.d != old.1.d {
+        return false;
+    }
+    if new.1.p != old.1.p && b.get(new.1.before()).is_none() {
+        set.fixed.remove(&new.1.before());
+    }
+    let run = Segment {
+        start: new.0,
+        end: new.1,
+        ..original.clone()
+    };
+    let Some(edit) = run.plan(b, &set, size, &Bores::index(b)) else {
+        return false;
+    };
+    commit(b, &[(original, edit)], &set, prices) > 0
+}
+
+/// Reconnect one branch after replacing both arm faces. The caller
+/// operates on a private board and checks the completed layout.
+pub(super) fn splice(
+    b: &mut Board,
+    size: P,
+    from: Pin,
+    old: Pin,
+    new: Pin,
+    replace: impl FnOnce(&mut Board) -> Option<()>,
+) -> Option<()> {
+    let set = Contacts::new(b);
+    let mut run = Segment::trace(b, &set, from)?;
+    if run.end.p != old.p || run.end.d != old.d {
+        return None;
+    }
+    b.tunnels.retain(|t| !run.freed.contains(&t.a));
+    b.remove_unwired(&run.freed);
+    replace(b)?;
+    run.end = new;
+    let mut limits = Contacts::new(b);
+    limits.fixed.remove(&from.next());
+    run.freed.retain(|p| b.get(*p).is_none());
+    let edit = run.plan(b, &limits, size, &Bores::index(b))?;
+    transaction::install(b, &run, &edit)?;
+    Some(())
 }

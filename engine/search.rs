@@ -754,8 +754,13 @@ fn routed(
 ) -> Answer<Candidate> {
     let mut size = draft.size;
     let mut offset = crate::board::P::default();
-    let b = &mut draft.b;
     let cold = data().heating.contains(&plan.surface);
+    let terminals = if !cold && joint && !job.recycle_overflow && !job.platform() {
+        fabric::lanes::terminal::choices(&draft)
+    } else {
+        Default::default()
+    };
+    let b = &mut draft.b;
     let (rounds, heating) = if cold {
         let rounds = heat::route(b, size, &draft.links, job, trial)?;
         if job.constraints.contains_key("heat_network") {
@@ -792,6 +797,11 @@ fn routed(
     if !cold {
         fabric::access::align(b);
     }
+    if offset == crate::board::P::default() {
+        for offer in terminals.weaves {
+            offer.apply(b, size, job);
+        }
+    }
     power::install(b, size, job, &plan.surface)?;
     if joint && !data().lightning.contains_key(&plan.surface) {
         crate::towers::reserve(b, size, job, plan, cells, &draft.offsets)?;
@@ -801,6 +811,9 @@ fn routed(
         crate::inserters::space(b, job.platform());
         if !data().lightning.contains_key(&plan.surface) {
             crate::towers::balance(b, cells, &draft.offsets, plan, job);
+        }
+        if offset == crate::board::P::default() {
+            fabric::lanes::terminal::apply(b, size, terminals.changes, &job.build_prices);
         }
         fabric::access::shorten(b, size, &job.build_prices);
     }
