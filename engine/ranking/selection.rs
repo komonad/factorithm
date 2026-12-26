@@ -30,7 +30,6 @@ pub(super) const AXES: &[&str] = &[
     "splitters",
     "belt_entities",
     "pipe_entities",
-    "largest_void",
     "roboports",
     "construction_missing",
     "across_rows",

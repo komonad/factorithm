@@ -17,7 +17,6 @@ METRICS = [
     "interface_width",
     "area",
     "used",
-    "largest_void",
     "belt_tiles",
     "pipe_tiles",
     "routing_tiles",
@@ -114,6 +113,9 @@ def geometry(layout):
         or name in {"pipe", "pipe-to-ground", "overflow-valve", "pump"}
     )
     row = {k: m[k] for k in METRICS}
+    for field in ("machine_tiles", "machine_occupancy"):
+        if field in m:
+            row[field] = m[field]
     row.update(
         non_transport_tiles=m["used"] - occupied,
         edges=all(
@@ -177,7 +179,7 @@ def generate(args, spec):
         layout = read(dest / "layout.json")
         row.update(geometry(layout))
         if args.suite == "constraints":
-            for key in ("machine_tiles", "machine_occupancy", "open_area", "belt_backtrack"):
+            for key in ("open_area", "belt_backtrack"):
                 row[key] = layout["metrics"][key]
     else:
         row["error"] = log.read_text(encoding="utf-8").splitlines()[-1][:220]

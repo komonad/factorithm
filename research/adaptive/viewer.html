@@ -465,7 +465,7 @@
         tile("直插爪 / 总爪", s.area ? s.direct + " / " + s.arms : null);
         tile("分流器", s.splitters);
         tile("地下带对", s.underground_pairs);
-        tile("最大空洞", s.largest_void);
+        tile("生产建筑占地率", Number.isFinite(s.machine_occupancy) ? (100 * s.machine_occupancy).toFixed(1) + "%" : null);
         bottom.append(nums);
         bottom.append(
           make(

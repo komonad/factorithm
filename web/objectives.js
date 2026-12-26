@@ -74,7 +74,8 @@ export function editOrder(draft, apply) {
   const rows = readOrder(draft.optimize);
   if (!rows.length) rows.push({ key: Object.hasOwn(labels, draft.objective) ? draft.objective : "area", percent: "0" });
   const list = $("order-list");
-  const remaining = () => Object.keys(labels).filter((key) => !rows.some((r) => metric(r.key) === key));
+  const visible = Object.keys(labels).filter((key) => key !== "largest_void");
+  const remaining = () => visible.filter((key) => !rows.some((r) => metric(r.key) === key));
   function render(focus) {
     const available = remaining();
     $("order-add").disabled = !available.length;
@@ -88,6 +89,7 @@ export function editOrder(draft, apply) {
       select.setAttribute("aria-label", title + " 指标");
       for (const key of Object.keys(labels)) {
         const current = key === metric(row.key);
+        if (!current && !visible.includes(key)) continue;
         const option = new Option(labels[key] + (maximize.has(key) ? " ↑" : " ↓"), current ? row.key : key);
         option.disabled = !current && !available.includes(key);
         select.add(option);

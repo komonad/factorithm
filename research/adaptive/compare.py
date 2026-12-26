@@ -47,7 +47,9 @@ def load(folder, name, job, limit=1):
     if not score["exit"]:
         layout = read(path / "layout.json")
         measured = geometry(layout)
-        score["non_transport_tiles"] = measured["non_transport_tiles"]
+        for k in ("non_transport_tiles", "machine_tiles", "machine_occupancy"):
+            if k in measured:
+                score.setdefault(k, measured[k])
         assert measured.items() <= score.items()
         if (path / "delivery.json").is_file():
             score["delivery"] = read(path / "delivery.json")
@@ -98,6 +100,8 @@ def flatten(score):
         "feasible_alternatives",
         "rescued",
         *METRICS,
+        "machine_tiles",
+        "machine_occupancy",
         "non_transport_tiles",
         "trial",
         "blueprint",
@@ -169,7 +173,14 @@ def describe(pairs):
         "changed",
         sum(a["blueprint"] != b["blueprint"] for a, b in shared),
     )
-    for metric in ("area", "routing_tiles", "belt_tiles", "pipe_tiles", "largest_void"):
+    occupancy = [
+        100 * (b["machine_occupancy"] - a["machine_occupancy"])
+        for a, b in shared
+        if "machine_occupancy" in a and "machine_occupancy" in b
+    ]
+    if occupancy:
+        print("machine occupancy median pp", round(median(occupancy), 2), "pairs", len(occupancy))
+    for metric in ("area", "routing_tiles", "belt_tiles", "pipe_tiles"):
         delta = [b[metric] - a[metric] for a, b in shared]
         relative = [100 * (b[metric] / a[metric] - 1) for a, b in shared if a[metric]]
         print(

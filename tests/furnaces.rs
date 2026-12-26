@@ -228,7 +228,8 @@ fn opposing_rows_share_both_lanes_and_replay_their_machine_counts() {
     assert!(m["area"].as_u64().unwrap() < first["metrics"]["area"].as_u64().unwrap());
     assert!(m["area"].as_u64().unwrap() <= 1200);
     assert!(m["height"].as_u64().unwrap() <= 11);
-    assert!(m["largest_void"].as_u64().unwrap() <= 10);
+    assert_eq!(m["machine_tiles"], 4 * m["machines"].as_u64().unwrap());
+    assert!(m["machine_occupancy"].as_f64().unwrap() >= 0.32);
     assert!(m["belt_turns"].as_u64().unwrap() <= 10);
     assert_eq!(m["unpaired_arms"], 0);
     assert_eq!(m["arm_pairs"], m["machines"]);
