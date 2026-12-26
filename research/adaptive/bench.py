@@ -174,7 +174,11 @@ def generate(args, spec):
     row["exit"] = code
     if not code:
         assert len(progress) == job["attempts"]
-        row.update(geometry(read(dest / "layout.json")))
+        layout = read(dest / "layout.json")
+        row.update(geometry(layout))
+        if args.suite == "constraints":
+            for key in ("machine_tiles", "machine_occupancy", "open_area", "belt_backtrack"):
+                row[key] = layout["metrics"][key]
     else:
         row["error"] = log.read_text(encoding="utf-8").splitlines()[-1][:220]
         if code not in (1, 2) or "panicked" in log.read_text(encoding="utf-8"):
@@ -269,7 +273,7 @@ def main():
     parser.add_argument("action", choices=["generate", "validate", "report"])
     parser.add_argument(
         "suite",
-        choices=["development", "holdout", "controls", "single", "transfer", "bounds"],
+        choices=["development", "holdout", "controls", "single", "transfer", "bounds", "constraints"],
     )
     parser.add_argument("run", type=Path)
     parser.add_argument("--exe", type=Path)
