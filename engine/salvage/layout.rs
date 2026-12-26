@@ -248,6 +248,14 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
         return result;
     }
     let mut alternative = job.clone();
+    if super::joint(job) {
+        alternative
+            .floor
+            .insert("recovery_supply".into(), json!("priority"));
+        if let Ok(solution) = realize(&alternative, plan, trial) {
+            return Ok(solution);
+        }
+    }
     if plan
         .processes
         .iter()
@@ -266,6 +274,16 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
         }
     }
     if job.surplus_strategy == crate::plan::SurplusStrategy::Auto {
+        if plan.processes.iter().any(|p| {
+            p.machine == "recycler" && p.inputs.keys().any(|k| p.runs_s > data().belt_rate(k))
+        }) {
+            alternative
+                .floor
+                .insert("recovery_supply".into(), json!("joint"));
+            if let Ok(solution) = realize(&alternative, plan, trial) {
+                return Ok(solution);
+            }
+        }
         alternative
             .floor
             .insert("recovery_supply".into(), json!("pooled"));

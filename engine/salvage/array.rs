@@ -308,29 +308,43 @@ impl<'a> Plant<'a> {
         // physical bound on row pitch when no underground passage fits.
         for pitch in body.max(plant.sinks.height()).max(banks)..=physical + banks - 1 {
             plant.pitch = pitch;
-            plant.blocks = if let Some(plan) = &selection {
-                let Some(blocks) = plan.realize(pitch, |group, split| {
-                    split.materialize(&mut plant.sinks, job).ok()?;
-                    let block = plant.bank(group, Some(split), N).ok()?;
-                    let (lo, hi) = block.board.bounds();
-                    Some((hi.0 - lo.0, block))
-                }) else {
-                    err = "分拣与余料设备在当前行距内无法同时布置".into();
+            if let Some(plan) = &selection {
+                let name = plant.net.feed;
+                let Some((blocks, (rack, retry_bands))) = plan.realize(
+                    pitch,
+                    |group, split| {
+                        split.materialize(&mut plant.sinks, job).ok()?;
+                        let block = plant.bank(group, Some(split), N).ok()?;
+                        let (lo, hi) = block.board.bounds();
+                        Some((hi.0 - lo.0, block))
+                    },
+                    |blocks| {
+                        if detached {
+                            return Some((Rack::default(), Vec::new()));
+                        }
+                        Rack::pack(blocks, &order, rows, pitch, name)
+                            .ok()
+                            .or_else(|| Rack::reorder(blocks, rows, pitch, name))
+                    },
+                ) else {
+                    err = "分拣、进料和余料设备在当前行距内无法同时布置".into();
                     continue;
                 };
-                blocks
-            } else {
-                match active
-                    .iter()
-                    .zip(&splits)
-                    .map(|(group, split)| plant.bank(group, split.as_ref(), N))
-                    .collect::<Answer<_>>()
-                {
-                    Ok(blocks) => blocks,
-                    Err(e) => {
-                        err = e;
-                        continue;
-                    }
+                plant.blocks = blocks;
+                plant.retry_bands = retry_bands;
+                plant.rack = rack;
+                return Ok(plant);
+            }
+            plant.blocks = match active
+                .iter()
+                .zip(&splits)
+                .map(|(group, split)| plant.bank(group, split.as_ref(), N))
+                .collect::<Answer<_>>()
+            {
+                Ok(blocks) => blocks,
+                Err(e) => {
+                    err = e;
+                    continue;
                 }
             };
             if detached {
@@ -342,18 +356,7 @@ impl<'a> Plant<'a> {
                     plant.rack = rack;
                     return Ok(plant);
                 }
-                Err(failure) => {
-                    if selection.is_some() {
-                        if let Some((rack, retry_bands)) =
-                            Rack::reorder(&mut plant.blocks, rows, pitch, plant.net.feed)
-                        {
-                            plant.retry_bands = retry_bands;
-                            plant.rack = rack;
-                            return Ok(plant);
-                        }
-                    }
-                    err = failure;
-                }
+                Err(failure) => err = failure,
             }
         }
         Err(err)
