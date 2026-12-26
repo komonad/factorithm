@@ -42,7 +42,7 @@ pub(crate) fn express_lane_capacity(item: &str) -> f64 {
     data().belt_rate(item) * crate::inserters::tiers().auxiliary_fraction() * 0.5
 }
 
-fn wet_sites(b: &Board, size: P) -> Answer<BTreeMap<P, usize>> {
+fn wet_sites(b: &Board, size: P, conflict: &mut Conflict) -> Answer<BTreeMap<P, usize>> {
     let ids: BTreeMap<_, _> = b
         .pipes
         .keys()
@@ -58,6 +58,7 @@ fn wet_sites(b: &Board, size: P) -> Answer<BTreeMap<P, usize>> {
     let mut wet = BTreeMap::new();
     let mut allow = |p: P, k: usize| -> Answer<()> {
         if terminals.get(&p).is_some_and(|&id| id != k) {
+            *conflict = Conflict::Contact(p);
             return Err(format!("不同流体在 {p:?} 接触"));
         }
         if p.inside(size) && !b.occ.contains_key(&p) {
@@ -81,7 +82,7 @@ fn wet_sites(b: &Board, size: P) -> Answer<BTreeMap<P, usize>> {
 
 /// Fixed pipe contacts cannot be separated by rerouting a free segment.
 pub(crate) fn check_fluids(b: &Board, size: P) -> Answer<()> {
-    wet_sites(b, size).map(drop)
+    wet_sites(b, size, &mut Conflict::default()).map(drop)
 }
 
 /// A pipe shared by several sockets or by a fixed branch needs more than
@@ -129,6 +130,35 @@ enum Run {
     Preview(Preview),
 }
 
+/// Physical evidence from a routing attempt. A failed path describes
+/// congestion in one embedding, not an incompatibility of the recipes.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(crate) enum Conflict {
+    #[default]
+    Unknown,
+    Boundary(P),
+    Contact(P),
+    Access {
+        blocked: P,
+        endpoint: P,
+    },
+    Path(Vec<P>),
+    Capacity(Vec<P>),
+}
+
+pub(crate) fn probe(
+    b: &Board,
+    size: P,
+    links: &[Link],
+    seed: u32,
+    job: &crate::plan::Job,
+    conflict: &mut Conflict,
+) -> Answer<Preview> {
+    let opts = Rules::new(Some(job), true);
+    *conflict = Conflict::Unknown;
+    estimate(b, size, links, &BTreeMap::new(), seed, opts, conflict)
+}
+
 pub(crate) struct Preview {
     pub occupied: BTreeSet<P>,
     pub hot: BTreeSet<P>,
@@ -154,7 +184,15 @@ pub(crate) fn inspect(
     seed: u32,
     prices: &BTreeMap<P, i32>,
 ) -> Answer<Preview> {
-    estimate(b, size, links, prices, seed, Rules::new(None, true))
+    estimate(
+        b,
+        size,
+        links,
+        prices,
+        seed,
+        Rules::new(None, true),
+        &mut Conflict::default(),
+    )
 }
 
 pub(crate) fn congestion(
@@ -166,7 +204,16 @@ pub(crate) fn congestion(
 ) -> Answer<usize> {
     let mut opts = Rules::new(Some(job), true);
     opts.rounds = 18;
-    estimate(b, size, links, &BTreeMap::new(), seed, opts).map(|p| p.hot.len())
+    estimate(
+        b,
+        size,
+        links,
+        &BTreeMap::new(),
+        seed,
+        opts,
+        &mut Conflict::default(),
+    )
+    .map(|p| p.hot.len())
 }
 
 fn estimate(
@@ -176,8 +223,17 @@ fn estimate(
     prices: &BTreeMap<P, i32>,
     seed: u32,
     opts: Rules,
+    conflict: &mut Conflict,
 ) -> Answer<Preview> {
-    match solve(&mut b.clone(), size, links, seed, prices, Some(&opts))? {
+    match solve_report(
+        &mut b.clone(),
+        size,
+        links,
+        seed,
+        prices,
+        Some(&opts),
+        conflict,
+    )? {
         Run::Preview(view) => Ok(view),
         Run::Routed(_) => Err("预布线没有返回占用图".into()),
     }
@@ -291,14 +347,34 @@ fn solve(
     prices: &BTreeMap<P, i32>,
     rules: Option<&Rules>,
 ) -> Answer<Run> {
+    solve_report(
+        b,
+        size,
+        links,
+        seed,
+        prices,
+        rules,
+        &mut Conflict::default(),
+    )
+}
+
+fn solve_report(
+    b: &mut Board,
+    size: P,
+    links: &[Link],
+    seed: u32,
+    prices: &BTreeMap<P, i32>,
+    rules: Option<&Rules>,
+    conflict: &mut Conflict,
+) -> Answer<Run> {
     let ends = open_ends(b, size, links);
     if ends.is_empty() {
-        return solve_once(b, size, links, seed, prices, rules);
+        return solve_once(b, size, links, seed, prices, rules, conflict);
     }
     let mut draft = b.clone();
     let mut reserved = b.reserved.clone();
     loop {
-        let run = solve_once(&mut draft, size, links, seed, prices, rules)?;
+        let run = solve_once(&mut draft, size, links, seed, prices, rules, conflict)?;
         if let Run::Preview(..) = run {
             return Ok(run);
         }
@@ -325,6 +401,7 @@ fn solve_once(
     seed: u32,
     prices: &BTreeMap<P, i32>,
     rules: Option<&Rules>,
+    conflict: &mut Conflict,
 ) -> Answer<Run> {
     let P(w, h) = size;
     check_grid(size)?;
@@ -341,6 +418,7 @@ fn solve_once(
     let mut blocked = BTreeSet::new();
     for &p in b.occ.keys().chain(&b.reserved) {
         if !p.inside(size) {
+            *conflict = Conflict::Boundary(p);
             return Err(format!("端点超出网格 {p:?}"));
         }
         if !mobile.contains_key(&p) {
@@ -422,6 +500,10 @@ fn solve_once(
         if a.next() != z.p {
             for p in std::iter::once(a.next()).chain((!turns).then_some(z.before())) {
                 if !p.inside(size) || blocked.contains(&p.index(w)) {
+                    *conflict = Conflict::Access {
+                        blocked: p,
+                        endpoint: if p == a.next() { a.p } else { z.p },
+                    };
                     return Err(format!("{} 传送带入口被占用 {p:?}", label(&link.item)));
                 }
             }
@@ -442,7 +524,7 @@ fn solve_once(
         .unwrap();
         names.push(link.item.clone());
     }
-    let wet = wet_sites(b, size)?;
+    let wet = wet_sites(b, size, conflict)?;
     write!(spec, "{} ", pools.len()).unwrap();
     for (used, slots) in &pools {
         write!(spec, "{} {} ", used.len(), slots.len()).unwrap();
@@ -540,6 +622,12 @@ fn solve_once(
         }));
     }
     if code == "NO" {
+        *conflict = Conflict::Path(
+            match n.checked_sub(fluid_count).and_then(|i| links.get(i)) {
+                Some(l) => vec![l.from.next(), l.to.before()],
+                None => b.terminals.get(&names[n]).cloned().unwrap_or_default(),
+            },
+        );
         let pin = n
             .checked_sub(fluid_count)
             .and_then(|i| links.get(i))
@@ -550,6 +638,7 @@ fn solve_once(
     if code != "OK" {
         let body = head.collect::<String>();
         let [nets, resources] = serde_json::from_str::<[Vec<usize>; 2]>(&body).unwrap_or_default();
+        *conflict = Conflict::Capacity(resources.iter().map(|i| point(i % cells)).collect());
         let sites = resources
             .iter()
             .take(4)

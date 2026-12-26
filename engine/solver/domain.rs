@@ -22,8 +22,19 @@ fn project(x: i32, length: i32, from: i32, to: i32) -> i32 {
     ((i64::from(x) * i64::from(to - length) + i64::from(span / 2)) / i64::from(span)) as i32
 }
 
-fn anchor(at: P, old: P, new: P) -> P {
+pub(super) fn anchor(at: P, old: P, new: P) -> P {
     at + P((old.0 - new.0).div_euclid(2), (old.1 - new.1).div_euclid(2))
+}
+
+impl Prices {
+    pub(super) fn new(job: &Job) -> Self {
+        let [belts, pipes] = job.route_targets();
+        Self {
+            belt: if belts { 6 } else { 2 },
+            pipe: if pipes { 8 } else { 3 },
+            movement: if job.beacons { 9 } else { 3 },
+        }
+    }
 }
 
 impl Floor {
@@ -132,12 +143,7 @@ impl Floor {
     }
 
     pub fn regions(&self, job: &Job, round: usize, heat: &[(P, i32)]) -> Vec<Region> {
-        let [belts, pipes] = job.route_targets();
-        let prices = Prices {
-            belt: if belts { 6 } else { 2 },
-            pipe: if pipes { 8 } else { 3 },
-            movement: 1,
-        };
+        let prices = Prices::new(job);
         let focus = heat.iter().map(|&(p, _)| p).collect::<Vec<_>>();
         let mut regions = Vec::new();
         for size in self.envelopes(job, round, &focus) {
@@ -165,21 +171,26 @@ impl Floor {
     ) -> Vec<Proposal> {
         let mut result = Vec::new();
         for r in self.regions(job, round, heat) {
-            stats.domains += 1;
-            // A fixed node budget makes a replay independent of host speed.
-            let limit = (50000 / self.units.len().max(1)).clamp(560, 5000);
-            let run = r.problem.solve(4, limit);
-            stats.visited += run.visited;
-            stats.pruned += run.pruned;
-            stats.complete += usize::from(run.exhausted);
-            for solution in run.ranked {
-                let p = self.decode(&r, &solution.values, solution.cost);
-                if p.size == self.size && p.changes.is_empty() {
-                    continue;
-                }
-                stats.solutions += 1;
-                result.push(p);
+            result.extend(self.solve_region(&r, stats));
+        }
+        result
+    }
+    pub(super) fn solve_region(&self, r: &Region, stats: &mut Stats) -> Vec<Proposal> {
+        let mut result = Vec::new();
+        stats.domains += 1;
+        // A fixed node budget makes a replay independent of host speed.
+        let limit = (50000 / self.units.len().max(1)).clamp(560, 5000);
+        let run = r.problem.solve(4, limit);
+        stats.visited += run.visited;
+        stats.pruned += run.pruned;
+        stats.complete += usize::from(run.exhausted);
+        for solution in run.ranked {
+            let p = self.decode(r, &solution.values, solution.cost);
+            if p.size == self.size && p.changes.is_empty() {
+                continue;
             }
+            stats.solutions += 1;
+            result.push(p);
         }
         result
     }

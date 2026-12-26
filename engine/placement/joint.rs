@@ -89,7 +89,7 @@ pub(super) fn apply(graph: &mut Graph, size: &mut P, offsets: &mut [P], raw: &Va
     Ok(())
 }
 
-fn shape(block: &Block, code: u8) -> Shape {
+fn shape(block: &Block, code: u8, fluids: &BTreeMap<&str, usize>) -> Shape {
     let c = &block.cell;
     let by = P::default() - c.origin;
     let b = &c.board;
@@ -114,6 +114,16 @@ fn shape(block: &Block, code: u8) -> Shape {
         outputs,
         clear,
         body: b.occ.keys().map(|&p| p + by).collect(),
+        wet: b
+            .pipes
+            .iter()
+            .flat_map(|(k, ps)| ps.iter().map(move |&p| (p + by, fluids[k.as_str()])))
+            .collect(),
+        openings: b
+            .openings
+            .iter()
+            .map(|(p, k)| (*p + by, fluids[k.as_str()]))
+            .collect(),
         pipes: b.terminals.values().flatten().map(|&p| p + by).collect(),
     }
 }
@@ -207,12 +217,26 @@ fn compile(g: &Graph, plan: &Plan, size: P, offsets: &[P], supplies: &Sources) -
         units: Vec::new(),
         nets: Vec::new(),
     };
+    let fluids = g
+        .blocks
+        .iter()
+        .flat_map(|b| {
+            let board = &b.cell.board;
+            board
+                .pipes
+                .keys()
+                .chain(board.openings.values())
+                .map(String::as_str)
+        })
+        .enumerate()
+        .map(|(i, k)| (k, i))
+        .collect::<BTreeMap<_, _>>();
     for &id in &topology.shelves {
         let b = &g.blocks[id];
-        let mut shapes = vec![shape(b, 0)];
+        let mut shapes = vec![shape(b, 0, &fluids)];
         for code in 1..=6 {
             if let Some(v) = variant(b, code) {
-                shapes.push(shape(&v, code));
+                shapes.push(shape(&v, code, &fluids));
             }
         }
         map[id] = Some(model.units.len());

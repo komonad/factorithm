@@ -776,6 +776,32 @@ fn preview(
     (model, result)
 }
 
+pub(crate) struct Coverage {
+    pub minimum: f64,
+    pub weak: Vec<P>,
+    pub pads: Vec<P>,
+}
+
+pub(crate) fn coverage(
+    job: &Job,
+    plan: &Plan,
+    trial: usize,
+    graph: &crate::synthesis::Graph,
+    p: &crate::placement::Placement,
+) -> Coverage {
+    let (model, allocation) = preview(job, plan, trial, graph, p);
+    let weak = allocation
+        .weak
+        .iter()
+        .flat_map(|&id| model.groups[id].positions.iter().copied())
+        .collect();
+    Coverage {
+        minimum: allocation.minimum,
+        weak,
+        pads: allocation.anchors.iter().copied().collect(),
+    }
+}
+
 pub(crate) fn estimated_coverage(
     job: &Job,
     plan: &Plan,

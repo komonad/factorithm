@@ -80,14 +80,13 @@ fn station(
     })
 }
 
-fn assemble(
+fn mount(
     job: &Job,
     plant: &mut Plant<'_>,
     mut graph: crate::synthesis::Graph,
     trial: usize,
     lateral: bool,
-) -> Answer<Candidate> {
-    let producers = graph.blocks.len();
+) -> Answer<(crate::synthesis::Graph, crate::placement::Placement, P)> {
     let Station {
         placed,
         top,
@@ -151,6 +150,18 @@ fn assemble(
     p.links.extend(routes);
     p.b = b;
     p.size = size;
+    Ok((graph, p, by))
+}
+
+fn assemble(
+    job: &Job,
+    plant: &mut Plant<'_>,
+    graph: crate::synthesis::Graph,
+    trial: usize,
+    lateral: bool,
+) -> Answer<Candidate> {
+    let producers = graph.blocks.len();
+    let (graph, p, _) = mount(job, plant, graph, trial, lateral)?;
     let cells = graph
         .blocks
         .into_iter()
@@ -196,6 +207,22 @@ pub(crate) fn decision_floor(
         placed, sources, ..
     } = station(&plant, &mut graph, trial, lateral)?;
     crate::placement::joint::prepare(&local, &placed, graph, trial, sources)
+}
+
+pub(crate) fn decision_probe(
+    job: &Job,
+    plan: &Plan,
+    trial: usize,
+    lateral: bool,
+) -> Answer<(
+    Plan,
+    crate::synthesis::Graph,
+    crate::placement::Placement,
+    P,
+)> {
+    let (local, graph, mut plant) = assembly(job, plan, trial)?;
+    let (graph, p, by) = mount(&local, &mut plant, graph, trial, lateral)?;
+    Ok((plant.net.factory.clone(), graph, p, by))
 }
 
 pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {

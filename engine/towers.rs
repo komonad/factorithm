@@ -22,7 +22,7 @@ mod transfer;
 pub(crate) use compact::place as assign_compact;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use routing::quote;
-pub(crate) use routing::{estimated_coverage, route, DEFAULT_PRICE};
+pub(crate) use routing::{coverage, estimated_coverage, route, DEFAULT_PRICE};
 
 struct Consumer {
     group: usize,

@@ -28,6 +28,7 @@ pub(crate) struct Net {
     pub weight: i32,
 }
 
+#[derive(Default)]
 pub(crate) struct Shape {
     pub code: u8,
     pub size: P,
@@ -36,6 +37,8 @@ pub(crate) struct Shape {
     pub inputs: Vec<Pin>,
     pub outputs: Vec<Pin>,
     pub pipes: Vec<P>,
+    pub wet: Vec<(P, usize)>,
+    pub openings: Vec<(P, usize)>,
 }
 
 impl Shape {
@@ -67,12 +70,14 @@ pub(crate) struct Placement {
     pub shape: usize,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct Move {
     pub id: usize,
     pub code: u8,
     pub at: P,
 }
 
+#[derive(Clone, Debug)]
 pub(crate) struct Proposal {
     pub size: P,
     pub changes: Vec<Move>,
@@ -115,6 +120,8 @@ struct Footprint {
     tiles: Vec<u8>,
     low: P,
     high: P,
+    contacts: BTreeMap<P, usize>,
+    wet: Vec<(P, usize)>,
 }
 impl Footprint {
     fn new(shape: &Shape) -> Self {
@@ -132,8 +139,25 @@ impl Footprint {
         for &p in &shape.body {
             tiles[(p - low).index(size.0)] = 2;
         }
+        let mut contacts = BTreeMap::new();
+        let mut add = |p, id| {
+            let index = contacts.entry(p).or_insert(id);
+            if *index != id {
+                *index = usize::MAX;
+            }
+        };
+        for &(p, id) in &shape.wet {
+            for next in p.neighbors() {
+                add(next, id);
+            }
+        }
+        for &(p, id) in &shape.openings {
+            add(p, id);
+        }
         Self {
             size,
+            wet: shape.wet.clone(),
+            contacts,
             tiles,
             low,
             high,
@@ -146,7 +170,18 @@ impl Footprint {
         lo.0 >= 1 && lo.1 >= 0 && hi.0 < size.0 && hi.1 <= size.1
     }
 
+    fn mixes(&self, other: &Self, delta: P) -> bool {
+        !self.contacts.is_empty()
+            && other
+                .wet
+                .iter()
+                .any(|&(p, id)| self.contacts.get(&(p + delta)).is_some_and(|&k| k != id))
+    }
+
     fn overlaps(&self, other: &Self, delta: P) -> bool {
+        if self.mixes(other, delta) || other.mixes(self, P::default() - delta) {
+            return true;
+        }
         let shift = delta + other.low - self.low;
         let l = shift.0.max(0);
         let r = (shift.0 + other.size.0).min(self.size.0);
@@ -284,7 +319,7 @@ impl Floor {
         for (i, a) in domains.iter().enumerate() {
             for (j, b) in domains.iter().enumerate().skip(i + 1) {
                 let ((x, y), (l, h)) = (ranges[i], ranges[j]);
-                let intersect = x.0 < h.0 && y.0 > l.0 && x.1 < h.1 && y.1 > l.1;
+                let intersect = x.0 <= h.0 && y.0 >= l.0 && x.1 <= h.1 && y.1 >= l.1;
                 let relations = pairs.get(&(i, j)).map_or(&[][..], Vec::as_slice);
                 if !intersect && relations.is_empty() {
                     continue;
@@ -345,5 +380,38 @@ impl Floor {
             changes,
             cost,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn terminal(k: usize) -> Footprint {
+        Footprint::new(&Shape {
+            size: P(1, 1),
+            body: vec![P(0, 0)],
+            wet: vec![(P(0, 0), k)],
+            ..Shape::default()
+        })
+    }
+
+    #[test]
+    fn contacts_depend_on_both_pose_and_material() {
+        let a = terminal(0);
+        let b = terminal(1);
+        for p in P::default().neighbors() {
+            assert!(a.overlaps(&b, p));
+            assert!(!a.overlaps(&a, p));
+        }
+        assert!(!a.overlaps(&b, P(1, 1)));
+        assert!(a.overlaps(&a, P(0, 0)));
+        let socket = Footprint::new(&Shape {
+            size: P(2, 1),
+            openings: vec![(P(2, 0), 0)],
+            ..Shape::default()
+        });
+        assert!(!socket.overlaps(&a, P(2, 0)));
+        assert!(socket.overlaps(&b, P(2, 0)));
+        assert!(b.overlaps(&socket, P(-2, 0)));
     }
 }

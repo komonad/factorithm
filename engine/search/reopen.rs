@@ -1,7 +1,9 @@
 //! Joint assignments use the same graph constructors as replay. An assignment
 //! owns no junctions, power grid, routes or output slots from the seed.
 use super::{resolve, Answer, Candidate, Job, Plan};
-use crate::placement::{self, joint::Assignment};
+use crate::board::P;
+use crate::placement::{self, joint::Assignment, Placement};
+use crate::solver::pressure::Pressure;
 use crate::solver::{
     domain::Stats,
     floor::{Floor, Proposal},
@@ -12,14 +14,15 @@ use crate::{
     synthesis::{self, Graph},
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, VecDeque};
 
 struct Problem {
     floor: Floor,
     job: Job,
     variant: usize,
     lateral: Option<bool>,
-    rows: Option<(Plan, Graph)>,
+    demand: Plan,
+    rows: Option<Graph>,
 }
 
 fn enabled(job: &Job, plan: &Plan) -> bool {
@@ -62,6 +65,7 @@ fn problem(base: &Job, plan: &Plan, round: usize, seed: Option<&Candidate>) -> A
             variant,
             lateral: Some(lateral),
             rows: None,
+            demand: plan.clone(),
         });
     }
     let demand = super::design_plan(&job, plan);
@@ -76,7 +80,8 @@ fn problem(base: &Job, plan: &Plan, round: usize, seed: Option<&Candidate>) -> A
         job,
         variant,
         lateral: None,
-        rows: Some((demand, g)),
+        rows: Some(g),
+        demand,
     })
 }
 
@@ -85,6 +90,9 @@ struct Survey {
     stats: Stats,
     inspected: usize,
     failed: usize,
+    repairs: usize,
+    weak: usize,
+    reduced: usize,
     hot: BTreeSet<crate::board::P>,
     reason: Option<String>,
 }
@@ -104,33 +112,52 @@ impl Problem {
         job
     }
 
-    fn inspect(&self, job: &Job, proposal: &Proposal, stats: &mut Survey) -> Answer<i64> {
-        let size = proposal.size;
-        let Some((demand, g)) = &self.rows else {
-            return Ok(0);
+    fn mount(&self, job: &Job) -> Answer<(Plan, Graph, Placement, P)> {
+        let Some(g) = &self.rows else {
+            return crate::salvage::decision_probe(
+                job,
+                &self.demand,
+                self.variant,
+                self.lateral.unwrap(),
+            );
         };
+        let demand = &self.demand;
         let mut graph = g.clone();
-        let joint = !crate::catalog::data().heating.contains(&demand.surface);
-        let p = if joint {
+        let p = if !crate::catalog::data().heating.contains(&demand.surface) {
             placement::layout(job, demand, &mut graph, self.variant)?
         } else {
             placement::place(job, demand, &mut graph, self.variant)?
         };
-        fabric::check_fluids(&p.b, p.size)?;
-        let missing = if joint && job.beacons {
-            let coverage = crate::towers::estimated_coverage(job, demand, self.variant, &graph, &p);
-            ((1. - coverage).max(0.) * f64::from(size.area())).ceil() as i64
-        } else {
-            0
-        };
+        Ok((demand.clone(), graph, p, P::default()))
+    }
+
+    fn inspect(&self, job: &Job, pressure: &mut Pressure, stats: &mut Survey) -> Answer<i64> {
+        let (demand, graph, p, by) = self.mount(job)?;
+        let joint = !crate::catalog::data().heating.contains(&demand.surface);
         let seed = job
             .floor
             .get("seed")
             .and_then(Value::as_u64)
             .unwrap_or(job.seed.into()) as u32;
-        let preview = fabric::inspect(&p.b, p.size, &p.links, seed, &BTreeMap::new())?;
+        let mut conflict = fabric::Conflict::default();
+        let preview =
+            fabric::probe(&p.b, p.size, &p.links, seed, job, &mut conflict).inspect_err(|_| {
+                pressure.conflict(conflict, by);
+            })?;
         let conflicts = preview.hot.len() as i64;
+        pressure.routes(preview.hot.iter().copied(), by, 55);
         stats.hot.extend(preview.hot);
+        let missing = if joint && job.beacons {
+            let coverage = crate::towers::coverage(job, &demand, self.variant, &graph, &p);
+            if coverage.minimum < 1. - crate::plan::EPS {
+                stats.weak += 1;
+                pressure.coverage(coverage.weak, by);
+            }
+            pressure.protect(coverage.pads, by);
+            ((1. - coverage.minimum).max(0.) * f64::from(p.size.area())).ceil() as i64
+        } else {
+            0
+        };
         let length = preview.belts.iter().map(|l| l[0] as i64).sum::<i64>();
         Ok(4 * missing + 35 * conflicts + length + preview.pipe_tiles as i64)
     }
@@ -153,17 +180,38 @@ impl Problem {
         };
         choices.sort_by_key(&rank);
         let mut shapes = BTreeSet::new();
-        let mut offers = Vec::new();
+        let mut tried = BTreeSet::new();
+        let mut pending = VecDeque::new();
+        let mut alternatives = VecDeque::new();
         for p in choices {
-            if !shapes.insert(p.size) && !offers.is_empty() {
-                continue;
-            }
-            if stats.inspected >= 6 || offers.len() >= 3 {
+            let first = shapes.insert(p.size);
+            (if first {
+                &mut pending
+            } else {
+                &mut alternatives
+            })
+            .push_back((p, Pressure::default(), None));
+        }
+        pending.append(&mut alternatives);
+        let mut offers = Vec::new();
+        while let Some((p, mut pressure, prev)) = pending.pop_front() {
+            if stats.inspected >= 8 || offers.len() >= 4 {
                 break;
+            }
+            if !tried.insert((p.size, p.changes.clone())) {
+                continue;
             }
             stats.inspected += 1;
             let job = self.assignment(&p);
-            match self.inspect(&job, &p, stats) {
+            let extra = self.inspect(&job, &mut pressure, stats);
+            let score = extra.as_ref().ok().copied().unwrap_or(i64::MAX);
+            if let Some(old) = prev {
+                stats.repairs += 1;
+                if score < old {
+                    stats.reduced += 1;
+                }
+            }
+            match extra {
                 Ok(extra) => offers.push(Offer {
                     rank: rank(&p) + 4 * extra,
                     job,
@@ -172,7 +220,16 @@ impl Problem {
                 Err(e) => {
                     stats.failed += 1;
                     stats.reason.get_or_insert(e);
-                    shapes.remove(&p.size);
+                }
+            }
+            if !pressure.focus.is_empty() && prev.is_none() && stats.inspected < 8 {
+                if let Some(next) = self
+                    .floor
+                    .repair(&self.job, &p, &pressure, &mut stats.stats)
+                    .into_iter()
+                    .find(|q| !tried.contains(&(q.size, q.changes.clone())))
+                {
+                    pending.push_front((next, pressure, Some(score)));
                 }
             }
         }
@@ -228,6 +285,12 @@ pub(super) fn solve(
     trace["inspected"] = json!(survey.inspected);
     trace["rejected"] = json!(survey.failed);
     trace["hot"] = json!(survey.hot.len());
+    trace["repairs"] = json!(survey.repairs);
+    trace["reduced"] = json!(survey.reduced);
+    trace["weak"] = json!(survey.weak);
+    if let Some(reason) = survey.reason {
+        trace["blocked"] = json!(reason);
+    }
     if let Err(e) = &result {
         trace["reason"] = json!(e);
     }
