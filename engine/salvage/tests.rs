@@ -451,3 +451,13 @@ fn narrow_recovery_floor_keeps_scrap_and_fluid_inputs() -> crate::plan::Answer<(
     assert_eq!(result["outputs_s"]["electromagnetic-science-pack"], 0.5);
     Ok(())
 }
+
+#[test]
+fn capacity_owned_by_the_recovery_graph_does_not_create_manufacturing_loads() {
+    use crate::board::{Entity, E, P};
+    let mut b = crate::synthesis::Block::new("recovery", 0);
+    let mut machine = Entity::new("recycler", P(0, 0), E, json!({}));
+    machine.recipe = "scrap-recycling".into();
+    b.cell.board.insert(machine).unwrap();
+    assert!(b.cell.demands().is_empty());
+}

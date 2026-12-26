@@ -153,6 +153,7 @@ impl Search {
         mut control: crate::SearchControl<'_>,
     ) -> Answer<()> {
         self.check_termination(control.stop.is_some())?;
+        self.job.worker = control.worker.take();
         loop {
             self.run_batch(threads, &mut control)?;
             if control.stopped() || !self.advance_batch()? {

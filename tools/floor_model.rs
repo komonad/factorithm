@@ -4,6 +4,7 @@ use std::io::{self, BufRead, Write};
 fn main() -> io::Result<()> {
     let evaluate = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [] => fbg_core::floor_model,
+        [mode] if mode == "--survey" => fbg_core::survey,
         [mode] if mode == "--quote" => fbg_core::floor_quote,
         [mode] if mode == "--probe" => fbg_core::floor_probe,
         [mode] if mode == "--compose" => fbg_core::compose,
@@ -11,7 +12,7 @@ fn main() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "floor-model [--quote|--probe|--compose|--outlets]",
+                "floor-model [--quote|--probe|--compose|--outlets|--survey]",
             ))
         }
     };

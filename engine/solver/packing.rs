@@ -488,7 +488,7 @@ impl Floor {
                 .map(|i| states.iter().map(|s| s.placements[i].unwrap()).collect())
                 .collect();
             if let Some(region) = self.compile(size, domains, Prices::new(job), &[]) {
-                results.extend(self.solve_region(&region, stats));
+                results.extend(self.solve_region(job, &region, stats));
                 for s in states.into_iter().take(3) {
                     let choices = region
                         .domains

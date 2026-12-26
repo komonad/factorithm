@@ -44,6 +44,10 @@ mod wasm;
 mod weave;
 
 pub use catalog::recipes;
+#[cfg(not(target_arch = "wasm32"))]
+pub use search::survey;
+#[cfg(not(target_arch = "wasm32"))]
+pub use solver::backend::ProposalWorker;
 pub const GENERATOR_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(not(target_arch = "wasm32"))]
 pub use import::inspect_geometry;
@@ -93,6 +97,7 @@ pub fn generate(config: &str) -> Answer<String> {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub struct SearchControl<'a> {
+    pub worker: Option<ProposalWorker>,
     pub progress: Option<&'a mut dyn FnMut(serde_json::Value)>,
     pub stop: Option<&'a std::sync::atomic::AtomicBool>,
 }
@@ -124,6 +129,7 @@ pub fn generate_with_progress(
         config,
         threads,
         SearchControl {
+            worker: None,
             progress,
             stop: None,
         },

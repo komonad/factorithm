@@ -318,6 +318,9 @@ pub struct Job {
     pub discharge: String,
     pub design: Map<Value>,
     pub placement: PlacementMode,
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(skip)]
+    pub(crate) worker: Option<crate::ProposalWorker>,
     pub layout_search: Map<Value>,
     pub floor: Map<Value>,
     pub beacon_passes: Vec<usize>,

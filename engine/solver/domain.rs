@@ -12,6 +12,12 @@ pub(crate) struct Stats {
     pub pruned: usize,
     pub complete: usize,
     pub solutions: usize,
+    pub worker: Option<String>,
+    pub sampled: u64,
+    pub contributed: usize,
+    pub invalid: usize,
+    pub lowered: usize,
+    pub error: Option<String>,
 }
 
 fn project(x: i32, length: i32, from: i32, to: i32) -> i32 {
@@ -171,16 +177,20 @@ impl Floor {
     ) -> Vec<Proposal> {
         let mut result = Vec::new();
         for r in self.regions(job, round, heat) {
-            result.extend(self.solve_region(&r, stats));
+            result.extend(self.solve_region(job, &r, stats));
         }
         result
     }
-    pub(super) fn solve_region(&self, r: &Region, stats: &mut Stats) -> Vec<Proposal> {
+    pub(super) fn solve_region(&self, job: &Job, r: &Region, stats: &mut Stats) -> Vec<Proposal> {
         let mut result = Vec::new();
         stats.domains += 1;
         // A fixed node budget makes a replay independent of host speed.
         let limit = (50000 / self.units.len().max(1)).clamp(560, 5000);
         let run = r.problem.solve(4, limit);
+        #[cfg(not(target_arch = "wasm32"))]
+        let run = augment(job, r, run, stats);
+        #[cfg(target_arch = "wasm32")]
+        let _ = job;
         stats.visited += run.visited;
         stats.pruned += run.pruned;
         stats.complete += usize::from(run.exhausted);
@@ -194,4 +204,46 @@ impl Floor {
         }
         result
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn augment(
+    job: &Job,
+    r: &Region,
+    mut run: super::finite::ResultSet,
+    stats: &mut Stats,
+) -> super::finite::ResultSet {
+    let Some(worker) = &job.worker else {
+        return run;
+    };
+    if stats.error.is_some()
+        || (run.exhausted && run.ranked.len() < 4)
+        || r.domains.iter().filter(|v| v.len() > 1).count() < 2
+    {
+        return run;
+    }
+    let before = run.ranked.first().map(|s| s.cost);
+    match worker.propose(&r.problem, &run.ranked, job.seed) {
+        Ok(c) => {
+            stats.worker = Some(c.name);
+            stats.sampled = stats.sampled.saturating_add(c.samples);
+            stats.invalid += c.invalid;
+            let count = run.ranked.len();
+            run.ranked.extend(c.proposals);
+            run.ranked.sort_unstable();
+            run.ranked.dedup();
+            stats.contributed += run.ranked.len() - count;
+            if run
+                .ranked
+                .first()
+                .is_some_and(|s| before.is_none_or(|old| s.cost < old))
+            {
+                stats.lowered += 1;
+            }
+        }
+        Err(reason) => {
+            stats.error = Some(reason);
+        }
+    }
+    run
 }

@@ -86,7 +86,7 @@ pub const HELP: &str = r#"Factorithm · 异星工厂蓝图生成器
   factorithm prototypes -o DIR [--fresh]
   factorithm recipes [QUERY|FILE] [--game GAME] [--surface SITE] [--produces ITEM] [--uses ITEM] [--all]
   factorithm plan [FILE] [--target ITEM=RATE ...] [--planner fixed|auto|milp] [--objective NAME]
-  factorithm generate [FILE] [--effort LEVEL] [--attempts N] [--threads N] [--progress] [--verify [--candidates N] [--sample N] [--no-repair]] [-o DIR]
+  factorithm generate [FILE] [--effort LEVEL] [--attempts N] [--threads N] [--solver-worker FILE] [--progress] [--verify [--candidates N] [--sample N] [--no-repair]] [-o DIR]
   factorithm network FILE [--generate] [--verify] [-o DIR]
   factorithm inspect BLUEPRINT                 Production footprint and layout geometry
   factorithm regularize LAYOUT|BLUEPRINT [--radius N] [--verify] [-o DIR]
@@ -112,6 +112,8 @@ In continuous mode, Ctrl+C drains active trials and saves the current result.
 Generate uses one search thread by default. --threads N keeps the same total
 trial budget and ranking order. --progress writes a JSON record per completed
 trial to standard error. Game verification runs one candidate at a time.
+--solver-worker FILE starts a trusted local solver for adaptive placement.
+Python scripts use python from PATH. JSON input cannot specify this program.
 An ARCHIVE contains layout.json, measurement.json and options.json, or one verified JSON result.
 Regularize (alias normalize) preserves beacon recipients. A changed blueprint needs fresh
 verification. A standalone exchange string has no production targets for --verify.
@@ -202,6 +204,7 @@ pub struct Args {
     pub verify: bool,
     pub generate: bool,
     pub threads: Option<usize>,
+    pub worker: Option<PathBuf>,
     pub progress: bool,
 }
 
@@ -285,6 +288,7 @@ impl Args {
             verify: false,
             generate: false,
             threads: None,
+            worker: None,
             progress: false,
         };
         let mut only = false;
@@ -324,6 +328,10 @@ impl Args {
                 }
                 "--progress" if out.op == "generate" && !arg.contains('=') => {
                     out.progress = true;
+                    continue;
+                }
+                "--solver-worker" if out.op == "generate" => {
+                    single(&mut out.worker, PathBuf::from(next()?), flag)?;
                     continue;
                 }
                 "--threads" if out.op == "generate" => {

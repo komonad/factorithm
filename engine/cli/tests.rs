@@ -317,3 +317,13 @@ fn archived_sink_rates_match_the_exchange_without_inheriting_acceptance() {
     assert!(result.get("measurement").is_none());
     assert!(files::contract("different", &report).is_err());
 }
+
+#[test]
+fn external_proposal_program_is_a_native_process_option() {
+    let a = parse("generate --solver-worker path/to/worker.py --progress").unwrap();
+    assert_eq!(a.worker.unwrap(), std::path::Path::new("path/to/worker.py"));
+    assert!(a.config.get("worker").is_none());
+    assert!(parse("generate --solver-worker a --solver-worker b").is_err());
+    assert!(parse("plan --solver-worker worker").is_err());
+    assert!(fbg_core::plan(r#"{"per_min":{"iron-plate":1},"worker":"foo"}"#).is_err());
+}

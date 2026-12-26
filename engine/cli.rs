@@ -67,7 +67,16 @@ fn design(args: &Args) -> Result<u8> {
         })
         .map_err(|e| format!("无法监听停止信号 · {e}"))?;
     }
+    let worker = args
+        .worker
+        .as_deref()
+        .map(fbg_core::ProposalWorker::start)
+        .transpose()?;
+    if worker.is_some() {
+        config["placement"] = json!("adaptive");
+    }
     let control = fbg_core::SearchControl {
+        worker,
         progress,
         stop: Some(&stop),
     };

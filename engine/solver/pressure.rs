@@ -153,7 +153,7 @@ impl Floor {
         let Some(r) = self.compile(proposal.size, domains, prices, &pressure.weights()) else {
             return Vec::new();
         };
-        self.solve_region(&r, stats)
+        self.solve_region(job, &r, stats)
             .into_iter()
             .filter(|p| p.changes != proposal.changes)
             .collect()

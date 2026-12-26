@@ -33,3 +33,21 @@ python research/constraints/recovery.py output/recovery-plan.json output/recover
 [计量脚本](recovery.py)核对蓝图摘要和每台组装机的坐标、机型及配方。首个方案与最终排布可能不同，`first_plan_matches` 只比较工序、供料和设备数量。按配方汇总的回收次数包括整个工厂的同名配方。开窗和关窗时的机器、传送带及箱内库存会导致制造次数和回收次数有差异。
 
 Factorio 2.1.28 的种子 13 样本带有 70 台专用回收机、264 台混合回收机。600 秒内，4 台组装机制造变电站 3,184 个，2 台制造离心机 109 台，4 台制造回收机 1,415 台。混合回收机分别完成 3,187、108、1,417 次对应回收。两出口各取走 144,000 个电磁科技包，期末欠货均为零。蓝图字符串 SHA-256 为 `0678946f338af749f583649be643ec3a2ec283e7038b46ae51330f9b0a3c7b3d`。
+
+## 有限域与外部求解
+
+生产单元的可行位置、转向和进出料面组成离散变量。每个变量有一张局部代价表。两个单元之间的矩阵记录互斥位置和条件运输代价。覆盖、走线和供电还需要在实际地图中检验。预布线返回的冲突位置用于选择要重新求解的邻域。有限域搜索的完备性只适用于当前变量和代价表。
+
+本地命令行通过 `--solver-worker` 启用自适应布局并启动指定的可信程序。浏览器和不带该参数的命令使用 Rust 求解器。后端接收整数代价表，返回候选索引，Rust 逐一核对取值范围、硬冲突和代价，再将新增候选与内置结果合并。一个生成进程共用一个后端，重复请求的返回结果应独立于请求顺序。
+
+```powershell
+python research/constraints/verify_worker.py sat
+python research/constraints/verify_worker.py cuda
+factorithm generate examples/fulgora-scrap.json --solver-worker research/constraints/cuda_worker.py --progress -o output/device
+```
+
+[CP-SAT 后端](sat_worker.py)使用 Python 的 OR-Tools，单线程和确定性工作量预算。[GPU 后端](cuda_worker.py)使用与 CUDA 版本相符的 CuPy 和 NumPy。脚本由 PATH 中的 `python` 执行。测试环境分别使用 OR-Tools 9.15、CuPy 14.3 与 CUDA 13。检验脚本将 30 个小问题重复发送两次，比较可重复性、合法性和穷举最小值。该测试只检查代价表的解。
+
+通信使用每行一个 JSON 对象。子进程先写出 `{"version":1,"name":"..."}`。每个请求包含 `seed`、`blocked`、`unary`、`pairs` 和 `hints`。二元关系 `[i,j,weights]` 中选项 `a,b` 对应的代价下标为 `a*len(unary[j])+b`，等于 `blocked` 表示禁止。回复形如 `{"solutions":[[0,1,0]],"sampled":128}`，索引从零开始。每个请求等待上限为 60 秒，响应小于 4 MiB。错误与超时保留原生候选。
+
+`--progress` 的 `adaptive.joint.worker` 记录后端报告的采样数、通过核对的新增候选数、非法数和降低估算代价的子问题数。不同后端的采样单位不同。最终效果以实际蓝图和游戏取货记录为准。研究工具 `cargo run --release --example floor-model -- --survey` 逐行接收 `{"job":{...},"trial":0,"count":4}`，输出生产单元可选姿态、局部布局、端点、预布线冲突和插件塔覆盖。

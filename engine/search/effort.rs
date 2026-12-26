@@ -384,6 +384,7 @@ mod tests {
                 }
             };
             let control = crate::SearchControl {
+                worker: None,
                 progress: Some(&mut report),
                 stop: Some(&stop),
             };

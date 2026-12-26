@@ -99,6 +99,7 @@ pub fn generate_verified_with_progress(
         options,
         threads,
         crate::SearchControl {
+            worker: None,
             progress,
             stop: None,
         },

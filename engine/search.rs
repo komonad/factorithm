@@ -13,6 +13,8 @@ mod limits;
 mod lines;
 mod parallel;
 mod reopen;
+#[cfg(not(target_arch = "wasm32"))]
+pub use reopen::study::survey;
 mod round;
 mod schedule;
 mod selection;

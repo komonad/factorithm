@@ -112,6 +112,48 @@ impl Model {
             .collect()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn encode(&self, hints: &[Solution], seed: u32) -> Result<Vec<u8>, String> {
+        #[derive(serde::Serialize)]
+        struct Request<'a> {
+            seed: u32,
+            blocked: i32,
+            unary: &'a [Vec<i32>],
+            pairs: Vec<(usize, usize, &'a [i32])>,
+            hints: Vec<&'a [usize]>,
+        }
+        let problem = Request {
+            seed,
+            blocked: BLOCKED,
+            unary: &self.domains,
+            pairs: self
+                .factors
+                .iter()
+                .map(|f| (f.ends[0], f.ends[1], f.prices.as_slice()))
+                .collect(),
+            hints: hints.iter().map(|s| s.values.as_slice()).collect(),
+        };
+        let mut body = serde_json::to_vec(&problem).map_err(|e| e.to_string())?;
+        body.push(b'\n');
+        Ok(body)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn cost(&self, values: &[usize]) -> Option<i64> {
+        if values.len() != self.domains.len() {
+            return None;
+        }
+        let price = |x: i32| (x != BLOCKED).then_some(i64::from(x));
+        let mut cost = 0;
+        for (domain, &v) in self.domains.iter().zip(values) {
+            cost += price(*domain.get(v)?)?;
+        }
+        for f in &self.factors {
+            cost += price(f.prices[values[f.ends[0]] * f.stride + values[f.ends[1]]])?;
+        }
+        Some(cost)
+    }
+
     pub fn solve(&self, count: usize, budget: usize) -> ResultSet {
         let mut state = State {
             model: self,
@@ -371,4 +413,30 @@ mod tests {
             assert_eq!(result.ranked, exact);
         }
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn submitted_assignments_are_scored_locally() {
+    let mut model = Model::default();
+    let a = model.variable(vec![3, 4, BLOCKED]);
+    let b = model.variable(vec![-9, 8]);
+    model.pair(b, a, vec![2, BLOCKED, 1, 7, 8, 9]);
+    assert_eq!(model.cost(&[0, 0]), Some(-4));
+    assert_eq!(model.cost(&[1, 1]), Some(20));
+    for bad in [
+        &[1, 0][..],
+        &[2, 1],
+        &[3, 0],
+        &[0, usize::MAX],
+        &[1],
+        &[1, 1, 1],
+    ] {
+        assert_eq!(model.cost(bad), None);
+    }
+    let solution = model.solve(2, 100);
+    let wire: serde_json::Value =
+        serde_json::from_slice(&model.encode(&solution.ranked, 19).unwrap()).unwrap();
+    assert_eq!(wire["hints"][0], serde_json::json!([0, 0]));
+    assert_eq!(wire["pairs"][0][2][1], BLOCKED);
 }

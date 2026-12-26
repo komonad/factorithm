@@ -1,5 +1,7 @@
 //! Joint assignments use the same graph constructors as replay. An assignment
 //! owns no junctions, power grid, routes or output slots from the seed.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod study;
 use super::{resolve, Answer, Candidate, Job, Plan};
 use crate::board::P;
 use crate::placement::{self, joint::Assignment, Placement};
@@ -14,7 +16,7 @@ use crate::{
     synthesis::{self, Graph},
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 struct Problem {
     floor: Floor,
@@ -109,6 +111,7 @@ struct Survey {
 
 struct Offer {
     rank: i64,
+    weak: bool,
     job: Job,
     edits: usize,
 }
@@ -179,7 +182,7 @@ impl Problem {
         } else {
             self.floor.propose(&self.job, round, &[], &mut stats.stats)
         };
-        let limit = if independent { 24 } else { 8 };
+        let limit = if independent { 42 } else { 8 };
         let target_wire = self.job.route_targets().contains(&true);
         let rank = |p: &Proposal| {
             let size = p.size;
@@ -195,23 +198,29 @@ impl Problem {
             i64::from(footprint + lost * 3) * 4 + p.cost
         };
         choices.sort_by_key(&rank);
-        let mut shapes = BTreeSet::new();
-        let mut tried = BTreeSet::new();
-        let mut pending = VecDeque::new();
-        let mut alternatives = VecDeque::new();
+        // Each envelope gets its next proposal before a different
+        // envelope can consume all probes with nearly identical poses.
+        let mut selected = BTreeSet::new();
+        let mut order = BTreeMap::<P, usize>::new();
+        let mut pending = Vec::new();
         for p in choices {
-            let first = shapes.insert(p.size);
-            (if first {
-                &mut pending
-            } else {
-                &mut alternatives
-            })
-            .push_back((p, Pressure::default(), None));
+            if selected.insert((p.size, p.changes.clone())) {
+                let index = order.entry(p.size).or_default();
+                pending.push((*index, p));
+                *index += 1;
+            }
         }
-        pending.append(&mut alternatives);
+        pending.sort_by_key(|(n, _)| *n);
+        let mut pending = pending
+            .into_iter()
+            .map(|(_, p)| (p, Pressure::default(), None))
+            .collect::<VecDeque<_>>();
+        let mut tried = BTreeSet::new();
+        let mut feedback = BTreeSet::new();
+        let mut eligible = 0;
         let mut offers = Vec::new();
         while let Some((p, mut pressure, prev)) = pending.pop_front() {
-            if stats.inspected >= limit || offers.len() >= if independent { 8 } else { 4 } {
+            if stats.inspected >= limit || eligible >= if independent { 12 } else { 4 } {
                 break;
             }
             if !tried.insert((p.size, p.changes.clone())) {
@@ -219,7 +228,9 @@ impl Problem {
             }
             stats.inspected += 1;
             let job = self.assignment(&p);
+            let before = stats.weak;
             let extra = self.inspect(&job, &mut pressure, stats);
+            let weak = stats.weak != before;
             let score = extra.as_ref().ok().copied().unwrap_or(i64::MAX);
             if let Some(old) = prev {
                 stats.repairs += 1;
@@ -228,17 +239,25 @@ impl Problem {
                 }
             }
             match extra {
-                Ok(extra) => offers.push(Offer {
-                    rank: rank(&p) + 4 * extra,
-                    job,
-                    edits: p.changes.len(),
-                }),
+                Ok(extra) => {
+                    eligible += usize::from(!weak);
+                    offers.push(Offer {
+                        weak,
+                        rank: rank(&p) + 4 * extra,
+                        job,
+                        edits: p.changes.len(),
+                    });
+                }
                 Err(e) => {
                     stats.failed += 1;
                     stats.reason.get_or_insert(e);
                 }
             }
-            if !pressure.focus.is_empty() && prev.is_none() && stats.inspected < limit {
+            if !pressure.focus.is_empty()
+                && prev.is_none()
+                && stats.inspected < limit
+                && (!independent || feedback.insert(p.size))
+            {
                 if let Some(next) = self
                     .floor
                     .repair(&self.job, &p, &pressure, &mut stats.stats)
@@ -249,7 +268,7 @@ impl Problem {
                 }
             }
         }
-        offers.sort_by_key(|o| o.rank);
+        offers.sort_by_key(|o| (o.weak, o.rank));
         offers
     }
 }
@@ -280,13 +299,16 @@ pub(super) fn solve(
         }
         let offers = problem.offers(round, &mut survey);
         let mut error = None;
+        let mut attempts = 0;
         for offer in offers.into_iter().take(if independent {
-            4
+            8
         } else if base.is_some() {
             1
         } else {
             2
         }) {
+            attempts += 1;
+            trace["routed"] = json!(attempts);
             trace["moves"] = json!(offer.edits);
             match super::attempt(&offer.job, plan, 0) {
                 Ok(mut v) => {
@@ -314,6 +336,9 @@ pub(super) fn solve(
     trace["pruned"] = json!(s.pruned);
     trace["complete"] = json!(s.complete);
     trace["solutions"] = json!(s.solutions);
+    if s.worker.is_some() || s.error.is_some() {
+        trace["worker"] = json!({"name":s.worker,"sampled":s.sampled,"contributed":s.contributed,"invalid":s.invalid,"lowered":s.lowered,"error":s.error});
+    }
     trace["inspected"] = json!(survey.inspected);
     trace["rejected"] = json!(survey.failed);
     trace["hot"] = json!(survey.hot.len());

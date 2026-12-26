@@ -72,6 +72,11 @@ impl Cell {
         if !self.services.is_empty() {
             return self.services.clone();
         }
+        // A transport or recycling module can contain recipe entities
+        // whose capacity is accounted for by an independent material graph.
+        if self.required <= 0. {
+            return Vec::new();
+        }
         vec![Service {
             step: self.step,
             required: self.required,
