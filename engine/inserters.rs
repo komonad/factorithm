@@ -21,6 +21,24 @@ pub(crate) use supply::{belt, dispatch, output, pickup, speed, stacked, supply, 
 
 pub(crate) const LONG: &str = "long-handed-inserter";
 
+pub(crate) fn accepts(arm: &crate::board::Entity, item: &str) -> bool {
+    let attrs = &arm.attrs;
+    if attrs["use_filters"] == true {
+        if let Some(rules) = attrs["filters"].as_array() {
+            let found = rules.iter().any(|rule| rule["name"] == item);
+            if found == (attrs["filter_mode"] == "blacklist") {
+                return false;
+            }
+        }
+    }
+    arm.cargo.is_empty()
+        || arm
+            .cargo
+            .iter()
+            .flat_map(|v| v.split('|'))
+            .any(|name| name == item)
+}
+
 /// Reserve the same fraction of pickup time as for bulk arms, including on
 /// moving single-layer belts and the slower side of a two-lane feed.
 pub(crate) fn long_feed(rate: f64, stack: usize) -> bool {

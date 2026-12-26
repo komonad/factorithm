@@ -13,21 +13,8 @@ struct Contact<'a> {
 }
 
 impl Contact<'_> {
-    fn accepts(&self, item: &str) -> bool {
-        let attrs = &self.arm.attrs;
-        if attrs["use_filters"] == true {
-            if let Some(rules) = attrs["filters"].as_array() {
-                let found = rules.iter().any(|rule| rule["name"] == item);
-                if found == (attrs["filter_mode"] == "blacklist") {
-                    return false;
-                }
-            }
-        }
-        self.arm.cargo.is_empty() || self.arm.cargo.iter().any(|name| name == item)
-    }
-
     fn rate(&self, item: &str, adjustable: bool) -> f64 {
-        if !self.accepts(item) {
+        if !crate::inserters::accepts(self.arm, item) {
             return 0.;
         }
         let name = self.arm.name.as_str();

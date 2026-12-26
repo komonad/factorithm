@@ -106,8 +106,49 @@ fn contacts(b: &Board) -> Option<(Components, BTreeMap<usize, Contacts>)> {
 struct Material {
     raw: Vec<usize>,
     sinks: Vec<usize>,
-    feed: Vec<usize>,
-    drop: Vec<usize>,
+    feed: Vec<(usize, Vec<usize>)>,
+    drop: Vec<(usize, Vec<usize>)>,
+}
+
+// A direct hand gets its material set from both recipes. An unfiltered
+// feed from a shared carrier can also have a narrower set on the belt.
+fn eligible(b: &Board, plan: &Plan, hands: &[usize], item: &str, output: bool) -> Vec<usize> {
+    hands
+        .iter()
+        .copied()
+        .filter(|&id| {
+            let arm = &b.entities[id];
+            if !crate::inserters::accepts(arm, item) {
+                return false;
+            }
+            let reach = if arm.name == crate::inserters::LONG {
+                2
+            } else {
+                1
+            };
+            let p = arm.pos.step(arm.d, if output { -reach } else { reach });
+            let Some(peer) = b.get(p) else {
+                return false;
+            };
+            if carrier(peer) {
+                return peer.cargo.is_empty()
+                    || peer
+                        .cargo
+                        .iter()
+                        .flat_map(|k| k.split('|'))
+                        .any(|k| k == item);
+            }
+            plan.processes.iter().any(|op| {
+                op.recipe == peer.recipe
+                    && op.machine == peer.name
+                    && if output {
+                        op.inputs.contains_key(item)
+                    } else {
+                        op.outputs.contains_key(item)
+                    }
+            })
+        })
+        .collect()
 }
 
 type Signature = Vec<(usize, u64)>;
@@ -158,29 +199,27 @@ fn model(b: &Board, plan: &Plan) -> Option<Model> {
             .iter()
             .position(|op| op.recipe == e.recipe && op.machine == e.name)?;
         let op = &plan.processes[index];
+        let contacts = links.remove(&id).unwrap_or_default();
         let mut solid = false;
         for name in op.inputs.keys().filter(|k| !data().is_fluid(k)) {
-            commodities
-                .entry(name)
-                .or_default()
-                .feed
-                .push(machines.len());
+            commodities.entry(name).or_default().feed.push((
+                machines.len(),
+                eligible(b, plan, &contacts.feed, name, false),
+            ));
             solid = true;
         }
         for name in op.outputs.keys().filter(|k| !data().is_fluid(k)) {
-            commodities
-                .entry(name)
-                .or_default()
-                .drop
-                .push(machines.len());
+            commodities.entry(name).or_default().drop.push((
+                machines.len(),
+                eligible(b, plan, &contacts.drop, name, true),
+            ));
             solid = true;
         }
         if solid {
-            let count = crate::towers::coverage_at(b, e.pos, e.size.0);
             machines.push(Machine {
                 op: index,
-                capacity: op.capacity(count),
-                contacts: links.remove(&id)?,
+                capacity: crate::towers::commissioned_capacity(b, op, e.pos),
+                contacts,
                 signature: Vec::new(),
                 column: 0,
             });
@@ -198,12 +237,8 @@ fn model(b: &Board, plan: &Plan) -> Option<Model> {
     let mut demand = Vec::new();
     for (item, ports) in commodities {
         let mut c = lines.clone();
-        c.merge(&ports.sinks);
-        for &i in &ports.feed {
-            c.merge(&machines[i].contacts.feed);
-        }
-        for &i in &ports.drop {
-            c.merge(&machines[i].contacts.drop);
+        for (_, hands) in ports.feed.iter().chain(&ports.drop) {
+            c.merge(hands);
         }
         let raw = ports
             .raw
@@ -218,27 +253,37 @@ fn model(b: &Board, plan: &Plan) -> Option<Model> {
             })
         };
         for (ids, output) in [(&ports.feed, false), (&ports.drop, true)] {
-            for &i in ids {
-                let m = &mut machines[i];
+            for (i, hands) in ids {
+                let m = &mut machines[*i];
                 let op = &plan.processes[m.op];
-                let (hands, amount) = if output {
-                    (&m.contacts.drop, -op.outputs[item])
+                let amount = if output {
+                    -op.outputs[item]
                 } else {
-                    (&m.contacts.feed, op.inputs[item])
+                    op.inputs[item]
                 };
-                let net = c.root(*hands.first()?);
+                // A missing role has an isolated balance with no supply.
+                let net = hands
+                    .first()
+                    .map_or(b.entities.len() + 2 * i + usize::from(output), |&id| {
+                        c.root(id)
+                    });
                 if !raw.contains(&net) {
                     let eq = row(net);
                     m.signature.push((eq, amount.to_bits()));
                 }
             }
         }
-        if let Some(&sink) = ports.sinks.first() {
-            let net = c.root(sink);
-            if !raw.contains(&net) {
-                let eq = row(net);
-                demand[eq] = *plan.outputs_s.get(item)?;
-            }
+        // Equal withdrawals are imposed at each outlet. A disconnected
+        // outlet cannot borrow capacity from a faster parallel belt.
+        let terminal = ports
+            .sinks
+            .iter()
+            .map(|&id| c.root(id))
+            .filter(|k| !raw.contains(k))
+            .map(row)
+            .collect::<Vec<_>>();
+        for eq in terminal {
+            demand[eq] += plan.outputs_s.get(item)? / ports.sinks.len() as f64;
         }
     }
     compress(machines, demand)
@@ -338,11 +383,14 @@ mod tests {
             b.machine(op("copper-cable"), P(3, y), N).unwrap();
             b.machine(op("electronic-circuit"), P(7, y), N).unwrap();
             b.port(P(0, y), "copper-plate", false).unwrap();
-            b.port(P(7, y - 3), "iron-plate", false).unwrap();
             b.add("inserter", P(1, y), W, json!({})).unwrap();
-            b.add("inserter", P(7, y - 2), N, json!({})).unwrap();
+            let d = if y == 2 { S } else { N };
+            b.add("inserter", P(7, y).step(d, 2), d, json!({})).unwrap();
             b.add("inserter", P(9, y), W, json!({})).unwrap();
         }
+        b.port(P(6, 5), "iron-plate", false).unwrap();
+        b.belt(P(7, 5), E).unwrap();
+        b.tag(P(7, 5), "iron-plate");
         for y in 2..=8 {
             b.belt(P(10, y), if y == 8 { E } else { S }).unwrap();
         }
@@ -353,6 +401,13 @@ mod tests {
         assert!((fraction(&b, &plan).unwrap() - 0.5).abs() < 1e-7);
         b.add("inserter", P(5, 8), W, json!({})).unwrap();
         assert_eq!(fraction(&b, &plan), Some(1.));
+        let transfer = b.occ[&P(5, 8)];
+        let original = b.entities[transfer].attrs.clone();
+        b.entities[transfer].attrs = json!({"use_filters":true, "filters":[{"name":"iron-plate"}]});
+        assert!((fraction(&b, &plan).unwrap() - 0.5).abs() < 1e-7);
+        b.entities[transfer].attrs = original;
+        b.port(P(15, 10), "electronic-circuit", true).unwrap();
+        assert_eq!(fraction(&b, &plan), Some(0.));
         b.entities[0].attrs["control_behavior"] = json!({"set_recipe":true});
         assert_eq!(fraction(&b, &plan), None);
     }
