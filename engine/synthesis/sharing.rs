@@ -17,6 +17,7 @@ pub(super) fn centered(start: i32, end: i32, center: i32) -> Vec<i32> {
 
 fn outlets(block: &mut Block, item: &str, rates: &[f64], side: i32, top: i32) -> Option<()> {
     let center = side / 2;
+    let kind = crate::inserters::output(item);
     for (i, &q) in rates.iter().enumerate() {
         if q <= 0. || q > data().belt_rate(item) / 2. + EPS {
             return None;
@@ -46,7 +47,11 @@ fn outlets(block: &mut Block, item: &str, rates: &[f64], side: i32, top: i32) ->
         } else {
             (center..side).rev().collect()
         };
-        let count = discharge_count(item, q);
+        let count = if kind == STACK {
+            discharge_count(item, q)
+        } else {
+            (q / (crate::inserters::drop_limit(item) * HAND_USE)).ceil() as usize
+        };
         let points = xs.get(..count)?;
         if count < xs.len() {
             let slots = xs
@@ -62,7 +67,7 @@ fn outlets(block: &mut Block, item: &str, rates: &[f64], side: i32, top: i32) ->
         for &x in points {
             let drop = P(x, y);
             let b = &mut block.cell.board;
-            arm(b, drop.step(travel, -1), travel, STACK, &[item])?;
+            arm(b, drop.step(travel, -1), travel, kind, &[item])?;
             belt(b, drop, rail, item)?;
         }
         let end = if rail == W {
@@ -182,4 +187,38 @@ pub(super) fn combine(plan: &Plan, item: &str, rates: &[f64], trial: usize) -> O
     block.details["branches"] = json!(rates);
     block.details["chain"] = json!(chain);
     block.finish().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::{for_layout, Answer, Job};
+
+    #[test]
+    fn every_outlet_of_a_shared_producer_obeys_the_local_layer_budget() -> Answer<()> {
+        let job = Job::parse(
+            r#"{"raw":["iron-plate","copper-plate"],"per_min":{"electronic-circuit":60},"placement":"adaptive"}"#,
+        )?;
+        let plan = for_layout(&job)?;
+        job.inserters.scope(|| {
+            job.quality.build(job.modules, || {
+                crate::inserters::dispatch(&job, &plan, || {
+                    for (k, expected) in [("copper-cable", BULK), ("electronic-circuit", STACK)] {
+                        let mut block = Block::new("row", 0);
+                        outlets(&mut block, k, &[0.2, 0.6], 3, 0).unwrap();
+                        let arms = block
+                            .cell
+                            .board
+                            .entities
+                            .iter()
+                            .filter(|e| e.name.ends_with("inserter"))
+                            .collect::<Vec<_>>();
+                        assert_eq!(arms.len(), 2);
+                        assert!(arms.iter().all(|a| a.name == expected && a.cargo == [k]));
+                    }
+                    Ok(())
+                })
+            })
+        })
+    }
 }
