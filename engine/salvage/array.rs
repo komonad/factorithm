@@ -167,7 +167,8 @@ impl<'a> Plant<'a> {
             .min(crate::inserters::throughput(BULK, "extract"))
             .min(lane)
             * headroom;
-        let compact = job.max_interface.is_some()
+        let compact = (job.max_interface.is_some()
+            || job.placement == crate::plan::PlacementMode::Adaptive)
             && trial % 3 != 2
             && mixed_headroom
             && rows == 1

@@ -151,9 +151,9 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
     let mut result = loop {
         // Both orientations use the same production graph and full material
         // balance. Rank only after routing, powering and measuring each floor.
-        let side = job
-            .max_interface
-            .map(|_| assemble(&local, &mut plant, graph.clone(), trial, true));
+        let side = (job.max_interface.is_some()
+            || job.placement == crate::plan::PlacementMode::Adaptive)
+            .then(|| assemble(&local, &mut plant, graph.clone(), trial, true));
         let below = assemble(&local, &mut plant, graph.clone(), trial, false);
         let measure = |mut c: Candidate| {
             c.metrics = report::estimate(&c.b, job, plan, &Value::Null);
