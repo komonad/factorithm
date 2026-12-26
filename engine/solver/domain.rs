@@ -186,7 +186,8 @@ impl Floor {
         stats.domains += 1;
         // A fixed node budget makes a replay independent of host speed.
         let limit = (50000 / self.units.len().max(1)).clamp(560, 5000);
-        let run = r.problem.solve(4, limit);
+        let limit = limit.max(r.pads.len() + r.domains.len() + 1);
+        let run = r.problem.project(4, limit, r.domains.len());
         #[cfg(not(target_arch = "wasm32"))]
         let run = augment(job, r, run, stats);
         #[cfg(target_arch = "wasm32")]

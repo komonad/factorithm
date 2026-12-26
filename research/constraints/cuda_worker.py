@@ -16,7 +16,7 @@ def solve(request, samples=8192, sweeps=10):
     unary = request["unary"]
     n = len(unary)
     widths = list(map(len, unary))
-    if not 0 < n <= 256 or not all(1 <= w <= 64 for w in widths):
+    if not 0 < n <= 8192 or not all(1 <= w <= 64 for w in widths):
         raise ValueError("unsupported variable count or domain width")
     incident = [[] for _ in unary]
     entries = []
@@ -53,6 +53,7 @@ def solve(request, samples=8192, sweeps=10):
             states,
             scores,
         ),
+        shared_mem=4*n,
     )
     costs = scores.get()
     ids = np.argsort(costs, kind="stable")

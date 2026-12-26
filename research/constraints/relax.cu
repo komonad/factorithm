@@ -19,7 +19,7 @@ extern "C" __global__ void relax(
     int hints, const int *prior, int *out, long long *scores) {
     int t = threadIdx.x;
     int sample = blockIdx.x;
-    __shared__ int chosen[256];
+    extern __shared__ int chosen[];
     __shared__ long long halves[2];
     unsigned rng = mix(seed ^ ((sample+1)*0x9e3779b9u));
     for (int i=t; i<count; i+=64) {

@@ -17,6 +17,8 @@ pub(crate) struct Assignment {
     pub lateral: Option<bool>,
     #[serde(default)]
     pub free: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pads: Vec<[i32; 2]>,
     original: [i32; 2],
     size: [i32; 2],
     // Production block index, pose, and the new upper-left tile.
@@ -28,6 +30,7 @@ impl Assignment {
         Self {
             lateral: None,
             free: old == P::default(),
+            pads: proposal.pads.iter().map(|p| [p.0, p.1]).collect(),
             original: [old.0, old.1],
             size: [proposal.size.0, proposal.size.1],
             sites: proposal

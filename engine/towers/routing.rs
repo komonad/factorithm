@@ -518,9 +518,31 @@ impl Layout<'_> {
         self.route_rows(b, model, pooled)
     }
 
+    fn preferences(&self, model: &Model) -> BTreeMap<P, f64> {
+        let mut costs = solve::preferences(model, self.settings.share);
+        // A retained site is a preference. Routing or power reservations
+        // can still force a different coverage solution.
+        if let Some(sites) = self
+            .job
+            .floor
+            .get("assignment")
+            .and_then(|a| a["pads"].as_array())
+        {
+            for point in sites {
+                let Some((x, y)) = point[0].as_i64().zip(point[1].as_i64()) else {
+                    continue;
+                };
+                if let Some(cost) = costs.get_mut(&P(x as i32, y as i32)) {
+                    *cost -= 1.;
+                }
+            }
+        }
+        costs
+    }
+
     fn route_rows(&self, b: &mut Board, mut model: Model, rows: Vec<Row>) -> Answer<usize> {
         let cfg = &self.settings;
-        let mut costs = solve::preferences(&model, cfg.share);
+        let mut costs = self.preferences(&model);
         let none = Pads {
             side: 1,
             needs: Vec::new(),
@@ -760,7 +782,7 @@ fn preview(
         false,
         Some((&p.b, &p.links)),
     );
-    let costs = solve::preferences(&model, env.settings.share);
+    let costs = env.preferences(&model);
     let result = solve::solve(
         &model,
         &rows,

@@ -44,9 +44,9 @@ pub fn survey(request: &str) -> Answer<String> {
     let count = req["count"].as_u64().unwrap_or(4).min(128) as usize;
     job.inserters.scope(||job.quality.build(job.modules,||crate::inserters::dispatch(&job,&plan,||{
         let model=problem(&job,&plan,round,None)?;
-        let mut stats=Stats::default();
+        let mut survey=Survey::default();
         let f=&model.floor;
-        let choices=if f.size==P::default(){f.pack(&job,round,&mut stats)}else{f.propose(&job,round,&[],&mut stats)};
+        let choices=model.choices(round,&mut survey);
         let units=f.units.iter().map(|u|{
             let s=&u.shapes[0];
             json!({"id":u.id,"size":xy(s.size),"at":xy(u.at),"poses":u.shapes.len(),
@@ -54,6 +54,6 @@ pub fn survey(request: &str) -> Answer<String> {
                 "requirements":s.beacon_load.iter().map(|&(p,w,n)|(xy(p),w,n)).collect::<Vec<_>>()})
         }).collect::<Vec<_>>();
         let views=choices.iter().take(count).map(|p|sample(&model,p).unwrap_or_else(|reason|json!({"error":reason}))).collect::<Vec<_>>();
-        Ok(json!({"original":xy(f.size),"units":units,"proposals":choices.len(),"samples":views}).to_string())
+        Ok(json!({"original":xy(f.size),"units":units,"proposals":choices.len(),"pads":survey.anchors.len(),"supported":survey.supported,"samples":views}).to_string())
     })))
 }

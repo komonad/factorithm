@@ -105,6 +105,8 @@ struct Survey {
     repairs: usize,
     weak: usize,
     reduced: usize,
+    supported: usize,
+    anchors: Vec<P>,
     hot: BTreeSet<crate::board::P>,
     reason: Option<String>,
 }
@@ -175,14 +177,44 @@ impl Problem {
         Ok(4 * missing + 35 * conflicts + length + preview.pipe_tiles as i64)
     }
 
+    fn choices(&self, round: usize, stats: &mut Survey) -> Vec<Proposal> {
+        if self.floor.size == P::default() {
+            return self.floor.pack(&self.job, round, &mut stats.stats);
+        }
+        let mut candidates = Vec::new();
+        if self.rows.is_some() && self.floor.units.len() >= 4 {
+            let pads = if self.job.beacons {
+                self.mount(&self.job)
+                    .ok()
+                    .map(|(plan, graph, p, _)| {
+                        crate::towers::coverage(&self.job, &plan, self.variant, &graph, &p).pads
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            stats.anchors = pads.clone();
+            candidates = self
+                .floor
+                .supported(&self.job, round, &pads, &mut stats.stats);
+            stats.supported = candidates.len();
+        }
+        if candidates.is_empty() || self.floor.units.len() < 10 {
+            candidates.extend(self.floor.propose(&self.job, round, &[], &mut stats.stats));
+        }
+        candidates
+    }
+
     fn offers(&self, round: usize, stats: &mut Survey) -> Vec<Offer> {
         let independent = self.floor.size == P::default();
-        let mut choices = if independent {
-            self.floor.pack(&self.job, round, &mut stats.stats)
+        let mut choices = self.choices(round, stats);
+        let limit = if independent {
+            42
+        } else if stats.supported > 0 {
+            12
         } else {
-            self.floor.propose(&self.job, round, &[], &mut stats.stats)
+            8
         };
-        let limit = if independent { 42 } else { 8 };
         let target_wire = self.job.route_targets().contains(&true);
         let rank = |p: &Proposal| {
             let size = p.size;
@@ -220,7 +252,16 @@ impl Problem {
         let mut eligible = 0;
         let mut offers = Vec::new();
         while let Some((p, mut pressure, prev)) = pending.pop_front() {
-            if stats.inspected >= limit || eligible >= if independent { 12 } else { 4 } {
+            if stats.inspected >= limit
+                || eligible
+                    >= if independent {
+                        12
+                    } else if stats.supported > 0 {
+                        6
+                    } else {
+                        4
+                    }
+            {
                 break;
             }
             if !tried.insert((p.size, p.changes.clone())) {
@@ -256,11 +297,22 @@ impl Problem {
             if !pressure.focus.is_empty()
                 && prev.is_none()
                 && stats.inspected < limit
-                && (!independent || feedback.insert(p.size))
+                && ((!independent && stats.supported == 0) || feedback.insert(p.size))
             {
-                if let Some(next) = self
-                    .floor
-                    .repair(&self.job, &p, &pressure, &mut stats.stats)
+                let others = if stats.supported == 0 {
+                    self.floor
+                        .repair(&self.job, &p, &pressure, &mut stats.stats)
+                } else {
+                    let lock = pressure.focus.iter().copied().collect::<Vec<_>>();
+                    self.floor.restore_access(
+                        &self.job,
+                        p.size,
+                        &stats.anchors,
+                        &lock,
+                        &mut stats.stats,
+                    )
+                };
+                if let Some(next) = others
                     .into_iter()
                     .find(|q| !tried.contains(&(q.size, q.changes.clone())))
                 {
@@ -310,6 +362,7 @@ pub(super) fn solve(
             attempts += 1;
             trace["routed"] = json!(attempts);
             trace["moves"] = json!(offer.edits);
+            trace["size"] = offer.job.floor["assignment"]["size"].clone();
             match super::attempt(&offer.job, plan, 0) {
                 Ok(mut v) => {
                     if offer.job.seed != job.seed && v.replay.is_object() {
@@ -344,6 +397,8 @@ pub(super) fn solve(
     trace["rejected"] = json!(survey.failed);
     trace["hot"] = json!(survey.hot.len());
     trace["repairs"] = json!(survey.repairs);
+    trace["retained_pads"] = json!(survey.anchors.len());
+    trace["supported"] = json!(survey.supported);
     trace["reduced"] = json!(survey.reduced);
     trace["weak"] = json!(survey.weak);
     if let Some(reason) = survey.reason {

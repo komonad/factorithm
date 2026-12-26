@@ -84,12 +84,14 @@ pub(crate) struct Proposal {
     pub size: P,
     pub changes: Vec<Move>,
     pub cost: i64,
+    pub pads: Vec<P>,
 }
 
 pub(crate) struct Region {
     pub size: P,
     pub domains: Vec<Vec<Placement>>,
     pub problem: Model,
+    pub pads: Vec<Vec<P>>,
 }
 
 #[derive(Clone, Copy)]
@@ -181,6 +183,12 @@ impl Footprint {
     }
 
     pub(super) fn overlaps(&self, other: &Self, delta: P) -> bool {
+        self.clashes(other, delta, false)
+    }
+
+    // Rigid neighbours can have a producer already aligned with the next
+    // pickup. Only their approach tiles may coincide with the other body.
+    fn clashes(&self, other: &Self, delta: P, rigid: bool) -> bool {
         if self.mixes(other, delta) || other.mixes(self, P::default() - delta) {
             return true;
         }
@@ -194,7 +202,7 @@ impl Footprint {
             let i = P(l, y).index(self.size.0);
             let j = P(l - shift.0, y - shift.1).index(other.size.0);
             for k in 0..(r - l) as usize {
-                if self.tiles[i + k] + other.tiles[j + k] >= 3 {
+                if self.tiles[i + k] + other.tiles[j + k] >= 3 + u8::from(rigid) {
                     return true;
                 }
             }
@@ -333,8 +341,16 @@ impl Floor {
                 let mut costs = Vec::with_capacity(a.len() * b.len());
                 for &p in a {
                     for &q in b {
+                        let locked = self.size != P::default()
+                            && p.shape == 0
+                            && q.shape == 0
+                            && p.at - self.units[i].at == q.at - self.units[j].at;
                         if intersect
-                            && footprints[i][p.shape].overlaps(&footprints[j][q.shape], q.at - p.at)
+                            && footprints[i][p.shape].clashes(
+                                &footprints[j][q.shape],
+                                q.at - p.at,
+                                locked,
+                            )
                         {
                             costs.push(BLOCKED);
                             continue;
@@ -365,6 +381,7 @@ impl Floor {
             size,
             domains,
             problem,
+            pads: Vec::new(),
         })
     }
 
@@ -381,7 +398,14 @@ impl Floor {
                 });
             }
         }
+        let pads = r
+            .pads
+            .iter()
+            .zip(values.iter().skip(r.domains.len()))
+            .map(|(v, &k)| v[k])
+            .collect();
         Proposal {
+            pads,
             size: r.size,
             changes,
             cost,
@@ -411,6 +435,15 @@ mod tests {
         }
         assert!(!a.overlaps(&b, P(1, 1)));
         assert!(a.overlaps(&a, P(0, 0)));
+        assert!(a.clashes(&a, P(0, 0), true));
+        assert!(a.clashes(&b, P(1, 0), true));
+        let launch = Footprint::new(&Shape {
+            size: P(1, 1),
+            clear: vec![P(1, 0)],
+            ..Shape::default()
+        });
+        assert!(launch.overlaps(&a, P(1, 0)));
+        assert!(!launch.clashes(&a, P(1, 0), true));
         let socket = Footprint::new(&Shape {
             size: P(2, 1),
             openings: vec![(P(2, 0), 0)],

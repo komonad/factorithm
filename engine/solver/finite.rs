@@ -154,7 +154,14 @@ impl Model {
         Some(cost)
     }
 
+    #[cfg(test)]
     pub fn solve(&self, count: usize, budget: usize) -> ResultSet {
+        self.project(count, budget, self.domains.len())
+    }
+
+    /// Keep one minimum-price auxiliary assignment per primary tuple.
+    pub fn project(&self, count: usize, budget: usize, primary: usize) -> ResultSet {
+        assert!(primary <= self.domains.len());
         let mut state = State {
             model: self,
             masks: self.masks(),
@@ -162,6 +169,7 @@ impl Model {
             queue: Vec::new(),
             pending: vec![false; self.domains.len()],
             count,
+            primary,
             budget,
             result: ResultSet {
                 exhausted: true,
@@ -186,8 +194,15 @@ struct State<'a> {
     queue: Vec<usize>,
     pending: Vec<bool>,
     count: usize,
+    primary: usize,
     budget: usize,
     result: ResultSet,
+}
+
+struct Decision {
+    variable: usize,
+    top: usize,
+    choices: std::vec::IntoIter<usize>,
 }
 
 impl State<'_> {
@@ -266,15 +281,40 @@ impl State<'_> {
         }
     }
 
+    // Keep the trail cursors on the heap. A long production line can
+    // introduce hundreds of independent beacon decisions.
     fn branch(&mut self) {
+        let mut stack = Vec::new();
+        loop {
+            if let Some(d) = self.expand() {
+                stack.push(d);
+            }
+            if !self.result.exhausted {
+                return;
+            }
+            loop {
+                let Some(d) = stack.last_mut() else {
+                    return;
+                };
+                self.restore(d.top);
+                if let Some(x) = d.choices.next() {
+                    self.narrow(d.variable, 1 << x);
+                    break;
+                }
+                stack.pop();
+            }
+        }
+    }
+
+    fn expand(&mut self) -> Option<Decision> {
         if self.result.visited >= self.budget {
             self.result.exhausted = false;
-            return;
+            return None;
         }
         self.result.visited += 1;
         if !self.propagate() {
             self.result.pruned += 1;
-            return;
+            return None;
         }
         let mut next = None;
         let mut bound = 0i64;
@@ -282,17 +322,35 @@ impl State<'_> {
         for (i, &mask) in self.masks.iter().enumerate() {
             self.choices(i, &mut cost);
             bound += bits(mask).map(|x| cost[x]).min().unwrap();
-            let rank = (mask.count_ones(), Reverse(self.model.incident[i].len()), i);
-            if rank.0 > 1 && next.is_none_or(|v| rank < v) {
+            let rank = (
+                i >= self.primary,
+                mask.count_ones(),
+                Reverse(self.model.incident[i].len()),
+                i,
+            );
+            if rank.1 > 1 && next.is_none_or(|v| rank < v) {
                 next = Some(rank);
             }
         }
         let ranked = &mut self.result.ranked;
         if ranked.len() == self.count && bound > ranked[self.count - 1].cost {
             self.result.pruned += 1;
-            return;
+            return None;
         }
-        let Some((_, _, i)) = next else {
+        if next.is_none_or(|(secondary, ..)| secondary) && self.primary < self.masks.len() {
+            let lower = || self.masks.iter().map(|m| m.trailing_zeros() as usize);
+            if ranked.iter().any(|s| {
+                lower()
+                    .take(self.primary)
+                    .eq(s.values[..self.primary].iter().copied())
+                    && (bound > s.cost
+                        || (bound == s.cost && !lower().cmp(s.values.iter().copied()).is_lt()))
+            }) {
+                self.result.pruned += 1;
+                return None;
+            }
+        }
+        let Some((_, _, _, i)) = next else {
             let solution = Solution {
                 cost: bound,
                 values: self
@@ -301,25 +359,24 @@ impl State<'_> {
                     .map(|m| m.trailing_zeros() as usize)
                     .collect(),
             };
+            if self.primary < solution.values.len() {
+                ranked.retain(|s| s.values[..self.primary] != solution.values[..self.primary]);
+            }
             let at = ranked.partition_point(|s| s < &solution);
             if at < self.count {
                 ranked.insert(at, solution);
                 ranked.truncate(self.count);
             }
-            return;
+            return None;
         };
         self.choices(i, &mut cost);
         let mut order = bits(self.masks[i]).collect::<Vec<_>>();
         order.sort_unstable_by_key(|&x| (cost[x], x));
-        let top = self.trail.len();
-        for x in order {
-            self.narrow(i, 1 << x);
-            self.branch();
-            self.restore(top);
-            if !self.result.exhausted {
-                break;
-            }
-        }
+        Some(Decision {
+            variable: i,
+            top: self.trail.len(),
+            choices: order.into_iter(),
+        })
     }
 }
 
@@ -407,6 +464,17 @@ mod tests {
                 }
             }
             exact.sort();
+            for primary in [0, 1, 3, 4] {
+                let mut seen = std::collections::BTreeSet::new();
+                let want = exact
+                    .iter()
+                    .filter(|s| seen.insert(&s.values[..primary]))
+                    .take(6)
+                    .collect::<Vec<_>>();
+                let result = m.project(6, usize::MAX, primary);
+                assert!(result.exhausted);
+                assert_eq!(result.ranked.iter().collect::<Vec<_>>(), want);
+            }
             exact.truncate(6);
             let result = m.solve(6, usize::MAX);
             assert!(result.exhausted);
@@ -439,4 +507,24 @@ fn submitted_assignments_are_scored_locally() {
         serde_json::from_slice(&model.encode(&solution.ranked, 19).unwrap()).unwrap();
     assert_eq!(wire["hints"][0], serde_json::json!([0, 0]));
     assert_eq!(wire["pairs"][0][2][1], BLOCKED);
+}
+
+#[cfg(test)]
+#[test]
+fn equal_cost_beacon_assignments_do_not_evict_alternative_machine_placements() {
+    let mut m = Model::default();
+    m.variable(vec![0, 2, 4]);
+    m.variable(vec![0, 0, 0]);
+    m.variable(vec![0, 0, 0]);
+    m.pair(0, 2, vec![4, 0, 0, 0, 1, 1, 0, 0, 0]);
+    let result = m.project(3, 200, 1);
+    assert!(result.exhausted);
+    assert_eq!(
+        result
+            .ranked
+            .into_iter()
+            .map(|s| (s.cost, s.values))
+            .collect::<Vec<_>>(),
+        [(0, vec![0, 0, 1]), (2, vec![1, 0, 0]), (4, vec![2, 0, 0])]
+    );
 }

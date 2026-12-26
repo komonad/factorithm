@@ -163,6 +163,7 @@ fn assignment_round_trips_pose_and_rejects_foreign_or_repeated_units() {
             at: first.at,
         }],
         cost: 0,
+        pads: Vec::new(),
     };
     let raw = json!(joint::Assignment::encode(floor.size, &p));
     let run = |v: Value| {

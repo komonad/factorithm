@@ -189,6 +189,7 @@ mod tests {
             size: floor.size,
             changes: Vec::new(),
             cost: 0,
+            pads: Vec::new(),
         };
         let job = Job::parse(r#"{"per_min":{"iron-plate":30}}"#).unwrap();
         let mut pressure = Pressure::default();
