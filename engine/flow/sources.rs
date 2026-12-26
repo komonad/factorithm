@@ -159,6 +159,51 @@ fn cut(sources: &[Flow], target: i32, lane: f64) -> usize {
     best.unwrap().3
 }
 
+pub(super) struct Pool {
+    ordered: Vec<Flow>,
+    split: usize,
+    target: i32,
+}
+
+/// A shared two-input splitter lets a draw use spare material on either
+/// trunk. Both source and demand partitions must fit before releasing any
+/// dedicated draws. A split across several shelf heights is allowed.
+pub(super) fn pool(k: &str, sources: &[Flow], sinks: &[Flow]) -> Option<Pool> {
+    if sources.len() < 3 {
+        return None;
+    }
+    let cap = data().belt_rate(k);
+    if sources.iter().map(|s| s.rate).sum::<f64>() <= cap + EPS
+        && sources
+            .iter()
+            .map(|s| s.pin.p.1)
+            .collect::<BTreeSet<_>>()
+            .len()
+            <= 2
+    {
+        return None;
+    }
+    partition(k, sinks)?;
+    let mut targets = sinks.iter().map(|s| s.pin.p.0).collect::<Vec<_>>();
+    let i = targets.len() / 2;
+    let target = *targets.select_nth_unstable(i).1;
+    let mut ordered = sources.to_owned();
+    ordered.sort_by_key(|s| s.pin.p);
+    let split = cut(&ordered, target, cap);
+    let (a, b) = ordered.split_at(split);
+    if [a, b]
+        .iter()
+        .any(|v| v.iter().map(|s| s.rate).sum::<f64>() > cap + EPS)
+    {
+        return None;
+    }
+    Some(Pool {
+        ordered,
+        split,
+        target,
+    })
+}
+
 impl Hubs<'_> {
     fn gather_pair(&mut self, k: &str, sources: &[Flow], target: i32) -> Answer<Flow> {
         if let [single] = sources {
@@ -199,6 +244,7 @@ impl Hubs<'_> {
         sources: &mut Vec<Flow>,
         sinks: &[Flow],
         limits: &std::ops::RangeInclusive<f64>,
+        connected: bool,
     ) -> Answer<Option<Vec<Shipment>>> {
         let mut order: Vec<_> = (0..sinks.len()).collect();
         order.sort_by_key(|&i| sinks[i].pin.p.0);
@@ -214,6 +260,9 @@ impl Hubs<'_> {
         let demand = sinks.iter().map(|v| v.rate).sum::<f64>();
         if (supply - demand).abs() > EPS {
             return Err(format!("{} 的端口供需不平衡", label(k)));
+        }
+        if connected && counts.len() > 2 && supply > cap + EPS {
+            return Ok(None);
         }
         sources.sort_by_key(|v| v.pin.p.0);
         let mut origins = sources.as_mut_slice();
@@ -252,7 +301,20 @@ impl Hubs<'_> {
         k: &str,
         mut sources: Vec<Flow>,
         sinks: &[Flow],
+        pool: Option<Pool>,
     ) -> Answer<Vec<Flow>> {
+        if let Some(Pool {
+            ordered,
+            split,
+            target,
+        }) = pool
+        {
+            let (a, b) = ordered.split_at(split);
+            return Ok(vec![
+                self.gather_pair(k, a, target)?,
+                self.gather_pair(k, b, target)?,
+            ]);
+        }
         if sources.is_empty() || sinks.is_empty() {
             return Ok(sources);
         }
@@ -395,6 +457,68 @@ impl Hubs<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staggered_sources_can_share_one_capacity_checked_exchange() -> Answer<()> {
+        let name = "iron-plate";
+        let cap = data().belt_rate(name);
+        let rows = [P(10, 35), P(27, 31), P(43, 33), P(58, 35), P(70, 33)];
+        let supply = rows.map(|p| Flow::new(name, 0.28 * cap, p, N));
+        let sink = [0.33, 0.37, 0.34, 0.36]
+            .into_iter()
+            .enumerate()
+            .map(|(i, q)| Flow::new(name, q * cap, P(12 + i as i32 * 16, 3), N))
+            .collect::<Vec<_>>();
+        let pool = pool(name, &supply, &sink).unwrap();
+        let (a, b) = pool.ordered.split_at(pool.split);
+        for side in [a, b] {
+            assert!(side.iter().map(|s| s.rate).sum::<f64>() <= cap + EPS);
+        }
+        let mut bus = Bus::default();
+        let mut board = Board::default();
+        for src in &supply {
+            board.belt(src.pin.p, N)?;
+            bus.add(src.clone(), P::default(), true);
+        }
+        for z in &sink {
+            board.belt(z.pin.p, N)?;
+            bus.add(z.clone(), P::default(), false);
+        }
+        bus.draw_limits.insert(name.into(), 0.20 * cap..=0.40 * cap);
+        let links = distributed(bus, &mut board, P(82, 42), &[])?;
+        let output = |p| {
+            links
+                .iter()
+                .filter(|l| l.from.p == p)
+                .map(|l| l.rate)
+                .sum::<f64>()
+        };
+        for src in &supply {
+            assert!((output(src.pin.p) - src.rate).abs() < EPS);
+        }
+        assert!(board
+            .entities
+            .iter()
+            .filter(|e| e.name.ends_with("splitter"))
+            .any(|e| {
+                let trunk = e.tiles().collect::<BTreeSet<_>>();
+                links.iter().filter(|l| trunk.contains(&l.to.p)).count() == 2
+                    && links.iter().filter(|l| trunk.contains(&l.from.p)).count() == 2
+            }));
+        Ok(())
+    }
+
+    #[test]
+    fn exchange_requires_two_legal_cuts() {
+        let k = "iron-plate";
+        let row = |i, q| Flow::new(k, q * data().belt_rate(k), P(i, 10), N);
+        let uneven = [row(1, 0.6), row(4, 0.6), row(7, 0.6)];
+        let paired = [row(2, 0.9), row(3, 0.9)];
+        let split = [row(2, 0.6), row(5, 0.4), row(8, 0.8)];
+        assert!(pool(k, &uneven, &paired).is_none());
+        assert!(pool(k, &split, &uneven).is_none());
+        assert!(pool(k, &split, &paired).is_some());
+    }
 
     #[test]
     fn independent_routes_require_a_bijection_of_rates() {

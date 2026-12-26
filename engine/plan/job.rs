@@ -740,9 +740,9 @@ impl Job {
         if self
             .floor
             .get("recovery_supply")
-            .is_some_and(|v| v != "priority" && v != "pooled")
+            .is_some_and(|v| v != "priority" && v != "pooled" && v != "separate")
         {
-            return Err("floor.recovery_supply 需要 priority 或 pooled".into());
+            return Err("floor.recovery_supply 需要 priority、separate 或 pooled".into());
         }
         if self.overflow_threshold() > 99 {
             return Err("熔融铜溢流阈值应为 1 到 99，填 0 可停用".into());

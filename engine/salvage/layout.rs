@@ -133,6 +133,10 @@ fn mount(
     }
     let mut bus = Bus {
         draw_limits: plant.draw_limits.clone(),
+        separate_draws: job
+            .floor
+            .get("recovery_supply")
+            .is_some_and(|v| v == "separate" || v == "pooled"),
         ..Bus::default()
     };
     for &z in &graph.external {
@@ -238,17 +242,36 @@ pub(crate) fn decision_probe(
 pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     let result = realize(job, plan, trial);
     if result.is_ok()
-        || job.surplus_strategy != crate::plan::SurplusStrategy::Auto
         || job.floor.contains_key("assignment")
         || job.floor.contains_key("recovery_supply")
     {
         return result;
     }
     let mut alternative = job.clone();
-    alternative
-        .floor
-        .insert("recovery_supply".into(), json!("pooled"));
-    realize(&alternative, plan, trial).or(result)
+    if plan
+        .processes
+        .iter()
+        .filter(|p| p.machine == "recycler")
+        .any(|p| {
+            p.outputs
+                .iter()
+                .any(|(k, v)| v * p.runs_s > data().belt_rate(k))
+        })
+    {
+        alternative
+            .floor
+            .insert("recovery_supply".into(), json!("separate"));
+        if let Ok(solution) = realize(&alternative, plan, trial) {
+            return Ok(solution);
+        }
+    }
+    if job.surplus_strategy == crate::plan::SurplusStrategy::Auto {
+        alternative
+            .floor
+            .insert("recovery_supply".into(), json!("pooled"));
+        return realize(&alternative, plan, trial).or(result);
+    }
+    result
 }
 
 fn realize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {

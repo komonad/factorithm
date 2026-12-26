@@ -18,6 +18,7 @@ pub struct Bus {
     pub sinks: Map<Vec<Flow>>,
     pub margin: Option<f64>,
     pub draw_limits: Map<std::ops::RangeInclusive<f64>>,
+    pub separate_draws: bool,
 }
 
 pub(crate) struct Feeder {
@@ -543,13 +544,26 @@ fn wire(
                 if sources::independent(sources, sinks) {
                     continue;
                 }
-                if let Some(bounds) = bus.draw_limits.get(k) {
-                    if let Some(ships) = hubs.grouped_draws(k, sources, sinks, bounds)? {
+                let bounds = bus.draw_limits.get(k);
+                let pool = if !bus.separate_draws
+                    && bounds.is_none_or(|limit| {
+                        sources
+                            .iter()
+                            .all(|s| s.rate + EPS >= *limit.start() && s.rate <= *limit.end() + EPS)
+                    }) {
+                    sources::pool(k, sources, sinks)
+                } else {
+                    None
+                };
+                if let Some(bounds) = bounds {
+                    if let Some(ships) =
+                        hubs.grouped_draws(k, sources, sinks, bounds, pool.is_some())?
+                    {
                         assignments.insert(k.clone(), ships);
                         continue;
                     }
                 }
-                *sources = hubs.gather(k, std::mem::take(sources), sinks)?;
+                *sources = hubs.gather(k, std::mem::take(sources), sinks, pool)?;
             }
         }
     }

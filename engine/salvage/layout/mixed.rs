@@ -34,6 +34,10 @@ pub(super) fn place(
     let mut p = crate::placement::open(job, &placed, &mut graph, trial, supplies)?;
     let mut bus = Bus {
         draw_limits: plant.draw_limits.clone(),
+        separate_draws: job
+            .floor
+            .get("recovery_supply")
+            .is_some_and(|v| v == "separate" || v == "pooled"),
         ..Bus::default()
     };
     for &z in &graph.external {
