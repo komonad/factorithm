@@ -505,6 +505,7 @@ fn a_resumed_worker_replays_the_same_equipment_enumeration() {
 fn verification_can_consume_both_rotations_of_one_trial() {
     let mut spec: Value =
         serde_json::from_str(include_str!("../../../examples/science-pair.json")).unwrap();
+    spec["best_effort"] = json!(false);
     spec["placement"] = json!("adaptive");
     spec["constraints"]["max_depth"] = json!(20);
     spec["attempts"] = json!(2);

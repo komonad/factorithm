@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createSearch, threadOptions } from "../web/engine.js";
-import { plannedMachines, elapsedTime, searchStatus } from "../web/controls.js";
+import { plannedMachines, elapsedTime, layoutWarning, searchStatus } from "../web/controls.js";
 import { bestCurve, bestMetric, recordBest } from "../web/progress.js";
 import { budgetError, exampleDraft, normalizeEffort, nextEffort, selectEffort, effortHint, stopMessage } from "../web/effort.js";
 
@@ -637,4 +637,24 @@ test("a new winning layout can come from a previous trial", async () => {
     if (layout) seen.push(layout.blueprint);
   }, new AbortController().signal);
   assert.deepEqual(seen, ["layout-1", "layout-2"]);
+});
+
+test("layout targets report excess, percentage points and minimum inlet counts", () => {
+  const message = layoutWarning(
+    [
+      { key: "max_depth", actual: 34, limit: 30, delta: 4 },
+      { key: "min_machine_occupancy", actual: 0.35, limit: 0.4, delta: 0.05 },
+      { key: "minimum_input_belts", actual: 4, limit: 3 },
+    ],
+    [
+      { key: "max_depth", label: "最大进深" },
+      { key: "min_machine_occupancy", label: "最低生产建筑占地率", percent: true },
+    ],
+  );
+  assert.match(message, /进深 34（目标 30，超出 4）/);
+  assert.match(message, /生产建筑占地率 35%（目标 40%，差 5 个百分点）/);
+  assert.match(message, /输入带 4（目标 3，超出 1）/);
+  const state = { completed: 3, stop_reason: "no_layout", reason: "布线剩余 2 处冲突" };
+  assert.match(stopMessage(state), /2 处冲突/);
+  assert.match(stopMessage({ ...state, solved: 1 }), /已保留/);
 });

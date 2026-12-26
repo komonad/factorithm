@@ -26,6 +26,24 @@ export function elapsedTime(ms) {
   return parts.map((n) => String(n).padStart(2, "0")).join(":");
 }
 
+export function layoutWarning(violations, fields) {
+  const names = {
+    max_arms: "机械臂", max_cost: "造价", max_entities: "实体",
+    max_input_belts: "输入带", minimum_input_belts: "输入带",
+    max_width: "进深", max_height: "宽度",
+  };
+  const parts = violations.map(({ key, limit, actual, delta }) => {
+    const field = fields.find((f) => f.key === key);
+    const format = (n) => field?.percent ? number.format(n * 100) + "%" : number.format(n);
+    const diff = delta ?? Math.abs(actual - limit);
+    const margin = field?.percent ? number.format(diff * 100) + " 个百分点" : number.format(diff);
+    const op = key.startsWith("min_") ? "差" : "超出";
+    const name = field?.label.replace(/^(最大|最低)|上限$/g, "") || names[key] || key;
+    return name + " " + format(actual) + "（目标 " + format(limit) + "，" + op + " " + margin + "）";
+  });
+  return "近似解 · " + parts.join(" ｜ ");
+}
+
 export function searchStatus(state, phase) {
   const { step, completed, limit, trial, label, reason, last_improvement, fallback } = state;
   const count = number.format(completed ?? step);
@@ -35,7 +53,7 @@ export function searchStatus(state, phase) {
   if (trial == null && state.near_miss) {
     const { depth, interface_width, excess } = state.near_miss;
     notes.push("最接近的已布线候选为 " + depth + "×" + interface_width + "，超出上限 " + excess + " 格");
-  } else if (trial == null && reason) notes.push(reason);
+  } else if (trial == null && reason && state.stop_reason !== "no_layout") notes.push(reason);
   const fraction = state.best_metrics?.connected_supply;
   if (trial != null && Number.isFinite(fraction) && fraction < 1 - 1e-7)
     notes.push("按已连通的供料线路估算，持续产量最多达到目标的 " + number.format(fraction * 100) + "%");

@@ -47,7 +47,7 @@ pub(super) fn evaluate(
     let mut next = None;
     let mut near_miss = None;
     let mut validate = |v: Candidate| {
-        if let Err(reason) = v.check(job, plan) {
+        if let Err(reason) = v.admit(job, plan) {
             if let Some(miss) = super::telemetry::NearMiss::from_candidate(&v, job, plan, trial) {
                 miss.retain(&mut near_miss);
             }
@@ -203,11 +203,11 @@ pub(super) fn evaluate(
         let retry = large
             && bounded
             && round == 0
-            && batch.leader().is_none()
+            && batch.target().is_none()
             && job.objective == "area"
             && !focused;
         if retry
-            || compact && (!large || (parent.is_none() && (round == 0 || batch.leader().is_none())))
+            || compact && (!large || (parent.is_none() && (round == 0 || batch.target().is_none())))
         {
             let mut sibling = job.clone();
             sibling
@@ -229,16 +229,16 @@ pub(super) fn evaluate(
             .insert("recovery_links".into(), serde_json::json!(mode));
         batch.submit(attempt(&peer, plan, round).and_then(&mut validate));
     }
-    if let Some(sibling) = super::lines::proposal(job, plan, trial / plans.len(), batch.leader()) {
+    if let Some(sibling) = super::lines::proposal(job, plan, trial / plans.len(), batch.target()) {
         let other = attempt(&sibling, plan, 0).and_then(&mut validate);
         batch.submit(other);
     }
-    if crate::placement::adaptive::enabled(job, plan, batch.leader()) {
+    if crate::placement::adaptive::enabled(job, plan, batch.target()) {
         let alternative = super::adaptive(
             job,
             plan,
             trial / plans.len(),
-            batch.leader(),
+            batch.target(),
             &mut validate,
             &mut spare,
         );
@@ -253,14 +253,14 @@ pub(super) fn evaluate(
             }
             Err(error) => serde_json::json!({"reason":error}),
         };
-        details["standard"] = serde_json::json!(batch.leader().is_some());
+        details["standard"] = serde_json::json!(batch.target().is_some());
         batch.submit(alternative);
         if let Some(alt) = spare {
             batch.submit(validate(alt));
         }
         adaptive = Some(details);
     }
-    if let Some(base) = batch.leader() {
+    if let Some(base) = batch.target() {
         if let Some(sibling) = super::lines::share(job, plan, base) {
             let other = attempt(&sibling, plan, 0).and_then(&mut validate);
             if other
@@ -271,14 +271,14 @@ pub(super) fn evaluate(
             }
         }
     }
-    if let Some(base) = batch.leader() {
+    if let Some(base) = batch.target() {
         for sibling in super::lines::collectors(job, plan, base) {
             let other = attempt(&sibling, plan, 0).and_then(&mut validate);
             batch.submit(other);
         }
     }
     if let Some((mut trace, other)) =
-        super::reopen::solve(job, plan, trial / plans.len(), batch.leader())
+        super::reopen::solve(job, plan, trial / plans.len(), batch.target())
     {
         let previous = batch.leader().map(|v| v.metrics.clone());
         batch.submit(other.and_then(&mut validate));
@@ -295,8 +295,35 @@ pub(super) fn evaluate(
             .leader()
             .is_none_or(|v| super::limits::penalty(job, &v.metrics).0 > 0.)
     {
-        let other = super::limits::unrestricted(job, plan, trial / plans.len());
-        batch.submit(other);
+        let round = trial / plans.len();
+        let both = job.max_depth.is_some() && job.max_interface.is_some();
+        let mut last = None;
+        for keep in [Some("max_depth"), Some("max_interface_width"), None] {
+            if !both && keep.is_some() {
+                continue;
+            }
+            let other = super::limits::fallback(job, plan, round, keep);
+            if let Err(e) = &other {
+                last = Some(e.clone());
+            }
+            batch.submit(other);
+            if batch
+                .leader()
+                .is_some_and(|v| super::limits::penalty(job, &v.metrics).0 == 0.)
+            {
+                break;
+            }
+        }
+        if batch.leader().is_none() {
+            if let Some(reason) = last {
+                let scope = if both {
+                    "已分别保留进深、保留接口边长，再放宽全部布局指标"
+                } else {
+                    "已放宽布局指标重试"
+                };
+                batch.error = Some(format!("{reason}。{scope}，仍未完成布局"));
+            }
+        }
     }
     let (result, peers, cached) = batch.finish();
     (
@@ -359,6 +386,13 @@ impl<'a> Offers<'a> {
 
     fn leader(&self) -> Option<&Candidate> {
         self.candidates.get(self.incumbent).map(|(v, _)| v)
+    }
+
+    // An admitted near miss must leave the same search branches open
+    // as a trial without a target-compliant layout.
+    fn target(&self) -> Option<&Candidate> {
+        self.leader()
+            .filter(|v| super::limits::penalty(self.job, &v.metrics).0 == 0.)
     }
 
     fn submit(&mut self, offer: Answer<Candidate>) {

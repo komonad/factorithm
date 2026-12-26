@@ -491,6 +491,7 @@ impl Job {
             ("copies", json!(1)),
             ("keep", json!(1)),
             ("strict", json!(true)),
+            ("best_effort", json!(true)),
             ("activity", json!(true)),
             ("arm_activity", json!(true)),
             ("surface_activity", json!(true)),

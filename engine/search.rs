@@ -954,7 +954,7 @@ fn resolve(base: &Job, replay: &Value) -> Answer<Job> {
 
 fn reproduce(job: &Job, plan: &Plan, trial: usize, replay: &Value) -> Answer<Candidate> {
     if replay.get("unrestricted_trial").is_some() {
-        limits::unrestricted(job, plan, trial)
+        limits::fallback(job, plan, trial, replay["retained_bound"].as_str())
     } else if replay.is_object() {
         attempt(&resolve(job, replay)?, plan, 0)
     } else {
@@ -1245,7 +1245,7 @@ impl Search {
             || self.cached.as_ref().is_none_or(|v| v.trial != trial)
         {
             let candidate = self.candidate(ix)?;
-            candidate.check(&self.job, &self.plans[trial % self.plans.len()])?;
+            candidate.admit(&self.job, &self.plans[trial % self.plans.len()])?;
             self.cached = Some(candidate);
             self.cached_signature = Some(signature);
         }
@@ -1311,7 +1311,12 @@ pub(crate) fn repair(config: &str, layout: &Value, feedback: &Value) -> Answer<O
         .get("base_replay")
         .unwrap_or(&layout["search"]["replay"]);
     let mut candidate = if layout["search"].get("unrestricted_trial").is_some() {
-        limits::unrestricted(&job, &plan, layout_trial)?
+        limits::fallback(
+            &job,
+            &plan,
+            layout_trial,
+            layout["search"]["retained_bound"].as_str(),
+        )?
     } else {
         reproduce(&job, &plan, layout_trial, replay)?
     };
@@ -1327,7 +1332,7 @@ pub(crate) fn repair(config: &str, layout: &Value, feedback: &Value) -> Answer<O
     };
     candidate.replay = Value::Null;
     candidate.metrics = report::estimate(&candidate.b, &job, &plan, &candidate.heating);
-    candidate.check(&job, &plan)?;
+    candidate.admit(&job, &plan)?;
     let mut result = candidate.report(
         &plan,
         layout["search"]["attempts"].as_u64().unwrap_or(1) as usize,
@@ -1339,6 +1344,7 @@ pub(crate) fn repair(config: &str, layout: &Value, feedback: &Value) -> Answer<O
         "plan_count",
         "layout_trial",
         "unrestricted_trial",
+        "retained_bound",
     ] {
         if let Some(v) = layout["search"].get(key) {
             result["search"][key] = v.clone();
@@ -1746,7 +1752,7 @@ mod tests {
 
     #[test]
     fn infeasible_area_limit_is_detected_before_placement() {
-        let error = Search::new(r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"],"constraints":{"max_area":1}}"#).err().unwrap();
+        let error = Search::new(r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"],"best_effort":false,"constraints":{"max_area":1}}"#).err().unwrap();
         assert!(error.contains("厂内面积至少需要"), "{error}");
     }
 
@@ -1754,6 +1760,7 @@ mod tests {
     fn machine_span_precedes_a_bounded_search() {
         let mut task: Value =
             serde_json::from_str(include_str!("../examples/green-circuits.json")).unwrap();
+        task["best_effort"] = json!(false);
         task["constraints"]["max_depth"] = json!(2);
         let cause = Search::new(&task.to_string()).err().unwrap();
         assert!(cause.contains("工厂进深至少需要 3 格"), "{cause}");
@@ -1763,6 +1770,7 @@ mod tests {
     fn a_routed_miss_is_diagnostic_only() {
         let mut task: Value =
             serde_json::from_str(include_str!("../examples/green-circuits.json")).unwrap();
+        task["best_effort"] = json!(false);
         task["constraints"]["max_depth"] = json!(8);
         task["attempts"] = json!(4);
         task["placement"] = json!("adaptive");

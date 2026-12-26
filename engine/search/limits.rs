@@ -32,16 +32,33 @@ fn bounds(job: &Job) -> impl Iterator<Item = (&str, f64)> {
 }
 
 fn misses<'a>(job: &'a Job, metrics: &'a Value) -> impl Iterator<Item = (&'a str, f64, f64, f64)> {
-    bounds(job).filter_map(|(key, limit)| {
-        let (op, k) = key.split_once('_')?;
-        let got = metrics[report::column(k)].as_f64()?;
-        let delta = if op == "max" {
-            got - limit
-        } else {
-            limit - got
-        };
-        (delta > 0.).then_some((key, limit, got, delta))
-    })
+    bounds(job)
+        .filter_map(|(key, limit)| {
+            let (op, k) = key.split_once('_')?;
+            let got = metrics[report::column(k)].as_f64()?;
+            let delta = if op == "max" {
+                got - limit
+            } else {
+                limit - got
+            };
+            (delta > 0.).then_some((key, limit, got, delta))
+        })
+        .chain(input_target(job, metrics))
+}
+
+fn minimum_inlets(job: &Job) -> bool {
+    job.constraints
+        .get("minimum_input_belts")
+        .is_some_and(|v| v == true)
+}
+
+fn input_target(job: &Job, metrics: &Value) -> Option<(&'static str, f64, f64, f64)> {
+    if !minimum_inlets(job) {
+        return None;
+    }
+    let expected = metrics["input_belt_minimum"].as_f64()?;
+    let actual = metrics["input_belts"].as_f64()?;
+    (actual > expected).then_some(("minimum_input_belts", expected, actual, actual - expected))
 }
 
 // Minimize the worst proportional deviation first, then the total.
@@ -71,21 +88,35 @@ pub(super) fn annotate(job: &Job, result: &mut Value) {
 }
 
 pub(super) fn active(job: &Job) -> bool {
-    job.best_effort && bounds(job).next().is_some()
+    job.best_effort && (minimum_inlets(job) || bounds(job).next().is_some())
 }
 
-pub(super) fn unrestricted(job: &Job, plan: &Plan, round: usize) -> Answer<Candidate> {
+/// A two-dimensional target admits two distinct one-dimensional searches.
+/// Identify the retained bound in the witness so replay only rebuilds the winner.
+pub(super) fn fallback(
+    job: &Job,
+    plan: &Plan,
+    round: usize,
+    keep: Option<&str>,
+) -> Answer<Candidate> {
     let mut free = job.clone();
-    free.max_depth = None;
-    free.max_interface = None;
+    if keep != Some("max_depth") {
+        free.max_depth = None;
+    }
+    if keep != Some("max_interface_width") {
+        free.max_interface = None;
+    }
     free.max_entities = None;
     free.max_arms = None;
     free.max_cost = None;
-    free.constraints.retain(|_, v| !v.is_number());
+    free.constraints
+        .retain(|k, v| Some(k.as_str()) == keep || (!v.is_number() && k != "minimum_input_belts"));
     let mut v = attempt(&free, plan, round)?;
-    v.check(job, plan)?;
-    // Replay the complete free trial, including any internally selected variant.
+    v.admit(job, plan)?;
     v.replay = json!({"unrestricted_trial":round});
+    if let Some(key) = keep {
+        v.replay["retained_bound"] = json!(key);
+    }
     Ok(v)
 }
 
@@ -100,8 +131,9 @@ mod tests {
         job["attempts"] = json!(3);
         job["constraints"] =
             json!({"max_depth":2,"max_interface_width":2,"max_area":1,"min_machine_occupancy":1.0});
+        job["best_effort"] = json!(false);
         assert!(crate::generate(&job.to_string()).is_err());
-        job["best_effort"] = json!(true);
+        job.as_object_mut().unwrap().remove("best_effort");
         let serial = crate::generate(&job.to_string()).unwrap();
         let result: Value = serde_json::from_str(&serial).unwrap();
         assert_eq!(result["search"]["violations"].as_array().unwrap().len(), 4);
@@ -118,6 +150,36 @@ mod tests {
         );
         job["input_limits_s"] = json!({"iron-plate":0.001});
         assert!(crate::generate(&job.to_string()).is_err());
+    }
+
+    #[test]
+    fn excessive_supply_and_layout_limits_are_distinct() {
+        let mut cfg = json!({
+            "per_min":{"iron-gear-wheel":120.},
+            "raw":["iron-plate"],
+            "attempts":1,
+            "constraints":{"max_input_belts":0,"max_arms":0}
+        });
+        let value: Value =
+            serde_json::from_str(&crate::generate(&cfg.to_string()).unwrap()).unwrap();
+        let misses = value["search"]["violations"].as_array().unwrap();
+        assert_eq!(misses.len(), 2);
+        assert!(misses
+            .iter()
+            .any(|v| v["key"] == "max_input_belts" && v["delta"].as_f64().unwrap() >= 1.));
+        assert_eq!(value["outputs_s"]["iron-gear-wheel"], 2.);
+        cfg["best_effort"] = json!(false);
+        assert!(crate::generate(&cfg.to_string()).is_err());
+    }
+
+    #[test]
+    fn minimum_ports_count_toward_the_relaxed_target() {
+        let job = Job::parse(r#"{"constraints":{"minimum_input_belts":true}}"#).unwrap();
+        let mut v = json!({"metrics":{"input_belts":4,"input_belt_minimum":3},"search":{}});
+        annotate(&job, &mut v);
+        assert_eq!(v["search"]["violations"][0]["key"], "minimum_input_belts");
+        assert_eq!(v["search"]["violations"][0]["delta"], 1.);
+        assert_eq!(penalty(&job, &v["metrics"]), (1. / 3., 1. / 3.));
     }
 
     #[test]

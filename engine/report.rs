@@ -87,6 +87,16 @@ pub(crate) fn estimate(b: &Board, job: &Job, plan: &Plan, heating: &Value) -> Va
         .iter()
         .map(|(k, q)| q * crate::plan::input_price(job, k))
         .sum::<f64>();
+    let minimum = inputs
+        .iter()
+        .filter(|(k, _)| !data().is_fluid(k))
+        .map(|(k, q)| {
+            (q / plan.belts.input.rate(data(), k) - crate::plan::EPS)
+                .ceil()
+                .max(1.) as u64
+        })
+        .sum::<u64>();
+    m["input_belt_minimum"] = json!(minimum);
     m["input_index"] = json!(index);
     m
 }
@@ -259,7 +269,18 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    /// Geometry search uses the full targets to decide whether to try
+    /// another cut, row count or orientation.
     pub fn check(&self, job: &Job, plan: &Plan) -> Answer<()> {
+        self.check_with(job, plan, false)
+    }
+
+    /// Only admission to the result set may relax numeric layout targets.
+    pub fn admit(&self, job: &Job, plan: &Plan) -> Answer<()> {
+        self.check_with(job, plan, job.best_effort)
+    }
+
+    fn check_with(&self, job: &Job, plan: &Plan, soft: bool) -> Answer<()> {
         if let Some(p) = crate::fabric::access::curved_meter(&self.b) {
             return Err(format!("出口计量带必须为直线，位置 {p:?}"));
         }
@@ -304,7 +325,7 @@ impl Candidate {
             let got = m[column(k)]
                 .as_f64()
                 .ok_or_else(|| format!("无法估计指标 {k}"))?;
-            if job.best_effort {
+            if soft {
                 continue;
             }
             match op {
@@ -333,7 +354,7 @@ impl Candidate {
                 _ => return Err(format!("未知约束 {key}")),
             }
         }
-        if job.best_effort {
+        if soft {
             return Ok(());
         }
         for (key, limit) in [
@@ -439,6 +460,9 @@ impl Candidate {
             json!({"trial":self.trial,"rounds":self.rounds,"attempts":attempts,"solved":solved});
         if let Some(round) = self.replay.get("unrestricted_trial") {
             search["unrestricted_trial"] = round.clone();
+            if let Some(key) = self.replay.get("retained_bound") {
+                search["retained_bound"] = key.clone();
+            }
         } else if !self.replay.is_null() {
             search["replay"] = self.replay.clone();
         }

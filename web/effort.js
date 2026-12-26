@@ -57,10 +57,13 @@ export function effortHint({ effort, attempts }) {
   return attempts ? policy + "，最多 " + number.format(attempts) + " 轮" : policy;
 }
 
-export function stopMessage({ stop_reason, completed, stagnant }) {
+export function stopMessage({ stop_reason, completed, stagnant, solved, reason }) {
   if (stop_reason === "first") return "已找到可行布局";
-  if (stop_reason === "no_layout")
-    return "已尝试 " + number.format(completed) + " 轮，暂未找到可行布局";
+  if (stop_reason === "no_layout") {
+    const count = "已尝试 " + number.format(completed) + " 轮";
+    if (solved) return count + "，已保留最接近布局目标的完整方案";
+    return count + "，尚未完成布局" + (reason ? " · " + reason : "");
+  }
   if (stop_reason === "plateau")
     return stagnant
       ? "改进放缓，近 " + number.format(stagnant) + " 轮未找到更优布局"

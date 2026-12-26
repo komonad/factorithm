@@ -98,6 +98,7 @@ fn assembled_bounds_and_replay_are_whole_plant_constraints() {
         ("max_area", "area"),
     ] {
         let mut limited = source.clone();
+        limited["best_effort"] = json!(false);
         limited["constraints"][name] = json!(m[metric].as_u64().unwrap() - 1);
         assert!(crate::generate(&limited.to_string()).is_err(), "{name}");
     }

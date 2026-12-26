@@ -4,6 +4,7 @@ import {
   displayRate,
   element,
   icon,
+  layoutWarning,
   number,
   plannedMachines,
   quantity,
@@ -456,18 +457,6 @@ function current() {
   return result && (result.value.source === "import" || signature(draft) === result.signature);
 }
 
-function layoutWarning(violations) {
-  const names = { max_arms: "机械臂", max_cost: "造价", max_entities: "实体", max_input_belts: "输入带" };
-  const parts = violations.map(({ key, limit, actual }) => {
-    const field = bounds.find((f) => f.key === key);
-    const format = (n) => field?.percent ? number.format(n * 100) + "%" : number.format(n);
-    const op = key.startsWith("min_") ? "低于" : "超过";
-    const name = field?.label.replace(/^(最大|最低)|上限$/g, "") || names[key] || key;
-    return name + " " + format(actual) + "，" + op + "目标 " + format(limit);
-  });
-  return "未满足全部布局条件 · " + parts.join(" ｜ ");
-}
-
 function indicate() {
   const badge = $("origin");
   const stale = Boolean(result && !current());
@@ -480,7 +469,7 @@ function indicate() {
   const warning = $("layout-warning");
   warning.hidden = stale || !misses?.length || Boolean(redrawSession?.after);
   if (!warning.hidden) {
-    warning.textContent = layoutWarning(misses);
+    warning.textContent = layoutWarning(misses, bounds);
     if (result.value.metrics?.connected_supply < 1 - 1e-7)
       warning.textContent += " ｜ 已连通的供料线路可能无法满足目标产量";
   }
@@ -489,7 +478,7 @@ function indicate() {
   if (misses?.length && !stale) {
     badge.dataset.state = "changed";
     badge.textContent = "近似解";
-    badge.title = layoutWarning(misses);
+    badge.title = layoutWarning(misses, bounds);
     $("download-layout").hidden = false;
     return;
   }
@@ -1923,13 +1912,8 @@ async function solve(event) {
     else endSearch("已完成");
   } catch (err) {
     if (task !== request || task.signal.aborted) return;
-    const state = session.search.state;
     endSearch("搜索结束");
-    const message = err.message || "未能生成蓝图，请调整输入后重试。";
-    // Per-trial diagnostics and grouped counts are already visible in the search panel.
-    const summary =
-      !state.solved && state.reason && state.failures.length && message.startsWith("已搜索 ");
-    feedback(summary ? message.split("。", 1)[0] + "。" : message);
+    feedback(err.message || "未能生成蓝图，请检查输入配置。");
   }
 }
 

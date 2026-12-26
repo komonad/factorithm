@@ -563,7 +563,12 @@ pub fn regularize(input: &Value, radius: usize) -> Answer<Value> {
         layout["verified"] = json!(false);
     }
     if layout["metrics"]["bill"] == metrics["bill"] {
-        for k in ["cost_index", "cost_breakdown", "input_index"] {
+        for k in [
+            "cost_index",
+            "cost_breakdown",
+            "input_index",
+            "input_belt_minimum",
+        ] {
             if !layout["metrics"][k].is_null() {
                 metrics[k] = layout["metrics"][k].clone();
             }

@@ -185,6 +185,15 @@ pub(crate) fn layout_candidates(job: &Job, limit: usize) -> Answer<Vec<Plan>> {
     if limit == 0 {
         return Err("生产计划数量应为正整数".into());
     }
+    // A cap on raw belts affects equipment selection before geometry exists.
+    // Prefer a plan meeting the cap whenever the material system permits one.
+    if job.best_effort && job.constraints.contains_key("max_input_belts") {
+        let mut bounded = job.clone();
+        bounded.best_effort = false;
+        if let Ok(plans) = layout_candidates(&bounded, limit) {
+            return Ok(plans);
+        }
+    }
     let first = for_layout(job)?;
     if limit == 1 || job.equipment.is_empty() {
         return Ok(vec![first]);
