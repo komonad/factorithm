@@ -178,6 +178,11 @@ def generate(args, spec):
         "-o",
         dest,
     ]
+    if args.solver_worker:
+        worker = args.solver_worker.resolve(strict=True)
+        row["solver_worker"] = worker.name
+        row["worker_sha256"] = hashlib.sha256(worker.read_bytes()).hexdigest()
+        cmd.extend(("--solver-worker", worker))
     log = dest / "search.log"
     code, row["ms"] = process(cmd, log)
     progress = []
@@ -192,6 +197,12 @@ def generate(args, spec):
         trials = [p["adaptive"] for p in progress if "adaptive" in p]
         if trials:
             row.update(adaptive_stats(trials))
+            workers = [t["joint"]["worker"] for t in trials if t.get("joint", {}).get("worker")]
+            if workers:
+                row["backend"] = workers[0]["name"]
+                for field in ("sampled", "contributed", "invalid", "lowered"):
+                    row[f"worker_{field}"] = sum(w[field] for w in workers)
+                row["worker_errors"] = [w["error"] for w in workers if w.get("error")]
     row["exit"] = code
     if not code:
         assert len(progress) == job["attempts"]
@@ -298,6 +309,7 @@ def main():
     )
     parser.add_argument("run", type=Path)
     parser.add_argument("--exe", type=Path)
+    parser.add_argument("--solver-worker", type=Path, help="Trusted native placement worker")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--cases", nargs="+")
