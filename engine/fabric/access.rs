@@ -77,6 +77,9 @@ impl Contacts {
             }
         }
         for e in &b.entities {
+            if e.name == "recycler" {
+                fixed.insert(crate::recovery::ejection(e.pos, e.d));
+            }
             if e.name.ends_with("inserter") {
                 let n = if e.name == "long-handed-inserter" {
                     2

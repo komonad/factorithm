@@ -55,7 +55,15 @@ pub(crate) fn coverage_at(b: &Board, pos: P, side: i32) -> usize {
 }
 
 pub(crate) fn commissioned_capacity(b: &Board, op: &Process, pos: P) -> f64 {
-    let count = coverage_at(b, pos, data().machines[&op.machine].size);
+    let size = b.get(pos).map(|e| e.size);
+    let count = if let Some(d) = size.filter(|d| d.0 != d.1) {
+        let lo = pos - P(d.0 / 2, d.1 / 2);
+        rect(lo - P(4, 4), lo + d + P(4, 4))
+            .filter(|&p| b.get(p).is_some_and(|e| e.name == BEACON && e.pos == p))
+            .count()
+    } else {
+        coverage_at(b, pos, data().machines[&op.machine].size)
+    };
     op.capacity(count).min(transfer::limit(b, pos, op, true))
 }
 

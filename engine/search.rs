@@ -238,6 +238,18 @@ fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> 
             }
         }
     }
+    if result.metrics.get("connected_supply").is_none()
+        && job.recycle_overflow
+        && plan.fluid_void_s.is_empty()
+    {
+        if let Some(bound) = crate::inserters::dispatch(job, plan, || {
+            Ok(crate::placement::adaptive::supply::coverage(
+                &result.b, plan,
+            ))
+        })? {
+            result.metrics["connected_supply"] = json!(bound);
+        }
+    }
     let trimmed =
         !data().heating.contains(&plan.surface) && fabric::access::trim_tips(&mut result.b) > 0;
     let count = result.b.entities.len();

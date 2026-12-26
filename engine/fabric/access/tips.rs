@@ -6,6 +6,9 @@ use std::collections::VecDeque;
 fn occupied_contacts(b: &Board) -> BTreeSet<P> {
     let mut protected = BTreeSet::new();
     for e in &b.entities {
+        if e.name == "recycler" {
+            protected.insert(crate::recovery::ejection(e.pos, e.d));
+        }
         if e.name.ends_with("inserter") {
             let reach = if e.name == crate::inserters::LONG {
                 2

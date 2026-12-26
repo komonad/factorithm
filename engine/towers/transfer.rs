@@ -111,6 +111,10 @@ pub(super) fn limit(b: &Board, pos: P, op: &Process, commissioned: bool) -> f64 
             });
         }
     }
+    // A recycler ejects directly from its output inventory without a drop arm.
+    if machine.name == "recycler" {
+        return service(&input, &op.inputs, false);
+    }
     let adjustable = !commissioned && op.outputs.len() == 1;
     service(&input, &op.inputs, false).min(service(&output, &op.outputs, adjustable))
 }
