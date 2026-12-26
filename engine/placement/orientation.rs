@@ -80,6 +80,22 @@ pub(crate) fn reflect(block: &Block, top: bool, bottom: bool) -> Option<(Block, 
     Some((copy, before.left - after.left))
 }
 
+pub(super) fn can_reflect(b: &Block, top: bool, bottom: bool) -> bool {
+    let d = &b.details;
+    !(b.kind != "row"
+        || b.quarter_turns != 0
+        || d["centers"].as_array().is_none_or(|v| v.is_empty())
+        || d["switch"] == true
+        || (d["chain"].as_array().is_some_and(|v| !v.is_empty())
+            && d["bridge"].as_i64().is_none_or(|n| n <= 0)
+            && d["bridge"] != true)
+        || top && b.cell.inputs.is_empty()
+        || bottom
+            && (b.cell.outputs.is_empty()
+                || d.get("buffer").is_some()
+                || d.get("opposed").is_some()))
+}
+
 pub(super) fn choose(g: &mut Graph, order: &[usize], offsets: &mut [P], width: i32) -> Answer<()> {
     let paths = Topology::new(g)?.paths;
     let mut incident = vec![Vec::new(); g.blocks.len()];
@@ -92,24 +108,8 @@ pub(super) fn choose(g: &mut Graph, order: &[usize], offsets: &mut [P], width: i
     let mut alternatives = vec![Vec::new(); g.blocks.len()];
     for &i in order {
         let b = &g.blocks[i];
-        let d = &b.details;
-        if b.kind != "row"
-            || b.quarter_turns != 0
-            || d["centers"].as_array().is_none_or(|v| v.is_empty())
-            || d["switch"] == true
-            || (d["chain"].as_array().is_some_and(|v| !v.is_empty())
-                && d["bridge"].as_i64().is_none_or(|n| n <= 0)
-                && d["bridge"] != true)
-        {
-            continue;
-        }
         for (top, bottom) in [(true, false), (false, true), (true, true)] {
-            if top && b.cell.inputs.is_empty()
-                || bottom
-                    && (b.cell.outputs.is_empty()
-                        || d.get("buffer").is_some()
-                        || d.get("opposed").is_some())
-            {
+            if !can_reflect(b, top, bottom) {
                 continue;
             }
             if let Some(pair) = reflect(b, top, bottom) {

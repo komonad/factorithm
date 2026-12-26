@@ -53,6 +53,7 @@ const DESIGN: &[&str] = &[
     "return_lanes",
 ];
 const FLOOR: &[&str] = &[
+    "assignment",
     "contacts",
     "row_counts",
     "rotations",

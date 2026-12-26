@@ -182,7 +182,10 @@ impl Refinement {
             let variant = floor["tighten"].as_u64().map_or(0, |i| i as usize + 1);
             return (variant < super::compaction::STEPS).then_some(Self::Tighten { variant });
         }
-        if floor.get("rotations").is_some() || floor.get("sequence").is_some() {
+        if floor.get("rotations").is_some()
+            || floor.get("sequence").is_some()
+            || floor.get("assignment").is_some()
+        {
             // Block indices belong to one specific decomposition.
             return None;
         }

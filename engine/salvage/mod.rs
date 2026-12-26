@@ -19,7 +19,7 @@ mod shape;
 mod stacks;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod study;
-pub(crate) use layout::synthesize;
+pub(crate) use layout::{decision_floor, synthesize};
 pub(crate) use production::{sorting_conflict, validate};
 
 #[cfg(test)]

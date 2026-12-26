@@ -15,7 +15,7 @@ pub(in crate::placement) fn turnable(b: &Block) -> bool {
         && c.board.openings.is_empty()
 }
 
-fn quarter_turn(b: &mut Block) -> Answer<()> {
+pub(in crate::placement) fn quarter_turn(b: &mut Block) -> Answer<()> {
     let c = &mut b.cell;
     for center in c.services.iter_mut().flat_map(|s| &mut s.centers) {
         // Service indices use machine anchors. Even footprints have their anchor

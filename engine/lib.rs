@@ -33,6 +33,7 @@ mod report;
 mod router;
 mod salvage;
 mod search;
+mod solver;
 mod switching;
 mod synthesis;
 mod towers;

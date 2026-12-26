@@ -265,6 +265,16 @@ pub(super) fn evaluate(
             batch.submit(other);
         }
     }
+    if let Some((mut trace, other)) =
+        super::reopen::solve(job, plan, trial / plans.len(), batch.leader())
+    {
+        let previous = batch.leader().map(|v| v.metrics.clone());
+        batch.submit(other.and_then(&mut validate));
+        trace["improved"] = serde_json::json!(batch
+            .leader()
+            .is_some_and(|v| Some(&v.metrics) != previous.as_ref()));
+        adaptive.get_or_insert_with(|| serde_json::json!({}))["joint"] = trace;
+    }
     // Some floor builders apply the size target before they can route anything.
     // Reopen those placements without changing the production or equipment plan.
     if super::limits::active(job)

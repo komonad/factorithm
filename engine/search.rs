@@ -12,6 +12,7 @@ mod effort;
 mod limits;
 mod lines;
 mod parallel;
+mod reopen;
 mod round;
 mod schedule;
 mod selection;
@@ -272,6 +273,9 @@ fn assemble(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
 }
 
 fn assemble_rows(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
+    if job.floor.contains_key("assignment") {
+        return compact(job, plan, trial);
+    }
     if job.floor.get("contacts").is_some_and(|v| v == true) {
         return crate::pack::tracks::contacts::solve(job, plan, trial);
     }
@@ -493,12 +497,12 @@ fn compact(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     }
     let mut graph = crate::synthesis::lower(job, &demand, trial)?;
     if !joint {
-        let p = crate::placement::place(job, &demand, &graph, trial)?;
+        let p = crate::placement::place(job, &demand, &mut graph, trial)?;
         return complete(job, plan, trial, graph, p, joint);
     }
     crate::discharge::stage(&mut graph, job, &demand)?;
     crate::placement::adaptive::apply(job, &mut graph)?;
-    if job.floor.contains_key("crop") {
+    if job.floor.contains_key("crop") || job.floor.contains_key("assignment") {
         let p = crate::placement::layout(job, &demand, &mut graph, trial)?;
         return complete(job, plan, trial, graph, p, joint);
     }

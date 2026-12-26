@@ -1,7 +1,7 @@
 use super::*;
 use crate::board::{BEACON, E, N, S, STACK};
 use crate::synthesis::Block;
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[test]
 fn refitting_translates_only_production_cells_inside_the_declared_sheet() {
@@ -121,7 +121,7 @@ fn platform_strips_allow_contact_and_single_tile_lanes() {
 
 #[test]
 fn adjacent_rows_share_a_beacon_and_retain_all_routable_terminals() {
-    let (job, plan, g) = two_rows();
+    let (job, plan, mut g) = two_rows();
     let cells = g.blocks.iter().map(|b| b.cell.clone()).collect::<Vec<_>>();
     let Placement {
         mut b,
@@ -129,7 +129,7 @@ fn adjacent_rows_share_a_beacon_and_retain_all_routable_terminals() {
         links,
         offsets,
         rebalanced,
-    } = place(&job, &plan, &g, 0).unwrap();
+    } = place(&job, &plan, &mut g, 0).unwrap();
     assert!(!rebalanced);
     assert_eq!(links.len(), g.edges.len() + 1);
     assert_eq!(b.ports.len(), 2);
@@ -148,4 +148,47 @@ fn adjacent_rows_share_a_beacon_and_retain_all_routable_terminals() {
             assert!(b.get(P(x, y)).is_none_or(|e| e.external()));
         }
     }
+}
+
+#[test]
+fn assignment_round_trips_pose_and_rejects_foreign_or_repeated_units() {
+    let (job, plan, graph) = two_rows();
+    let floor = joint::prepare(&job, &plan, graph.clone(), 0, Sources::default()).unwrap();
+    let first = &floor.units[0];
+    let p = crate::solver::floor::Proposal {
+        size: floor.size,
+        changes: vec![crate::solver::floor::Move {
+            id: first.id,
+            code: 0,
+            at: first.at,
+        }],
+        cost: 0,
+    };
+    let raw = json!(joint::Assignment::encode(floor.size, &p));
+    let run = |v: Value| {
+        let mut job = job.clone();
+        job.floor.insert("assignment".into(), v);
+        joint::prepare(&job, &plan, graph.clone(), 0, Sources::default())
+    };
+    let restored = run(raw.clone()).unwrap();
+    assert_eq!(floor.size, restored.size);
+    assert!(restored
+        .units
+        .iter()
+        .zip(&floor.units)
+        .all(|(a, b)| a.id == b.id && a.at == b.at));
+    let site = &raw["sites"][0];
+    for sites in [
+        json!([site, site]),
+        json!([[2, 0, 2, 2]]),
+        json!([[0, 255, 2, 2]]),
+        json!([[1, 0, -1, 2]]),
+    ] {
+        let mut v = raw.clone();
+        v["sites"] = sites;
+        assert!(run(v).is_err());
+    }
+    let mut invalid = raw;
+    invalid["original"][1] = json!(0);
+    assert!(run(invalid).is_err());
 }

@@ -31,17 +31,23 @@ fn intake(b: &mut Board, plant: &Plant<'_>, fluid_row: i32, slots: &[i32]) -> An
     Ok(left)
 }
 
-fn assemble(
-    job: &Job,
-    plant: &mut Plant<'_>,
-    mut graph: crate::synthesis::Graph,
+struct Station {
+    placed: Plan,
+    top: i32,
+    sources: crate::placement::Sources,
+    clearance: i32,
+    fluid_row: i32,
+}
+
+fn station(
+    plant: &Plant<'_>,
+    graph: &mut crate::synthesis::Graph,
     trial: usize,
     lateral: bool,
-) -> Answer<Candidate> {
+) -> Answer<Station> {
     let demand = &plant.net.factory;
-    let producers = graph.blocks.len();
     let mut placed = demand.clone();
-    plant.processors(&mut graph, &mut placed.inputs_s)?;
+    plant.processors(graph, &mut placed.inputs_s)?;
     let top = 2;
     let mut sources = plant.sources();
     let lanes = sources.ports.values().map(Vec::len).sum::<usize>() as i32;
@@ -65,6 +71,30 @@ fn assemble(
             pin.p.1 += clearance - top - 1;
         }
     }
+    Ok(Station {
+        placed,
+        top,
+        sources,
+        clearance,
+        fluid_row,
+    })
+}
+
+fn assemble(
+    job: &Job,
+    plant: &mut Plant<'_>,
+    mut graph: crate::synthesis::Graph,
+    trial: usize,
+    lateral: bool,
+) -> Answer<Candidate> {
+    let producers = graph.blocks.len();
+    let Station {
+        placed,
+        top,
+        sources,
+        clearance,
+        fluid_row,
+    } = station(plant, &mut graph, trial, lateral)?;
     let mut p = crate::placement::open(job, &placed, &mut graph, trial, sources)?;
     let height = p.size.1 + top;
     let mut b = Board::default();
@@ -136,7 +166,11 @@ fn assemble(
     crate::search::finish(job, &plant.net.factory, trial, cells, draft, true)
 }
 
-pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
+fn assembly<'a>(
+    job: &Job,
+    plan: &'a Plan,
+    trial: usize,
+) -> Answer<(Job, crate::synthesis::Graph, Plant<'a>)> {
     let net = Network::new(plan)?;
     let mut local = job.clone();
     local.raw = Some(net.factory.inputs_s.keys().cloned().collect());
@@ -147,22 +181,47 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
     }
     let mut graph = crate::synthesis::unfed(&local, &net.factory, trial)?;
     crate::discharge::stage(&mut graph, &local, &net.factory)?;
-    let mut plant = Plant::new(job, net, &graph, trial)?;
+    let plant = Plant::new(job, net, &graph, trial)?;
+    Ok((local, graph, plant))
+}
+
+pub(crate) fn decision_floor(
+    job: &Job,
+    plan: &Plan,
+    trial: usize,
+    lateral: bool,
+) -> Answer<crate::solver::floor::Floor> {
+    let (local, mut graph, plant) = assembly(job, plan, trial)?;
+    let Station {
+        placed, sources, ..
+    } = station(&plant, &mut graph, trial, lateral)?;
+    crate::placement::joint::prepare(&local, &placed, graph, trial, sources)
+}
+
+pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
+    let (local, graph, mut plant) = assembly(job, plan, trial)?;
+    let fixed = job
+        .floor
+        .get("assignment")
+        .and_then(|v| v.get("lateral"))
+        .and_then(Value::as_bool);
+    let compare =
+        job.max_interface.is_some() || job.placement == crate::plan::PlacementMode::Adaptive;
     let mut result = loop {
-        // Both orientations use the same production graph and full material
-        // balance. Rank only after routing, powering and measuring each floor.
-        let side = (job.max_interface.is_some()
-            || job.placement == crate::plan::PlacementMode::Adaptive)
-            .then(|| assemble(&local, &mut plant, graph.clone(), trial, true));
-        let below = assemble(&local, &mut plant, graph.clone(), trial, false);
-        let measure = |mut c: Candidate| {
-            c.metrics = report::estimate(&c.b, job, plan, &Value::Null);
-            c
+        let mut build = |side| {
+            assemble(&local, &mut plant, graph.clone(), trial, side).map(|mut c| {
+                c.metrics = report::estimate(&c.b, job, plan, &Value::Null);
+                c
+            })
         };
-        let mut result = below.map(measure);
-        if let Some(side) = side {
-            result = crate::search::choose(job, plan, result, side.map(measure));
-        }
+        let result = match fixed {
+            Some(side) => build(side),
+            None if compare => {
+                let side = build(true);
+                crate::search::choose(job, plan, build(false), side)
+            }
+            None => build(false),
+        };
         match result {
             Ok(candidate) => break candidate,
             Err(reason) => {
@@ -190,6 +249,10 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
         };
         result.loads.as_array_mut().ok_or("缺少回收机的负载记录")?.push(json!({"recipe":p.recipe,"machines":machines,"capacity_s":capacity,"runs_s":p.runs_s,"fraction":p.runs_s/capacity}));
     }
-    result.replay = Value::Null;
+    result.replay = if job.floor.contains_key("assignment") {
+        crate::search::replay_settings(job, plan, trial, true)?
+    } else {
+        Value::Null
+    };
     Ok(result)
 }

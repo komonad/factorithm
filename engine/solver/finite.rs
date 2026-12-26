@@ -1,0 +1,374 @@
+//! A finite domain per decision. Costs on a pair are conditional on both
+//! choices. A missing support is a hard conflict, never a high score.
+use std::cmp::Reverse;
+
+pub(crate) const BLOCKED: i32 = i32::MAX;
+pub(crate) const WIDTH: usize = u64::BITS as usize;
+
+#[derive(Default, Clone)]
+pub(crate) struct Model {
+    domains: Vec<Vec<i32>>,
+    factors: Vec<Factor>,
+    // Both orientations of each relation carry support masks. The cost
+    // table has just one copy even when both variables have 64 options.
+    incident: Vec<Vec<Arc>>,
+}
+
+#[derive(Clone)]
+struct Factor {
+    ends: [usize; 2],
+    prices: Vec<i32>,
+    stride: usize,
+}
+
+#[derive(Clone)]
+struct Arc {
+    other: usize,
+    supports: Vec<u64>,
+    factor: usize,
+    reverse: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Solution {
+    pub cost: i64,
+    pub values: Vec<usize>,
+}
+
+#[derive(Default)]
+pub(crate) struct ResultSet {
+    pub ranked: Vec<Solution>,
+    pub visited: usize,
+    pub pruned: usize,
+    pub exhausted: bool,
+}
+
+fn bits(mut mask: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        if mask == 0 {
+            return None;
+        }
+        let i = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        Some(i)
+    })
+}
+
+impl Model {
+    pub fn variable(&mut self, unary: Vec<i32>) -> usize {
+        assert!(unary.len() <= WIDTH);
+        let index = self.domains.len();
+        self.domains.push(unary);
+        self.incident.push(Vec::new());
+        index
+    }
+
+    pub fn pair(&mut self, a: usize, b: usize, prices: Vec<i32>) {
+        assert_ne!(a, b);
+        let (w, h) = (self.domains[b].len(), self.domains[a].len());
+        assert_eq!(prices.len(), w * h);
+        if prices.iter().all(|&v| v == 0) {
+            return;
+        }
+        let mut rows = vec![0; h];
+        let mut cols = vec![0; w];
+        for (i, row) in rows.iter_mut().enumerate() {
+            for (j, col) in cols.iter_mut().enumerate() {
+                if prices[i * w + j] != BLOCKED {
+                    *row |= 1 << j;
+                    *col |= 1 << i;
+                }
+            }
+        }
+        let factor = self.factors.len();
+        self.factors.push(Factor {
+            ends: [a, b],
+            prices,
+            stride: w,
+        });
+        self.incident[a].push(Arc {
+            other: b,
+            supports: rows,
+            factor,
+            reverse: false,
+        });
+        self.incident[b].push(Arc {
+            other: a,
+            supports: cols,
+            factor,
+            reverse: true,
+        });
+    }
+
+    fn masks(&self) -> Vec<u64> {
+        self.domains
+            .iter()
+            .map(|v| {
+                v.iter()
+                    .enumerate()
+                    .filter(|(_, c)| **c != BLOCKED)
+                    .fold(0, |m, (i, _)| m | (1u64 << i))
+            })
+            .collect()
+    }
+
+    pub fn solve(&self, count: usize, budget: usize) -> ResultSet {
+        let mut state = State {
+            model: self,
+            masks: self.masks(),
+            trail: Vec::new(),
+            queue: Vec::new(),
+            pending: vec![false; self.domains.len()],
+            count,
+            budget,
+            result: ResultSet {
+                exhausted: true,
+                ..Default::default()
+            },
+        };
+        if count == 0 || state.masks.contains(&0) {
+            return state.result;
+        }
+        for i in 0..self.domains.len() {
+            state.push(i);
+        }
+        state.branch();
+        state.result
+    }
+}
+
+struct State<'a> {
+    model: &'a Model,
+    masks: Vec<u64>,
+    trail: Vec<(usize, u64)>,
+    queue: Vec<usize>,
+    pending: Vec<bool>,
+    count: usize,
+    budget: usize,
+    result: ResultSet,
+}
+
+impl State<'_> {
+    fn push(&mut self, i: usize) {
+        if !std::mem::replace(&mut self.pending[i], true) {
+            self.queue.push(i);
+        }
+    }
+
+    fn narrow(&mut self, i: usize, domain: u64) {
+        self.trail
+            .push((i, std::mem::replace(&mut self.masks[i], domain)));
+        self.push(i);
+    }
+
+    fn restore(&mut self, top: usize) {
+        for (i, mask) in self.trail.drain(top..).rev() {
+            self.masks[i] = mask;
+        }
+        for i in self.queue.drain(..) {
+            self.pending[i] = false;
+        }
+    }
+
+    fn propagate(&mut self) -> bool {
+        while let Some(i) = self.queue.pop() {
+            self.pending[i] = false;
+            for edge in &self.model.incident[i] {
+                let old = self.masks[edge.other];
+                let mut support = 0;
+                for x in bits(self.masks[i]) {
+                    support |= edge.supports[x];
+                    if support & old == old {
+                        break;
+                    }
+                }
+                let valid = old & support;
+                if valid == 0 {
+                    return false;
+                }
+                if old != valid {
+                    self.narrow(edge.other, valid);
+                }
+            }
+        }
+        true
+    }
+
+    // Charge each factor once, to its endpoint with the smaller domain.
+    // Conditional minima over the other endpoint are admissible even if
+    // the minimizers of two different factors cannot coexist.
+    fn choices(&self, i: usize, cost: &mut [i64; WIDTH]) {
+        let dim = (self.masks[i].count_ones(), i);
+        for x in bits(self.masks[i]) {
+            cost[x] = i64::from(self.model.domains[i][x]);
+        }
+        for arc in &self.model.incident[i] {
+            let j = arc.other;
+            if dim > (self.masks[j].count_ones(), j) {
+                continue;
+            }
+            let f = &self.model.factors[arc.factor];
+            debug_assert_eq!(f.ends[usize::from(arc.reverse)], i);
+            for x in bits(self.masks[i]) {
+                let (offset, step) = if arc.reverse {
+                    (x, f.stride)
+                } else {
+                    (x * f.stride, 1)
+                };
+                let min = bits(self.masks[j] & arc.supports[x])
+                    .map(|y| f.prices[offset + step * y])
+                    .min()
+                    .unwrap();
+                cost[x] += i64::from(min);
+            }
+        }
+    }
+
+    fn branch(&mut self) {
+        if self.result.visited >= self.budget {
+            self.result.exhausted = false;
+            return;
+        }
+        self.result.visited += 1;
+        if !self.propagate() {
+            self.result.pruned += 1;
+            return;
+        }
+        let mut next = None;
+        let mut bound = 0i64;
+        let mut cost = [0; WIDTH];
+        for (i, &mask) in self.masks.iter().enumerate() {
+            self.choices(i, &mut cost);
+            bound += bits(mask).map(|x| cost[x]).min().unwrap();
+            let rank = (mask.count_ones(), Reverse(self.model.incident[i].len()), i);
+            if rank.0 > 1 && next.is_none_or(|v| rank < v) {
+                next = Some(rank);
+            }
+        }
+        let ranked = &mut self.result.ranked;
+        if ranked.len() == self.count && bound > ranked[self.count - 1].cost {
+            self.result.pruned += 1;
+            return;
+        }
+        let Some((_, _, i)) = next else {
+            let solution = Solution {
+                cost: bound,
+                values: self
+                    .masks
+                    .iter()
+                    .map(|m| m.trailing_zeros() as usize)
+                    .collect(),
+            };
+            let at = ranked.partition_point(|s| s < &solution);
+            if at < self.count {
+                ranked.insert(at, solution);
+                ranked.truncate(self.count);
+            }
+            return;
+        };
+        self.choices(i, &mut cost);
+        let mut order = bits(self.masks[i]).collect::<Vec<_>>();
+        order.sort_unstable_by_key(|&x| (cost[x], x));
+        let top = self.trail.len();
+        for x in order {
+            self.narrow(i, 1 << x);
+            self.branch();
+            self.restore(top);
+            if !self.result.exhausted {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn empty_domain_and_last_bit() {
+        let mut m = Model::default();
+        let a = m.variable(vec![0; 64]);
+        let b = m.variable(vec![2]);
+        let mut support = vec![BLOCKED; 64];
+        support[63] = 4;
+        m.pair(a, b, support);
+        let r = m.solve(3, 1);
+        assert!(r.exhausted);
+        assert_eq!(
+            r.ranked,
+            [Solution {
+                cost: 6,
+                values: vec![63, 0]
+            }]
+        );
+        m.variable(vec![]);
+        assert!(m.solve(1, 3).ranked.is_empty());
+    }
+    #[test]
+    fn a_budget_is_not_an_infeasibility_proof() {
+        let mut m = Model::default();
+        for _ in 0..5 {
+            m.variable(vec![0, 0]);
+        }
+        let r = m.solve(1, 1);
+        assert!(r.ranked.is_empty() && !r.exhausted);
+        let r = m.solve(1, 6);
+        assert_eq!(r.ranked[0].values, vec![0; 5]);
+        assert!(!r.exhausted);
+    }
+    #[test]
+    fn top_k_matches_exhaustive_search_with_negative_prices_and_conflicts() {
+        let mut seed = 27u32;
+        let mut price = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            if seed.is_multiple_of(7) {
+                BLOCKED
+            } else {
+                (seed % 41) as i32 - 18
+            }
+        };
+        for _ in 0..160 {
+            let mut m = Model::default();
+            for n in [3, 4, 2, 5, 2] {
+                m.variable((0..n).map(|_| price()).collect());
+            }
+            for (a, b) in [(4, 1), (0, 1), (2, 3), (3, 1), (4, 3), (0, 2), (4, 1)] {
+                let n = m.domains[a].len() * m.domains[b].len();
+                m.pair(a, b, (0..n).map(|_| price()).collect());
+            }
+            let mut exact = Vec::new();
+            for mut index in 0..240 {
+                let values = m
+                    .domains
+                    .iter()
+                    .map(|d| {
+                        let v = index % d.len();
+                        index /= d.len();
+                        v
+                    })
+                    .collect::<Vec<_>>();
+                let prices = m
+                    .domains
+                    .iter()
+                    .zip(&values)
+                    .map(|(d, &x)| d[x])
+                    .chain(m.factors.iter().map(|f| {
+                        let [a, b] = f.ends;
+                        f.prices[values[a] * f.stride + values[b]]
+                    }))
+                    .collect::<Vec<_>>();
+                if !prices.contains(&BLOCKED) {
+                    exact.push(Solution {
+                        cost: prices.into_iter().map(i64::from).sum(),
+                        values,
+                    });
+                }
+            }
+            exact.sort();
+            exact.truncate(6);
+            let result = m.solve(6, usize::MAX);
+            assert!(result.exhausted);
+            assert_eq!(result.ranked, exact);
+        }
+    }
+}

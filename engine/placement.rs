@@ -23,6 +23,7 @@ pub(crate) mod explore;
 mod feeds;
 mod fluids;
 mod jitter;
+pub(crate) mod joint;
 mod junction;
 mod manifold;
 pub(crate) mod orientation;
@@ -194,10 +195,14 @@ fn pin(cells: &[Cell], offsets: &[P], e: Endpoint, source: bool) -> Pin {
     flows[e.port].pin.shift(offsets[e.owner])
 }
 
-pub(crate) fn place(job: &Job, plan: &Plan, g: &Graph, trial: usize) -> Answer<Placement> {
+pub(crate) fn place(job: &Job, plan: &Plan, g: &mut Graph, trial: usize) -> Answer<Placement> {
     let settings = Settings::new(job, plan, g, trial)?;
     let topology = Topology::new(g)?;
-    let (size, mut offsets) = strips::arrange(job, plan, &topology, &settings)?;
+    let (mut size, mut offsets) = strips::arrange(job, plan, &topology, &settings)?;
+    if let Some(value) = job.floor.get("assignment") {
+        joint::apply(g, &mut size, &mut offsets, value)?;
+    }
+    let topology = Topology::new(g)?;
     let mut cells = g.blocks.iter().map(|b| b.cell.clone()).collect::<Vec<_>>();
     let mut b = Board::default();
     for &id in &topology.shelves {
@@ -428,14 +433,7 @@ pub(crate) fn open(
     trial: usize,
     supplies: Sources,
 ) -> Answer<Placement> {
-    let mut f = Settings::new(job, plan, g, trial)?;
-    if supplies.lateral && trial % 3 != 2 {
-        f.gap = setting(job, "gap", 1)?;
-        f.aisle = setting(job, "aisle", 2)?;
-        f.border = setting(job, "border", 1)?;
-    }
-    f.supplies = supplies;
-    f.intake = setting(job, "intake", 0.)?;
+    let f = joint::open_settings(job, plan, g, trial, supplies)?;
     let frame = Outline::frame(job, plan, g, &f)?;
     mount_cells(job, plan, g, &frame, f)
 }
@@ -530,13 +528,19 @@ fn mount_cells(
     };
 
     let (mut size, mut offsets) = frame.arrange(job, plan, g, &f)?;
+    if let Some(value) = job.floor.get("assignment") {
+        joint::apply(g, &mut size, &mut offsets, value)?;
+    }
     let mut t = Topology::new(g)?;
     t.shelves.clone_from(&frame.order);
     let mut b = Board::default();
     for &id in &t.shelves {
         append(&mut b, &g.blocks[id].cell.board, offsets[id])?;
     }
-    if (f.crop != [0; 4] || job.floor.contains_key("refit") || job.floor.contains_key("tighten"))
+    if (f.crop != [0; 4]
+        || job.floor.contains_key("refit")
+        || job.floor.contains_key("tighten")
+        || job.floor.contains_key("assignment"))
         && b.occ
             .keys()
             .chain(&b.reserved)
