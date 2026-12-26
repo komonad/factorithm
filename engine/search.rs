@@ -150,7 +150,7 @@ fn build_variants(
             None => first,
         };
     }
-    let result = crate::inserters::supply(plan, || {
+    let result = crate::inserters::dispatch(job, plan, || {
         if matches!(plan.processes.as_slice(), [op] if op.recipe==crate::catalyst::RECIPE) {
             return crate::catalyst::build(job, plan, variant(job, trial)?);
         }

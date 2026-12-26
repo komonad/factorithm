@@ -42,6 +42,13 @@ pub(super) fn place(
     for &a in &graph.supply {
         bus.add(graph.source(a).clone(), p.offsets[a.owner], true);
     }
+    let mut reserved = p
+        .links
+        .iter()
+        .flat_map(|l| [l.from.next(), l.to.before()])
+        .chain(bus.sinks.values().flatten().map(|v| v.pin.before()))
+        .chain(bus.sources.values().flatten().map(|v| v.pin.next()))
+        .collect::<std::collections::BTreeSet<_>>();
     let n = plant.net.input_belts();
     let amount = plant.net.root.runs_s / f64::from(n);
     let mut sinks = bus
@@ -53,8 +60,12 @@ pub(super) fn place(
         .collect::<Vec<_>>();
     sinks.sort_by_key(|q| q.1);
     for i in 0..n {
-        let y = sinks[((i * 2 + 1) as usize * sinks.len()) / (2 * n as usize)].1;
-        let at = inlet(&p, y, false)?;
+        let end = (i * 2 + 1) as usize * sinks.len();
+        let (lo, hi) = ((end - 1) / (2 * n as usize), end / (2 * n as usize));
+        let y = (sinks[lo].1 + sinks[hi].1) / 2;
+        let direct = (sinks.len() == n as usize).then(|| sinks[i as usize]);
+        let at = inlet(&p, y, false, &reserved, direct)?;
+        reserved.insert(at.step(E, 1));
         p.b.port(at, feed, false)?;
         p.b.feeder_load.insert(at, amount);
         bus.add(Flow::new(feed, amount, at, E), P::default(), true);
@@ -65,7 +76,7 @@ pub(super) fn place(
                 .get(item)
                 .and_then(|ps| ps.iter().min_by_key(|q| q.0))
                 .map_or(p.size.1 / 2, |q| q.1);
-        let at = inlet(&p, target, true)?;
+        let at = inlet(&p, target, true, &reserved, None)?;
         p.b.port(at, item, false)?;
         p.b.pipe(at.step(E, 1), item)?;
     }
@@ -74,7 +85,13 @@ pub(super) fn place(
     Ok((graph, p, P::default()))
 }
 
-fn inlet(p: &Placement, y: i32, liquid: bool) -> Answer<P> {
+fn inlet(
+    p: &Placement,
+    y: i32,
+    liquid: bool,
+    reserved: &std::collections::BTreeSet<P>,
+    direct: Option<P>,
+) -> Answer<P> {
     let free = |q| p.b.get(q).is_none() && !p.b.reserved.contains(&q);
     (0..p.size.1)
         .map(|t| P(0, t))
@@ -82,6 +99,7 @@ fn inlet(p: &Placement, y: i32, liquid: bool) -> Answer<P> {
             let mouth = at.step(E, 1);
             free(at)
                 && free(mouth)
+                && (!reserved.contains(&mouth) || direct == Some(mouth.step(E, 1)))
                 && (!liquid
                     || mouth
                         .neighbors()

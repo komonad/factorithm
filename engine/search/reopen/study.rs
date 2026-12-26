@@ -42,7 +42,7 @@ pub fn survey(request: &str) -> Answer<String> {
         .unwrap_or_default()
         .min(u32::MAX as u64) as usize;
     let count = req["count"].as_u64().unwrap_or(4).min(128) as usize;
-    job.inserters.scope(||job.quality.build(job.modules,||crate::inserters::supply(&plan,||{
+    job.inserters.scope(||job.quality.build(job.modules,||crate::inserters::dispatch(&job,&plan,||{
         let model=problem(&job,&plan,round,None)?;
         let mut stats=Stats::default();
         let f=&model.floor;

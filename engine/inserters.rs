@@ -17,7 +17,7 @@ pub(crate) use allowed::{allowed, hand_capacity, Allowed};
 pub(crate) use commission::fit;
 pub(crate) use commission::stagger;
 pub(crate) use long::shorten;
-pub(crate) use supply::{belt, output, pickup, speed, stacked, supply, tiers};
+pub(crate) use supply::{belt, dispatch, output, pickup, speed, stacked, supply, tiers};
 
 pub(crate) const LONG: &str = "long-handed-inserter";
 

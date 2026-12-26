@@ -327,8 +327,9 @@ pub(super) fn solve(
             .unwrap_or_else(|| "当前候选域内没有可重排的生产单元".into()))
     };
     let result = job.inserters.scope(|| {
-        job.quality
-            .build(job.modules, || crate::inserters::supply(plan, &mut run))
+        job.quality.build(job.modules, || {
+            crate::inserters::dispatch(job, plan, &mut run)
+        })
     });
     let s = survey.stats;
     trace["problems"] = json!(s.domains);

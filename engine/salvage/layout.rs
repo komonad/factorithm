@@ -318,7 +318,7 @@ fn realize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
 /// topology, whose actual production contracts travel with its machines.
 pub(crate) fn estimate(job: &Job, plan: &Plan) -> Answer<Value> {
     let job = &*job.for_surface(&plan.surface);
-    job.inserters.scope(||job.quality.build(job.modules,||crate::inserters::supply(plan,||{
+    job.inserters.scope(||job.quality.build(job.modules,||crate::inserters::dispatch(job,plan,||{
         let trial=job.floor.get("variant").and_then(Value::as_u64).unwrap_or_default() as usize;
         let detached=crate::placement::joint::free(job);
         let (_,mut graph,plant)=assembly(job,plan,trial,detached)?;
