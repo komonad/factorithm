@@ -51,3 +51,23 @@ factorithm generate examples/fulgora-scrap.json --solver-worker research/constra
 通信使用每行一个 JSON 对象。子进程先写出 `{"version":1,"name":"..."}`。每个请求包含 `seed`、`blocked`、`unary`、`pairs` 和 `hints`。二元关系 `[i,j,weights]` 中选项 `a,b` 对应的代价下标为 `a*len(unary[j])+b`，等于 `blocked` 表示禁止。回复形如 `{"solutions":[[0,1,0]],"sampled":128}`，索引从零开始。每个请求等待上限为 60 秒，响应小于 4 MiB。错误与超时保留原生候选。
 
 `--progress` 的 `adaptive.joint.worker` 记录后端报告的采样数、通过核对的新增候选数、非法数和降低估算代价的子问题数。不同后端的采样单位不同。最终效果以实际蓝图和游戏取货记录为准。研究工具 `cargo run --release --example floor-model -- --survey` 逐行接收 `{"job":{...},"trial":0,"count":4}`，输出生产单元可选姿态、局部布局、端点、预布线冲突和插件塔覆盖。
+
+## 分拣供料对照
+
+`recovery_sweep.py` 固定原始任务与种子，改变 `surplus_strategy`，逐项调用 `plan`、`generate` 和 `validate`。每个进程使用独立的游戏测试目录。生成失败的项目保留错误信息，测试进程异常或缺少测量文件时终止统计。
+
+```powershell
+python research/constraints/recovery_sweep.py examples/fulgora-scrap.json output/recovery-pairs --exe target/release/factorithm.exe --seeds (1..14) --workers 3
+```
+
+`manifest.json` 记录可执行文件的摘要和测试条件。每项保留公开输入、求解进度、预排方案、蓝图、游戏记录和计数。汇总中的 `passed` 只要求游戏交付通过，`delivered_with_planned_manufacturing` 还要求预排方案与实际工序、供料、回收机数量一致，且每台余料组装机在测量窗口内至少完成一次制造。
+
+提交 `fa322cf`，Factorio 2.1.28，每个种子一轮，预热 1,800 秒，测量 600 秒。下表包含全部 42 项。
+
+| 余料策略 | 布线成功 | 取货达标 | 达标且制造方案全部开工并匹配 |
+| --- | --- | --- | --- |
+| direct | 12/14 | 10/14 | 无制造工序 |
+| auto | 14/14 | 12/14 | 9/14 |
+| manufacture | 11/14 | 9/14 | 9/14 |
+
+种子 2、3、5、6、9、10、14 同时满足直接回收达标、自动方案达标且制造计划匹配。七对的混合回收机均从 284 台减至 264 台，专用回收机均为 70 台。自动方案使用 10 台余料组装机。自动减直接的面积差中位数为 0，管带长度差中位数为 −12，七对长度差合计为 +25。种子 5 的自动蓝图摘要为 `c7f4f226c2b658d783b8a9bef60d9ecdbb4d6b68abc71868676af029e51f4106`。两组均取满 288,000 个电磁科技包，面积均为 23,220，管带长度分别为 10,288 和 10,416。种子 1、7、11 的自动方案交货达标，采用了不同的分拣组合，存在未开工的组装机。
