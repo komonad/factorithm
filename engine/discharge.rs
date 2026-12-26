@@ -287,6 +287,8 @@ mod priority;
 #[cfg(not(target_arch = "wasm32"))]
 mod replay;
 #[cfg(not(target_arch = "wasm32"))]
+mod stall;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use replay::repair;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

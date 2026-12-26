@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 #[serde(untagged)]
 enum Change {
     Priority(Priority),
+    Pickup(stall::Pickup),
     Feed {
         product: String,
         drop: [i32; 2],
@@ -22,6 +23,7 @@ impl Change {
     fn apply(&self, b: &mut Board) -> Answer<()> {
         match self {
             Self::Priority(p) => p.apply(b),
+            Self::Pickup(p) => p.apply(b),
             Self::Feed {
                 product,
                 drop,
@@ -233,7 +235,11 @@ pub(crate) fn repair(b: &mut Board, previous: &Value, feedback: &Value) -> Answe
             failures.insert(name.into());
         }
     }
-    if let Some(change) = priority::choose(b, case, &failures) {
+    if let Some(change) = stall::choose(b, case, feedback["seconds"].as_u64().unwrap_or(0))
+        .filter(|_| !failures.is_empty())
+    {
+        changes.push(Change::Pickup(change));
+    } else if let Some(change) = priority::choose(b, case, &failures) {
         changes.push(Change::Priority(change));
     } else {
         changes.extend(feeds);
@@ -248,6 +254,8 @@ pub(crate) fn repair(b: &mut Board, previous: &Value, feedback: &Value) -> Answe
         "side-feed"
     } else if changes.iter().all(|v| matches!(v, Change::Priority(_))) {
         "priority"
+    } else if changes.iter().all(|v| matches!(v, Change::Pickup(_))) {
+        "terminal-pickup"
     } else {
         "combined"
     };
