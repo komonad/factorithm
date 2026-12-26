@@ -123,13 +123,14 @@ pub(crate) fn control<'a>(raw: impl IntoIterator<Item = &'a Value>) -> &'static 
     static LIQUIDS: OnceLock<String> = OnceLock::new();
     static GRADED: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
     static MODULES: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
-    static EXTENSIONS: [[[OnceLock<String>; 3]; 3]; 18] =
-        [const { [const { [const { OnceLock::new() }; 3] }; 3] }; 18];
+    static EXTENSIONS: [[[OnceLock<String>; 3]; 3]; 30] =
+        [const { [const { [const { OnceLock::new() }; 3] }; 3] }; 30];
     let mut platform = false;
     let mut ground_supply = false;
     let mut meters = false;
     let mut recovery = false;
     let mut reclaim = false;
+    let mut direct = false;
     let mut fuel = false;
     let mut liquids = false;
     let mut graded = false;
@@ -141,6 +142,9 @@ pub(crate) fn control<'a>(raw: impl IntoIterator<Item = &'a Value>) -> &'static 
             .as_array()
             .is_some_and(|v| v.iter().any(|sink| sink["belt"].is_string()));
         recovery |= s["recovery"].is_object();
+        direct |= s["recovery"]["machines"]
+            .as_array()
+            .is_some_and(|machines| machines.iter().any(|m| m["receiver"].is_array()));
         reclaim |= s["recovery"]["machines"]
             .as_array()
             .is_some_and(|machines| machines.iter().any(|m| m["arms"].is_array()));
@@ -172,10 +176,10 @@ pub(crate) fn control<'a>(raw: impl IntoIterator<Item = &'a Value>) -> &'static 
     } else {
         (0, source)
     };
-    // Each power and recovery extension has three states, including off.
+    // Three power modes and five recovery modes, including off.
     let power = usize::from(platform) + usize::from(ground_supply);
-    let recycling = usize::from(recovery) + usize::from(reclaim);
-    let mask = power + 3 * recycling + 9 * usize::from(meters);
+    let recycling = usize::from(recovery) + usize::from(reclaim) + 2 * usize::from(direct);
+    let mask = power + 3 * recycling + 15 * usize::from(meters);
     if mask == 0 {
         return script;
     }
@@ -207,6 +211,9 @@ pub(crate) fn control<'a>(raw: impl IntoIterator<Item = &'a Value>) -> &'static 
             src = super::recovery::control(src);
             if reclaim {
                 src = super::recovery::with_return_chests(src);
+            }
+            if direct {
+                src = super::recovery::with_direct(src);
             }
         }
         src

@@ -412,8 +412,13 @@ impl Layout {
         let n = self.bank.pairs as usize;
         let arms = self.bank.arms as usize;
         let mut machines = 2 * n;
-        let mut hands = n * (arms + 2);
-        let mut wires = n * (arms + 1);
+        let transfers = self.bank.pose.transfer.iter().flatten().count();
+        let mut hands = n * (arms + transfers);
+        let mut wires = if transfers == 0 {
+            0
+        } else {
+            n * (arms + transfers - 1)
+        };
         let mut modules = n * self.bank.slots.iter().sum::<usize>();
         for unit in &self.stages {
             machines += 1 + usize::from(!unit.returns_to_belt());

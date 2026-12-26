@@ -55,6 +55,7 @@ const DESIGN: &[&str] = &[
 const FLOOR: &[&str] = &[
     "assignment",
     "recovery_supply",
+    "recovery_links",
     "contacts",
     "row_counts",
     "rotations",
@@ -737,6 +738,16 @@ impl Job {
     }
 
     fn validate(&mut self, site: bool) -> Answer<()> {
+        if self.floor.get("recovery_links").is_some_and(|v| {
+            !matches!(
+                v.as_str(),
+                Some("buffered" | "shallow" | "narrow" | "inlet" | "return")
+            )
+        }) {
+            return Err(
+                "floor.recovery_links 需要 buffered、shallow、narrow、inlet 或 return".into(),
+            );
+        }
         if self.floor.get("recovery_supply").is_some_and(|v| {
             !matches!(
                 v.as_str(),

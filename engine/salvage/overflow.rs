@@ -1,5 +1,5 @@
-//! Two recyclers pass material through chests. A mixed return can
-//! wait in a chest while the other furnace finishes a different ingredient.
+//! A direct recycler link shares the receiving input slot. Multi-product
+//! paths need an independent place to drain at least one side of the loop.
 
 use crate::board::{modules, Board, BULK, E, N, P, S, W};
 use crate::catalog::Rates;
@@ -48,7 +48,7 @@ pub(super) fn pitch_for_branch(minimum: i32, branch: usize) -> i32 {
     pitches[branch % pitches.len()]
 }
 
-/// Input rates at each machine, including every return across the two chests.
+/// Input rates at each machine, including every pass through the loop.
 fn expand(
     job: &Job,
     item: &str,
@@ -157,6 +157,41 @@ impl<'a> Returns<'a> {
 }
 
 impl Bank {
+    fn contact(job: &Job, stages: &[Rates; 2], arms: i32, depth: i32, gaps: i32) -> &'static Pair {
+        let mode = job
+            .floor
+            .get("recovery_links")
+            .and_then(|v| v.as_str())
+            .unwrap_or("buffered");
+        if gaps > 0 || mode == "buffered" {
+            return buffered(arms, depth);
+        }
+        // A single ingredient can still produce several incompatible items.
+        // Inspect the transitive closure, including returns of the other machine.
+        // Random outputs can have zero guaranteed yield.
+        let split = stages
+            .iter()
+            .flat_map(|s| s.keys())
+            .any(|k| job.rules().recipes[&format!("{k}-recycling")].outputs.len() > 1);
+        let input_bin = mode == "return";
+        let links = if split {
+            [input_bin, !input_bin]
+        } else {
+            [false, false]
+        };
+        catalog()
+            .iter()
+            .filter(|p| p.face >= arms && p.transfer.map(|v| v.is_some()) == links)
+            .min_by_key(|p| {
+                if mode == "narrow" {
+                    (p.size.0, p.size.1)
+                } else {
+                    (p.size.1, p.size.0)
+                }
+            })
+            .unwrap_or_else(|| buffered(arms, depth))
+    }
+
     #[cfg(test)]
     fn plan(rates: &Rates, job: &Job) -> Answer<Self> {
         Self::for_belt(rates, job, false)
@@ -331,7 +366,7 @@ impl Bank {
             BEACON_COLUMN
         };
         Ok(Self {
-            pose: buffered(arms, depth),
+            pose: Self::contact(job, &stages, arms, depth, gaps),
             pairs,
             arms,
             gaps,
@@ -390,7 +425,7 @@ impl Bank {
         // A half turn preserves the left-side ejection point. An even-sized
         // machine has an integer center, a single tile a half-integer center.
         let turn = |d| if upper { d ^ 2 } else { d };
-        let mut bins = [0; 2];
+        let mut bins = [None; 2];
         for (i, &(P(x, y), d)) in self.pose.machines.iter().enumerate() {
             let p = base
                 + if upper {
@@ -399,15 +434,17 @@ impl Bank {
                     P(x, y)
                 };
             let bin = ejection(p, turn(d));
-            let dir = turn(self.pose.transfer[i].ok_or("混料回收需要缓存箱")?);
-            let arm = bin.step(dir, 1);
             let attrs = if self.slots[i] == 0 {
                 json!({})
             } else {
                 json!({"items":modules(0, self.slots[i], 4)})
             };
             b.add(RECYCLER, p, turn(d), attrs)?;
-            bins[i] = b.add(BIN, bin, N, json!({}))?;
+            let Some(dir) = self.pose.transfer[i].map(turn) else {
+                continue;
+            };
+            let arm = bin.step(dir, 1);
+            bins[i] = Some(b.add(BIN, bin, N, json!({}))?);
             b.add(BULK, arm, dir ^ 2, json!({}))?;
             for (k, &q) in &self.stages[1 - i] {
                 if i == 1 && q <= feed.get(k).copied().unwrap_or(0.) {
@@ -417,25 +454,35 @@ impl Bank {
                 b.tag(arm, k);
             }
         }
-        // Stop only the belt pickups when either chest accumulates material.
-        // The two return arms must remain live while the circuit drains.
-        let gate = json!({"control_behavior":{"circuit_enabled":true,"circuit_condition":{
-            "first_signal":{"type":"virtual","name":"signal-everything"},
-            "comparator":"<","constant":80
-        }}});
+        // Only fresh pickups stop while a buffer drains.
+        let controlled = bins.iter().any(Option::is_some);
+        let gate = if controlled {
+            json!({"control_behavior":{"circuit_enabled":true,"circuit_condition":{
+                "first_signal":{"type":"virtual","name":"signal-everything"},
+                "comparator":"<","constant":80
+            }}})
+        } else {
+            json!({})
+        };
         let mut prev = bins[1];
         for x in self.pickups(upper) {
             let arm = base + P(x, if upper { -1 } else { 1 });
             let id = b.add(BULK, arm, turn(N), gate.clone())?;
-            b.wire(prev, id, 1);
-            prev = id;
+            if let Some(from) = prev {
+                b.wire(from, id, 1);
+            }
+            if controlled {
+                prev = Some(id);
+            }
             for (k, &q) in feed {
                 if q > 0. {
                     b.tag(arm, k);
                 }
             }
         }
-        b.wire(prev, bins[0], 1);
+        if let (Some(from), Some(to)) = (prev, bins[0]) {
+            b.wire(from, to, 1);
+        }
         Ok(())
     }
 }
@@ -530,6 +577,49 @@ fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fractional_outputs_break_unbuffered_cycles() -> Answer<()> {
+        for strategy in ["narrow", "shallow", "return"] {
+            let job = Job::parse(
+                &json!({"surface":"fulgora","beacons":false,
+                "floor":{"recovery_links":strategy}})
+                .to_string(),
+            )?;
+            for (item, links) in [
+                ("solid-fuel", 2),
+                ("electronic-circuit", 1),
+                ("low-density-structure", 1),
+            ] {
+                let rates = Rates::from([(item.to_owned(), 0.2)]);
+                let bank = Bank::for_belt(&rates, &job, true)?;
+                assert_eq!(
+                    bank.pose.transfer.iter().filter(|d| d.is_none()).count(),
+                    links
+                );
+                for upper in [true, false] {
+                    let mut b = Board::default();
+                    bank.pair(&mut b, P(0, 0), upper, &rates)?;
+                    let direct = b
+                        .entities
+                        .iter()
+                        .filter(|e| e.name == RECYCLER)
+                        .filter(|e| {
+                            b.get(ejection(e.pos, e.d))
+                                .is_some_and(|next| next.name == RECYCLER)
+                        })
+                        .count();
+                    assert_eq!(direct, links);
+                    assert_eq!(
+                        b.entities.iter().filter(|e| e.name == BIN).count(),
+                        2 - links
+                    );
+                    assert_eq!(b.wires.is_empty(), links == 2);
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn alternating_returns_include_fractional_products() {

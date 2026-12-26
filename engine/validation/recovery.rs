@@ -1,5 +1,5 @@
-//! Bind each automatic recipe to its dedicated ejection belt or chest.
-//! Chest meters follow every outgoing arm and include both inventories.
+//! Bind each automatic recipe to its ejection belt, chest or downstream recycler.
+//! Every transfer crossing a measured inventory boundary has a unique counter.
 
 use super::{integer, num, rows, text, Result};
 use crate::board::{Board, P};
@@ -38,6 +38,20 @@ pub(super) fn with_return_chests(source: String) -> String {
     ])
 }
 
+pub(super) fn with_direct(source: String) -> String {
+    let bind = "local function bind_recovery(c)";
+    let tick = "  r.pending=ref.e.is_crafting() and active";
+    let arm = "      r.bin=at(\"steel-chest\",entry.drop).get_inventory(defines.inventory.chest)";
+    // The fixed-recipe chest extension has its own arm binder.
+    super::supply::apply(source, [
+        (bind, format!("{}\n{bind}", include_str!("lua/recovery_direct.lua"))),
+        ("    else\n      r.bin=at(\"steel-chest\",entry.drop).get_inventory(defines.inventory.chest)",
+          format!("    elseif entry.receiver then bind_direct(r,entry,at,refs)\n    else\n{arm}")),
+        ("  inventory(r.out)", "  inventory(r.out)\n  if r.direct then return direct_snapshot(r,start,inventory) end".into()),
+        (tick, format!("{tick}\n  if r.direct then direct_tick(c,r,completed,count) return completed end")),
+    ])
+}
+
 pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
     let db = data();
     let feed = text(&recovery["feed"])?;
@@ -64,6 +78,7 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
     let mut destinations = BTreeSet::new();
     let mut transfers = BTreeSet::new();
     let mut pickups = BTreeMap::<P, Vec<_>>::new();
+    let mut inbound = BTreeMap::<P, Vec<Value>>::new();
     for e in b.entities.iter().filter(|e| e.name.ends_with("inserter")) {
         let distance = if e.name == crate::inserters::LONG {
             2
@@ -73,6 +88,12 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
         let from = e.pos.step(e.d, distance);
         let to = e.pos.step(e.d, -distance);
         destinations.insert(to);
+        if let Some(m) = b.get(to).filter(|m| m.name == "recycler") {
+            inbound
+                .entry(m.pos)
+                .or_default()
+                .push(json!({"inserter":e.name,"center":e.center()}));
+        }
         if let (Some(source), Some(target)) = (b.get(from), b.get(to)) {
             transfers.insert((source.pos, target.pos));
         }
@@ -80,6 +101,8 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
     }
     let mut machines = Vec::new();
     let mut meters = BTreeSet::new();
+    let mut direct_receivers = BTreeMap::new();
+    let mut return_graph = BTreeMap::new();
     for e in b.entities.iter().filter(|e| e.name == "recycler") {
         let p = e.pos;
         let drop = crate::recovery::ejection(p, e.d);
@@ -90,7 +113,21 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
             return Err(format!("回收机出料测点重复 · {drop:?}"));
         }
         let fixed_recipe = fixed.get(&p).copied();
-        let record = if target.name.ends_with("transport-belt") {
+        let record = if target.name == "recycler" {
+            if fixed_recipe.is_some()
+                || fixed.contains_key(&target.pos)
+                || p == target.pos
+                || direct_receivers.insert(target.pos, p).is_some()
+            {
+                return Err(format!("混合回收机直送测点不唯一或连接固定配方 · {p:?}"));
+            }
+            return_graph.insert(p, target.pos);
+            let arms = inbound
+                .get(&target.pos)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            json!({"center":e.center(),"receiver":target.center(),"inbound":arms})
+        } else if target.name.ends_with("transport-belt") {
             let recipe = fixed_recipe.ok_or_else(|| format!("回收带缺少固定配方 · {p:?}"))?;
             json!({"center":e.center(),"recipe":recipe,"belt":target.name,"drop":target.center()})
         } else {
@@ -134,11 +171,17 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
             if let Some(key) = fixed_recipe {
                 json!({"center":e.center(),"drop":target.center(),"recipe":key,"arms":outbound})
             } else {
-                let (arm, _) = arms[0];
+                let (arm, to) = arms[0];
+                return_graph.insert(p, b.get(to).ok_or("回收目标不存在")?.pos);
                 json!({"center":e.center(),"drop":target.center(),"pickup":arm.center(),"inserter":arm.name})
             }
         };
         machines.push(record);
+    }
+    for (p, source) in direct_receivers {
+        if return_graph.get(&p) != Some(&source) {
+            return Err(format!("直送回收机缺少反向回流 · {p:?}"));
+        }
     }
     let returns = db
         .recipes
@@ -158,6 +201,8 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
 pub(super) struct Meter<'a> {
     feed: &'a str,
     machines: BTreeMap<P, &'a Value>,
+    direct: usize,
+    received: u64,
     buffered: usize,
     arms: usize,
     picked: u64,
@@ -263,6 +308,23 @@ impl<'a> Meter<'a> {
             }
         }
         let observed = record["produced"].as_object().ok_or("回收机出料计数缺失")?;
+        if entry["receiver"].is_array() {
+            let taken = integer(&record["received"])?;
+            let provided = integer(&record["inserted"])?;
+            let made = super::sum_counts(observed.values())?;
+            let begin = integer(&record["opening"])?;
+            let end = integer(&record["closing"])?;
+            if u128::from(begin) + u128::from(made) + u128::from(provided)
+                != u128::from(end) + u128::from(taken)
+            {
+                return Err(format!("回收直送与下游取料计数不符 · {p:?}"));
+            }
+            self.direct += 1;
+            self.received = self
+                .received
+                .checked_add(taken)
+                .ok_or("回收直送计数超出范围")?;
+        }
         if let Some(arms) = entry["arms"].as_array() {
             let counts = rows(&record["arm_counts"])?;
             let taken = super::sum_counts(counts.iter())?;
@@ -344,6 +406,9 @@ impl<'a> Meter<'a> {
         let mut stats = json!({"feed":self.feed,"consumed":consumed,"feed_s":consumed as f64/seconds as f64,
             "fixed":self.fixed,"mixed":self.mixed,"mixed_active":self.active,"changes":self.changes,
             "opening":self.opening,"closing":self.closing,"fixed_crafts":self.sorted,"mixed_crafts":self.recipes});
+        if self.direct > 0 {
+            stats["direct_returns"] = json!({"links":self.direct,"receiver_crafts":self.received});
+        }
         if self.buffered > 0 {
             stats["fixed_buffers"] = json!({"count":self.buffered,"arms":self.arms,"picked":self.picked,
                 "opening":self.initial,"closing":self.final_stock});
@@ -371,6 +436,34 @@ mod tests {
             b,
             json!({"feed":"scrap","fixed":[{"x":0,"y":0,"recipe":"scrap-recycling"}]}),
         ))
+    }
+
+    #[test]
+    fn direct_links_count_external_inserts_and_require_a_closed_pair() -> Result<()> {
+        let mut b = Board::default();
+        b.add("recycler", P(0, 0), E, json!({}))?;
+        b.belt(P(2, -1), E)?;
+        let plan = json!({"feed":"scrap","fixed":[{"x":0,"y":0,"recipe":"scrap-recycling"}]});
+        b.add("recycler", P(10, 0), E, json!({}))?;
+        b.add("recycler", P(14, 0), W, json!({}))?;
+        b.add(BULK, P(10, -2), N, json!({}))?;
+        let spec = bind(&b, &plan)?;
+        let links = rows(&spec["machines"])?;
+        assert_eq!(links[1]["receiver"], json!([14.0, 0.0]));
+        assert_eq!(links[2]["inbound"][0]["center"], json!([10.5, -1.5]));
+        let mut measure = json!({"position":{"x":14,"y":0},"changes":0,"recovery":{
+            "opening":1,"closing":2,"received":6,"inserted":5,
+            "returned":{"stone":2},"produced":{"stone":2}}});
+        let tally = Map::from([("stone-recycling".into(), 9)]);
+        let observe =
+            |s: &Value| Meter::new(&spec)?.record(s, &tally, &mut Rates::new(), &mut Map::new());
+        observe(&measure)?;
+        measure["recovery"]["inserted"] = json!(4);
+        assert!(observe(&measure).is_err());
+        b.entities[b.occ[&P(14, 0)]].d = E;
+        b.belt(P(16, -1), E)?;
+        assert!(bind(&b, &plan).is_err());
+        Ok(())
     }
 
     #[test]

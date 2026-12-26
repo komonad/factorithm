@@ -346,12 +346,14 @@ fn realize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
         };
         result.loads.as_array_mut().ok_or("缺少回收机的负载记录")?.push(json!({"recipe":p.recipe,"machines":machines,"capacity_s":capacity,"runs_s":p.runs_s,"fraction":p.runs_s/capacity}));
     }
-    result.replay =
-        if job.floor.contains_key("assignment") || job.floor.contains_key("recovery_supply") {
-            crate::search::replay_settings(job, plan, trial, true)?
-        } else {
-            Value::Null
-        };
+    result.replay = if job.floor.contains_key("assignment")
+        || job.floor.contains_key("recovery_supply")
+        || job.floor.contains_key("recovery_links")
+    {
+        crate::search::replay_settings(job, plan, trial, true)?
+    } else {
+        Value::Null
+    };
     Ok(result)
 }
 
