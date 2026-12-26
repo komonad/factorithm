@@ -232,9 +232,9 @@ impl<'a> Plane<'a> {
     }
 
     fn estimate(&self, state: &Partial, size: P, i: usize, place: Placement) -> i64 {
-        let mut cost = 0;
         let cell = &self.cells[i][place.shape];
         let s = &self.floor.units[i].shapes[place.shape];
+        let mut cost = i64::from(s.local_cost);
         for n in &self.incident[i] {
             let p = s.at(n.port, place.at);
             let pipe = matches!(n.port, Port::Pipe(_));

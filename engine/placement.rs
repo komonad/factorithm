@@ -200,6 +200,12 @@ pub(crate) fn place(job: &Job, plan: &Plan, g: &mut Graph, trial: usize) -> Answ
     let topology = Topology::new(g)?;
     let (mut size, mut offsets) = strips::arrange(job, plan, &topology, &settings)?;
     if let Some(value) = job.floor.get("assignment") {
+        if crate::synthesis::forms::selected(job)
+            .iter()
+            .any(|&id| id < crate::synthesis::forms::RECOVERY)
+        {
+            crate::synthesis::forms::shared(g, job, plan);
+        }
         joint::apply(g, &mut size, &mut offsets, value)?;
     }
     let topology = Topology::new(g)?;
@@ -539,6 +545,12 @@ fn mount_cells(
         (P::default(), vec![P::default(); g.blocks.len()])
     };
     if let Some(value) = job.floor.get("assignment") {
+        if crate::synthesis::forms::selected(job)
+            .iter()
+            .any(|&id| id < crate::synthesis::forms::RECOVERY)
+        {
+            crate::synthesis::forms::shared(g, job, plan);
+        }
         joint::apply(g, &mut size, &mut offsets, value)?;
     }
     let mut t = Topology::new(g)?;

@@ -2,7 +2,68 @@
 //! Only the supply locations are bound after the cell poses are known.
 use super::*;
 use crate::placement::{joint, Placement, Sources};
-use crate::synthesis::Graph;
+use crate::synthesis::{forms, Graph};
+
+/// Independent banks may choose different return paths. A substitution
+/// retains all fixed upstream recipes and every external flow contract.
+fn expose(
+    job: &Job,
+    plant: &Plant<'_>,
+    graph: &mut Graph,
+    placed: &mut Plan,
+    trial: usize,
+    probing: bool,
+) -> Answer<()> {
+    let offset = graph.blocks.len();
+    let ids = forms::selected(job);
+    let requested = probing || ids.iter().any(|&id| id >= forms::RECOVERY);
+    let proto = (requested && !job.floor.contains_key("recovery_links")).then(|| graph.clone());
+    plant.expose(graph, placed)?;
+    if probing {
+        forms::shared(graph, job, placed);
+    }
+    let Some(proto) = proto else { return Ok(()) };
+    if probing && !joint::independent(graph, placed)?.global_window() {
+        return Ok(());
+    }
+    for (index, mode) in ["shallow", "narrow", "return"].into_iter().enumerate() {
+        let code = forms::RECOVERY + index as u8;
+        if !probing && !ids.contains(&code) {
+            continue;
+        }
+        let mut config = job.clone();
+        config.floor.insert("recovery_links".into(), json!(mode));
+        let mut variant = proto.clone();
+        let Ok(other) = Plant::create(&config, plant.net.clone(), &variant, trial, true) else {
+            continue;
+        };
+        let mut demand = plant.net.factory.clone();
+        if other.expose(&mut variant, &mut demand).is_err()
+            || variant.blocks.len() != graph.blocks.len()
+        {
+            continue;
+        }
+        for (block, next) in graph.blocks.iter_mut().zip(variant.blocks).skip(offset) {
+            if block.kind != next.kind || block.full != next.full {
+                continue;
+            }
+            let fixed = |b: &Board| {
+                let mut roles = b
+                    .entities
+                    .iter()
+                    .filter(|e| !e.recipe.is_empty())
+                    .map(|e| (e.name.clone(), e.recipe.clone()))
+                    .collect::<Vec<_>>();
+                roles.sort_unstable();
+                roles
+            };
+            if fixed(&block.cell.board) == fixed(&next.cell.board) {
+                block.offer(code, next.cell);
+            }
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn independent(
     job: &Job,
@@ -11,7 +72,7 @@ pub(crate) fn independent(
 ) -> Answer<crate::solver::floor::Floor> {
     let (_, mut graph, plant) = assembly(job, plan, trial, true)?;
     let mut placed = plant.net.factory.clone();
-    plant.expose(&mut graph, &mut placed)?;
+    expose(job, &plant, &mut graph, &mut placed, trial, true)?;
     joint::independent(&graph, &placed)
 }
 
@@ -22,7 +83,7 @@ pub(super) fn place(
     trial: usize,
 ) -> Answer<(Graph, Placement, P)> {
     let mut placed = plant.net.factory.clone();
-    plant.expose(&mut graph, &mut placed)?;
+    expose(job, plant, &mut graph, &mut placed, trial, false)?;
     let mut supplies = Sources {
         lateral: true,
         ..Default::default()

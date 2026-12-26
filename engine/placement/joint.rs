@@ -59,6 +59,18 @@ fn rotatable(block: &Block) -> bool {
 }
 
 fn variant(block: &Block, code: u8) -> Option<Block> {
+    let stride = crate::synthesis::forms::STRIDE;
+    let implementation = code / stride;
+    let code = code % stride;
+    let mut selected;
+    let block = if implementation > 0 {
+        selected = block.clone();
+        selected.cell = (**block.forms.get(&implementation)?).clone();
+        selected.forms.clear();
+        &selected
+    } else {
+        block
+    };
     match code {
         0 => Some(block.clone()),
         1..=3 if rotatable(block) => {
@@ -146,6 +158,12 @@ fn shape(plan: &Plan, block: &Block, code: u8, fluids: &BTreeMap<&str, usize>) -
         }
     }
     Shape {
+        local_cost: b.entities.len() as i32
+            + b.entities
+                .iter()
+                .filter(|e| e.name.ends_with("inserter") || e.name.ends_with("-chest"))
+                .count() as i32
+                * 3,
         beacon_load,
         beacons: b
             .entities
@@ -278,11 +296,18 @@ fn compile(g: &Graph, plan: &Plan, size: P, offsets: &[P], supplies: &Sources) -
         .collect::<BTreeMap<_, _>>();
     for &id in &topology.shelves {
         let b = &g.blocks[id];
-        let mut shapes = vec![shape(plan, b, 0, &fluids)];
-        for code in 1..=6 {
-            if let Some(v) = variant(b, code) {
-                shapes.push(shape(plan, &v, code, &fluids));
+        let mut shapes = Vec::new();
+        for form in std::iter::once(0).chain(b.forms.keys().copied()) {
+            for transform in 0..=6 {
+                let code = form * crate::synthesis::forms::STRIDE + transform;
+                if let Some(v) = variant(b, code) {
+                    shapes.push(shape(plan, &v, code, &fluids));
+                }
             }
+        }
+        let minimum = shapes.iter().map(|s| s.local_cost).min().unwrap();
+        for s in &mut shapes {
+            s.local_cost -= minimum;
         }
         map[id] = Some(model.units.len());
         model.units.push(Unit {
@@ -362,6 +387,7 @@ pub(crate) fn prepare(
         };
         frame.arrange(job, plan, &mut g, &f)?
     };
+    crate::synthesis::forms::shared(&mut g, job, plan);
     if let Some(value) = job.floor.get("assignment") {
         apply(&mut g, &mut size, &mut offsets, value)?;
     }

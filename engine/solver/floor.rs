@@ -31,6 +31,7 @@ pub(crate) struct Net {
 #[derive(Default)]
 pub(crate) struct Shape {
     pub code: u8,
+    pub local_cost: i32,
     pub size: P,
     pub body: Vec<P>,
     pub clear: Vec<P>,
@@ -285,6 +286,7 @@ impl Floor {
                         prices.movement
                             * (pick.at.distance(self.units[i].at) + i32::from(pick.shape != 0))
                     };
+                    cost += self.units[i].shapes[pick.shape].local_cost;
                     for &(p, w) in heat {
                         let relative = p - a;
                         if relative.inside(mask.size)

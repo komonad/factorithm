@@ -80,7 +80,11 @@ fn problem(base: &Job, plan: &Plan, round: usize, seed: Option<&Candidate>) -> A
         placement::adaptive::apply(&job, &mut g)?;
     }
     let independent = (!crate::catalog::data().heating.contains(&plan.surface) && round % 3 == 2)
-        .then(|| placement::joint::independent(&g, &demand).ok())
+        .then(|| {
+            let mut draft = g.clone();
+            synthesis::forms::shared(&mut draft, &job, &demand);
+            placement::joint::independent(&draft, &demand).ok()
+        })
         .flatten()
         .filter(Floor::global_window);
     let floor = match independent {
@@ -339,6 +343,12 @@ pub(super) fn solve(
     let mut run = || -> Answer<Candidate> {
         let problem = problem(job, plan, round, base)?;
         trace["units"] = json!(problem.floor.units.len());
+        trace["substitutable"] = json!(problem
+            .floor
+            .units
+            .iter()
+            .filter(|u| u.shapes.iter().any(|s| s.code >= synthesis::forms::STRIDE))
+            .count());
         let independent = problem.floor.size == P::default();
         trace["free"] = json!(independent);
         if independent {
@@ -368,6 +378,15 @@ pub(super) fn solve(
                     if offer.job.seed != job.seed && v.replay.is_object() {
                         v.replay["seed"] = json!(offer.job.seed);
                     }
+                    trace["substitutions"] = json!(offer.job.floor["assignment"]["sites"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|site| {
+                            let id = site[1].as_u64()? / u64::from(synthesis::forms::STRIDE);
+                            (id > 0).then(|| json!([site[0], id]))
+                        })
+                        .collect::<Vec<_>>());
                     trace["area"] = v.metrics["area"].clone();
                     trace["wiring"] = v.metrics["routing_tiles"].clone();
                     return Ok(v);

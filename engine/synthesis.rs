@@ -18,6 +18,7 @@ mod contact;
 mod coupled;
 mod duplex;
 mod flank;
+pub(crate) mod forms;
 mod hands;
 mod inline;
 mod island;
@@ -79,6 +80,7 @@ pub(crate) struct Block {
     pub kind: &'static str,
     pub quarter_turns: u8,
     pub banks: Option<std::sync::Arc<[Cell]>>,
+    pub forms: std::collections::BTreeMap<u8, std::sync::Arc<Cell>>,
     pub cell: Cell,
     pub full: BTreeSet<usize>,
     pub details: Value,
@@ -90,6 +92,7 @@ impl Block {
             kind,
             quarter_turns: 0,
             banks: None,
+            forms: Default::default(),
             cell: Cell {
                 board: Board::default(),
                 inputs: Vec::new(),

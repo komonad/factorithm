@@ -538,7 +538,7 @@ fn folded(cell: &Cell, plan: &Plan, port: usize, reverse: bool, filter: Filter) 
         .min_by_key(|v| v.board.entities.len())
 }
 
-fn changes(cell: &Cell, plan: &Plan, filter: Filter) -> Option<(i64, Cell)> {
+pub(super) fn changes(cell: &Cell, plan: &Plan, filter: Filter) -> Option<(i64, Cell)> {
     let mut edited = None;
     let mut score = 0;
     for i in 0..cell.outputs.len() {
