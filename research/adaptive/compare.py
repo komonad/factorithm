@@ -100,6 +100,14 @@ def flatten(score):
         "joint_attempts",
         "joint_routed",
         "joint_improved",
+        "relax_sampled",
+        "relax_contributed",
+        "relax_lowered",
+        "backend",
+        "worker_sampled",
+        "worker_contributed",
+        "worker_lowered",
+        "worker_invalid",
         *METRICS,
         "machine_tiles",
         "machine_occupancy",
@@ -202,7 +210,7 @@ def url(source):
     return "data:text/javascript;base64," + base64.b64encode(source.encode()).decode()
 
 
-def offline(out, pairs, boards):
+def offline(out, pairs, boards, titles=None):
     preview = (ROOT / "web/preview.js").read_text(encoding="utf-8")
     for module in ("materials", "tracks"):
         body = (ROOT / "web" / (module + ".js")).read_text(encoding="utf-8")
@@ -212,6 +220,7 @@ def offline(out, pairs, boards):
     payload = {
         "pairs": pairs,
         "boards": boards,
+        "titles": titles,
         "labels": read(ROOT / "resources/labels.json"),
     }
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
@@ -239,6 +248,7 @@ def main():
     )
     p.add_argument("--csv", type=Path)
     p.add_argument("--html", type=Path)
+    p.add_argument("--titles", nargs=2, metavar=("BASE", "CANDIDATE"))
     p.add_argument("--limit", type=int, default=1)
     args = p.parse_args()
     if args.limit < 1:
@@ -271,7 +281,7 @@ def main():
             writer.writeheader()
             writer.writerows(rows)
     if args.html:
-        offline(args.html, all_pairs, boards)
+        offline(args.html, all_pairs, boards, args.titles)
 
 
 if __name__ == "__main__":

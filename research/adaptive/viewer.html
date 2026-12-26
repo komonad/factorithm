@@ -360,6 +360,7 @@
       transfer: "跨场景单边限制",
       bounds: "追加尺寸测试",
       controls: "对照组",
+      constraints: "布局与供料",
     };
     const badge = (s) =>
       make(
@@ -398,11 +399,20 @@
       const data = await new Response(raw).json();
       const { drawExample } = await import("@@PREVIEW@@");
       const name = (k) => data.labels[k] || k;
+      const [baseTitle, candidateTitle] = data.titles || ["基线", "实验版"];
+      if (data.titles) {
+        const headings = document.querySelectorAll("thead th");
+        [baseTitle, candidateTitle].forEach((title, i) => {
+          headings[2 + i].textContent = title + " 验收";
+          headings[4 + i].textContent = title + " 尺寸";
+        });
+        $('#filter option[value="problem"]').textContent = candidateTitle + " 未通过";
+      }
       const suites = [...new Set(data.pairs.map((p) => p.suite))];
       const selected = data.pairs.find(
         (p) => p.case === decodeURIComponent(location.hash.slice(1)),
       );
-      suites.forEach((k) => option($("#suite"), k, names[k]));
+      suites.forEach((k) => option($("#suite"), k, names[k] || k));
       if (selected) $("#suite").value = selected.suite;
       let visible = [],
         current,
@@ -547,7 +557,7 @@
           " 秒，验收周期 " +
           j.period +
           " 秒";
-        view.append(panel("base", "基线"), panel("candidate", "实验版"));
+        view.append(panel("base", baseTitle), panel("candidate", candidateTitle));
         refresh();
       }
       function render(initial) {
@@ -582,7 +592,7 @@
             limit +
             "。";
         $("#title").textContent =
-          names[suite] +
+          (names[suite] || suite) +
           " · " +
           all.length +
           " 份规格" +
@@ -595,8 +605,8 @@
           sum.append(e);
         }
         for (const [arm, title] of [
-          ["base", "基线"],
-          ["candidate", "实验版"],
+          ["base", baseTitle + " "],
+          ["candidate", candidateTitle + " "],
         ]) {
           const count = (pred) =>
             all.filter((p) => pred(p[arm])).length + " / " + all.length;

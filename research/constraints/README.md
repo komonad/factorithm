@@ -2,7 +2,7 @@
 
 ## 固定输入
 
-[constraints](../adaptive/cases.json) 包含 20 个单厂任务。每项指定用例、轮数、种子、进深和接口边长，最后一列覆盖示例文件中的公开配置。用例包括单道冶炼、多工序直插、多出口、不同品质、回收、外星环境、平台以及六种科技包。目标函数沿用各任务的设置。基线为 `267b6d73945ef31f63dfaf67b7542bc01c42491c`，两组都使用 `placement: adaptive`，无内部回放参数。
+[constraints](../adaptive/cases.json) 包含 20 个单厂任务。每项指定用例、轮数、种子、进深和接口边长，最后一列覆盖示例文件中的公开配置。用例包括单道冶炼、多工序直插、多出口、不同品质、回收、外星环境、平台以及六种科技包。目标函数沿用各任务的设置。初始实验的基线为 `267b6d73945ef31f63dfaf67b7542bc01c42491c`，两组都使用 `placement: adaptive`，无内部回放参数。
 
 从各次提交分别构建可执行文件，保存到独立路径。使用同一份任务清单和同一版本的游戏验证器。比较时同时报告完整布线和游戏交付，生成失败的项目仍计入总数。
 
@@ -17,6 +17,28 @@ python research/adaptive/bench.py validate constraints output/constraints/base -
 ## 读数
 
 面积采用不含外部测试设备的包围盒。生产建筑占地率只计生产建筑，不能用插满电杆或插件塔提高分数。另记含地下跨度的带长和管长、回折、转弯、直插数和建造成本。比较交付时保留测量窗口内峰值欠货、期末欠货和每个出口的取货量。
+
+## 0.3.5 的复现条件
+
+准备两个命令行程序，分别来自 0.3.4（`224ef74`）和 0.3.5。使用 0.3.5 的任务表和验收程序，启用自适应布局。每个任务使用一个生成线程，计量窗口 600 秒，预热和取货周期取自各任务的 `input.json`。目录名可以自定，生成步骤要求目标用例目录不存在。
+
+```powershell
+$base = 'output/constraints/v034.exe'
+$exe = 'output/constraints/v035.exe'
+$bench = 'research/adaptive/bench.py'
+python $bench generate constraints output/constraints/old --adaptive --threads 1 --workers 4 --exe $base
+python $bench generate constraints output/constraints/cpu --adaptive --threads 1 --workers 4 --exe $exe
+python $bench generate constraints output/constraints/gpu --adaptive --threads 1 --workers 3 --exe $exe --solver-worker research/constraints/cuda_worker.py
+foreach ($run in 'old', 'cpu', 'gpu') {
+    python $bench validate constraints "output/constraints/$run" --cache output/constraints/measure --exe $exe
+}
+python research/adaptive/compare.py --pair constraints output/constraints/old output/constraints/cpu --titles 0.3.4 0.3.5 --csv output/release.csv --html output/release.html
+python research/adaptive/compare.py --pair constraints output/constraints/cpu output/constraints/gpu --titles CPU CUDA --csv output/device.csv --html output/device.html
+```
+
+在 Factorio 2.1.28 下，0.3.4 的 20 项中有 18 项完成布线、15 项首选蓝图通过取货。0.3.5 有 20 项完成布线、17 项通过。两版均通过的 15 项中，面积减少 6 项、持平 8 项、增加 1 项。带长和管长合计减少 3 项、持平 7 项、增加 5 项。废料回收任务固定使用[种子 7 的自动配置](../adaptive/fixtures/fulgora-scrap.json)。0.3.5 在这组输入中增加 9 台余料组装机，面积从 22,110 增至 23,120 格。网页示例使用种子 2，指定优先制造后回收。
+
+内置搜索和 RTX 5090 辅助搜索均通过 17 项。CUDA 后端累计采样 3,219,456 次，贡献 2,532 个经检查的局部赋值。两组均通过的结果中仅 `six-width` 改变，外框从 156 × 102 变为 156 × 101，带长从 7,135 增至 7,140，管长从 1,597 降至 1,474。未通过的三项为 `aquilo` 冷启动、`vulcanus` 冶金科技包和 `six-75` 限宽六色。最后一项在两种搜索下的欠货出口不同，分别欠 980 个化工科技包和 352 个生产科技包。
 
 ## 混合余料的制造与回收
 
@@ -47,6 +69,8 @@ factorithm generate examples/fulgora-scrap.json --solver-worker research/constra
 ```
 
 [CP-SAT 后端](sat_worker.py)使用 Python 的 OR-Tools，单线程和确定性工作量预算。[GPU 后端](cuda_worker.py)使用与 CUDA 版本相符的 CuPy 和 NumPy。脚本由 PATH 中的 `python` 执行。测试环境分别使用 OR-Tools 9.15、CuPy 14.3 与 CUDA 13。检验脚本将 30 个小问题重复发送两次，比较可重复性、合法性和穷举最小值。该测试只检查代价表的解。
+
+内置的冲突消解搜索使用同一组一元与二元代价表。每个问题按表的大小生成 12 至 192 条搜索轨迹，每条最多扫描 10 次。早期允许冲突，末期提高冲突代价，返回时逐条复核硬约束。候选在主要变量投影上去重，并保留不同取料面。缩小变量域、放开取料面和外部求解各自保留布线尝试，避免局部代价排位挤掉已有的连通方案。`adaptive.joint.relaxed.relax` 记录内置采样与贡献数。`adaptive.joint.improved` 指完整布局是否入选。
 
 通信使用每行一个 JSON 对象。子进程先写出 `{"version":1,"name":"..."}`。每个请求包含 `seed`、`blocked`、`unary`、`pairs` 和 `hints`。二元关系 `[i,j,weights]` 中选项 `a,b` 对应的代价下标为 `a*len(unary[j])+b`，等于 `blocked` 表示禁止。回复形如 `{"solutions":[[0,1,0]],"sampled":128}`，索引从零开始。每个请求等待上限为 60 秒，响应小于 4 MiB。错误与超时保留原生候选。
 

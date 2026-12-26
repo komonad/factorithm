@@ -4,8 +4,10 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import os
 import subprocess
 import time
+from contextlib import contextmanager
 from fractions import Fraction
 from math import lcm
 from pathlib import Path
@@ -79,6 +81,8 @@ def jobs(suite):
         seen.add(name)
         fixture = HERE / "fixtures" / (base + ".json")
         job = read(fixture if fixture.is_file() else ROOT / "examples" / (base + ".json"))
+        # Placement is the independent variable of each paired run.
+        job.pop("placement", None)
         limits = job.setdefault("constraints", {})
         for key, value in [("max_depth", depth), ("max_interface_width", interface)]:
             limits.pop(key, None)
@@ -133,10 +137,21 @@ def adaptive_stats(samples):
     # A trial can produce both a shelf alternative and a joint solution.
     # Count trial coverage once and preserve the per-solver evidence.
     attempts = [s["joint"] for s in samples if "joint" in s]
+
+    def routed(attempt):
+        return any(
+            "area" in trial
+            for trial in [
+                attempt, attempt.get("native", {}), attempt.get("fixed_taps", {}),
+                attempt.get("relaxed", {}),
+            ]
+        )
+
+    relax = [s["relaxed"]["relax"] for s in attempts if "relax" in s.get("relaxed", {})]
     return dict(
         alternatives=len(samples),
         feasible_alternatives=sum(
-            "area" in s or "area" in s.get("joint", {}) for s in samples
+            "area" in s or routed(s.get("joint", {})) for s in samples
         ),
         rescued=sum(
             (s.get("standard") is False and "area" in s)
@@ -144,7 +159,10 @@ def adaptive_stats(samples):
             for s in samples
         ),
         joint_attempts=len(attempts),
-        joint_routed=sum("area" in s for s in attempts),
+        joint_routed=sum(map(routed, attempts)),
+        relax_sampled=sum(s["sampled"] for s in relax),
+        relax_contributed=sum(s["contributed"] for s in relax),
+        relax_lowered=sum(s["lowered"] for s in relax),
         joint_improved=sum(s.get("improved") is True for s in attempts),
     )
 
@@ -228,6 +246,28 @@ def generate(args, spec):
     return row
 
 
+@contextmanager
+def measurement_lock(folder):
+    """A shared result and its native game directory have one writer."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "measurement.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except PermissionError:
+                    time.sleep(0.2)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
+
+
 def validate(args, row):
     dest = args.run / row["case"]
     if row["exit"]:
@@ -240,24 +280,24 @@ def validate(args, row):
     )
     folder = args.cache / key
     file = folder / "measurement.json"
-    if not file.exists():
-        folder.mkdir(parents=True, exist_ok=True)
-        cmd = [
-            args.exe,
-            "validate",
-            dest / "layout.json",
-            "--native",
-            "--job",
-            "ab_" + key[:16],
-            "-o",
-            folder,
-        ]
-        for k, v in timing.items():
-            cmd.extend(["--" + k, str(v)])
-        process(cmd, folder / "validation.log")
-    if not file.exists():
-        raise RuntimeError(f"no measurement for {row['case']}, see {folder}")
-    d = read(file)
+    with measurement_lock(folder):
+        if not file.exists():
+            cmd = [
+                args.exe,
+                "validate",
+                dest / "layout.json",
+                "--native",
+                "--job",
+                "ab_" + key[:16],
+                "-o",
+                folder,
+            ]
+            for k, v in timing.items():
+                cmd.extend(["--" + k, str(v)])
+            process(cmd, folder / "validation.log")
+        if not file.exists():
+            raise RuntimeError(f"no measurement for {row['case']}, see {folder}")
+        d = read(file)
     assert all(d[k] == v for k, v in timing.items())
     assert read(folder / "layout.json")["blueprint"] == layout["blueprint"]
     check = delivery(d, row["blueprint"])
