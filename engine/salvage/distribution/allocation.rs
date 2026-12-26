@@ -79,7 +79,7 @@ impl Context<'_> {
         // A collector head may slide back above the input zone. A row
         // discharge always begins at the end of the sorting section.
         for mut v in base.routes(self.job, self.rows, self.first) {
-            v.streams(self.rows, self.fresh, high, &draw);
+            v.streams(self.rows, self.fresh, high, &draw, Some(self.first));
             let mut cost = Cost::default();
             let mut ok = true;
             for (offset, stream) in v

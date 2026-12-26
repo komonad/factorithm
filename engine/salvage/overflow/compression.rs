@@ -428,6 +428,14 @@ impl Layout {
 
     pub(super) fn work(&self, job: &Job) -> f64 {
         let db = job.rules();
+        let time = |recipe: &str, key: &str| {
+            let m = &db.machines[key];
+            let slots = job.speed_override(recipe).unwrap_or(m.slots);
+            let speed = m.speed
+                * job.quality.machines.multiplier(db)
+                * job.modules.speed_factor(db, 0, slots, 0.);
+            db.recipes[recipe].time / speed
+        };
         let salvage = self
             .bank
             .stages
@@ -435,7 +443,7 @@ impl Layout {
             .flat_map(|s| s.iter())
             .map(|(k, q)| {
                 let name = format!("{k}-recycling");
-                q * db.recipes[&name].time / db.machines[RECYCLER].speed
+                q * time(&name, RECYCLER)
             })
             .sum::<f64>();
         salvage
@@ -443,11 +451,11 @@ impl Layout {
                 .stages
                 .iter()
                 .map(|s| {
-                    let make = s.runs * db.recipes[&s.recipe].time / db.machines[&s.machine].speed;
+                    let make = s.runs * time(&s.recipe, &s.machine);
                     let back = if s.returns_to_belt() {
                         0.
                     } else {
-                        s.product_s * db.recipes[&s.reverse].time / db.machines[RECYCLER].speed
+                        s.product_s * time(&s.reverse, RECYCLER)
                     };
                     make + back
                 })
@@ -457,7 +465,7 @@ impl Layout {
     fn better(&self, other: &Self, job: &Job) -> bool {
         if job.surplus_strategy == SurplusStrategy::Manufacture {
             let (a, b) = (self.work(job), other.work(job));
-            if self.score().0 <= other.score().0 && (a - b).abs() > EPS {
+            if (a - b).abs() > EPS {
                 return a < b;
             }
         }
@@ -499,6 +507,7 @@ impl Layout {
             return Ok(best);
         }
         let width = best.size().0;
+        let devices = best.score().0;
         let mut choices = Loop::candidates(available, job, stacked);
         choices.retain(|s| {
             s.fresh
@@ -512,7 +521,7 @@ impl Layout {
             rates,
             &choices,
             &mut Vec::new(),
-            width,
+            (width, devices),
             stacked,
         );
         Ok(best)
@@ -526,9 +535,10 @@ impl Layout {
         rates: &Rates,
         choices: &[Loop],
         path: &mut Vec<Loop>,
-        width: i32,
+        budget: (i32, usize),
         stacked: bool,
     ) {
+        let (width, devices) = budget;
         for (i, unit) in choices.iter().enumerate() {
             if path
                 .iter()
@@ -567,13 +577,16 @@ impl Layout {
                 bank,
                 stages: path.clone(),
             };
-            if candidate.size().0 <= width && candidate.better(self, profiles.job) {
+            if candidate.size().0 <= width
+                && candidate.score().0 <= devices
+                && candidate.better(self, profiles.job)
+            {
                 *self = candidate;
             }
             if choices[i + 1..].iter().any(|next| {
                 Self::frontage(path.iter().chain(std::iter::once(next))) + minimum - 2 <= width
             }) {
-                self.explore(profiles, &rest, &choices[i + 1..], path, width, stacked);
+                self.explore(profiles, &rest, &choices[i + 1..], path, budget, stacked);
             }
             path.pop();
         }

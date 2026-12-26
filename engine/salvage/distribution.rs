@@ -251,7 +251,7 @@ impl Split {
             sinks.prepare(&self.waste, job)?;
             return sinks.prepare(&self.residue, job);
         }
-        self.streams(rows, fresh, high, draw);
+        self.streams(rows, fresh, high, draw, None);
         self.materialize(sinks, job)
     }
 
@@ -262,17 +262,40 @@ impl Split {
         Ok(())
     }
 
-    fn streams(&mut self, rows: i32, fresh: &Rates, high: &str, draw: &Rates) {
+    fn streams(
+        &mut self,
+        rows: i32,
+        fresh: &Rates,
+        high: &str,
+        draw: &Rates,
+        intake: Option<&Rates>,
+    ) {
         let mut remaining = draw.get(high).copied().unwrap_or_default();
+        let mut reserved = remaining * MIN_DRAW;
         let mut discharges = Vec::new();
+        let overflow = |rate: f64, need: &mut f64| {
+            let taken = rate.min(*need);
+            *need -= taken;
+            rate - taken
+        };
         for _ in 0..rows {
             let mut available = fresh.clone();
             if let Some(q) = available.get_mut(high) {
-                let take = remaining.min(*q);
-                remaining -= take;
-                *q -= take;
+                *q = overflow(*q, &mut remaining);
             }
-            discharges.push(Blend::new(&self.waste, &available));
+            let mut upper = self.waste.clone();
+            // Maximum residual at a priority merge uses the maximum arrival
+            // and the smallest guaranteed draw. Each earlier row consumes
+            // part of that guarantee before the next side load is considered.
+            if let Some(&cap) = intake.and_then(|m| m.get(high)) {
+                let spill = overflow(cap, &mut reserved);
+                if spill > crate::plan::EPS {
+                    upper.insert(high.into(), spill);
+                } else {
+                    upper.remove(high);
+                }
+            }
+            discharges.push(Blend::new(&upper, &available));
         }
         discharges.reverse();
         self.discharges = discharges;
@@ -394,5 +417,19 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(supply, [10., 3., 0.]);
         assert!(split.discharges.iter().all(|m| m.peak == mix));
+        split.streams(3, &mix, "iron-gear-wheel", &draw, Some(&mix));
+        let caps = split
+            .discharges
+            .iter()
+            .map(|v| v.peak.get("iron-gear-wheel").copied().unwrap_or_default())
+            .collect::<Vec<_>>();
+        assert_eq!(caps[0], 10.);
+        assert!((caps[1] - (20. - 17. * MIN_DRAW)).abs() < crate::plan::EPS);
+        assert_eq!(caps[2], 0.);
+        assert!((caps.iter().sum::<f64>() + 17. * MIN_DRAW - 30.).abs() < crate::plan::EPS);
+        for (cap, expected) in caps.into_iter().zip(supply) {
+            assert!(cap >= expected);
+        }
+        assert!(split.discharges.iter().all(|v| v.available["stone"] == 2.));
     }
 }
