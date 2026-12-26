@@ -9,6 +9,7 @@ const defaults = {
   byproducts: false,
   expected: false,
   recycle_overflow: false,
+  surplus_strategy: "auto",
 };
 
 export function plannerTitle(config) {
@@ -90,6 +91,25 @@ function singleConfig(current) {
   return config;
 }
 
+export function recoveryLoads(recovery) {
+  const groups = new Map();
+  for (const stage of recovery?.manufacturing || []) {
+    const { recipe, machine, product, to_mixed_belt, runs_s, capacity_s } = stage;
+    const id = JSON.stringify([recipe, machine, to_mixed_belt]);
+    const row = groups.get(id) || {
+      recipe, machine, product, to_mixed_belt, machines: 0, runs_s: 0, capacity_s: 0,
+    };
+    row.machines++;
+    row.runs_s += runs_s;
+    row.capacity_s += capacity_s;
+    groups.set(id, row);
+  }
+  return Array.from(groups.values(), (row) => ({
+    ...row,
+    fraction: row.capacity_s > 0 ? row.runs_s / row.capacity_s : 0,
+  }));
+}
+
 export function surplusLines({ summary, recycle_s = {}, fluid_void_s = {} }, label) {
   const surplus = Object.entries(summary.surplus_s).filter(([k]) => !Object.hasOwn(recycle_s, k));
   const lines = [];
@@ -141,6 +161,18 @@ function renderSingle(block, plan, label) {
   ]);
   block.append(table(["配方", "设备", "产能 / 速度插件", "合成 / 秒", "台数"], operations));
   for (const line of surplusLines(plan, label)) block.append(element("p", "plan-note", line));
+  const recovery = plan.recovery;
+  if (recovery?.unavailable) {
+    block.append(element("p", "plan-warning", "首个回收方案未能排布 · " + recovery.unavailable));
+  } else if (recovery) {
+    const extra = recoveryLoads(recovery);
+    block.append(element("h3", "", "余料处理预估"));
+    block.append(element("p", "plan-note",
+      `专用回收机 ${recovery.fixed_recyclers} 台 · 混合回收机 ${recovery.mixed_recyclers} 台。最终配置随布线结果调整。`));
+    if (extra.length) block.append(table(["先制造", "设备", "台数", "合成 / 秒", "回收去向"],
+      extra.map((r) => [label(r.recipe), label(r.machine), r.machines, displayRate(r.runs_s),
+        r.to_mixed_belt ? "混合回收带" : "就地回收返料"])));
+  }
 }
 
 function renderNetwork(block, report, label, onSite) {

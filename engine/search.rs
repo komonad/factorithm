@@ -236,7 +236,14 @@ fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> 
             }
         }
     }
-    if !data().heating.contains(&plan.surface) && fabric::access::trim_tips(&mut result.b) > 0 {
+    let trimmed =
+        !data().heating.contains(&plan.surface) && fabric::access::trim_tips(&mut result.b) > 0;
+    let count = result.b.entities.len();
+    if data().lightning.contains_key(&plan.surface) {
+        let (_, size) = result.b.bounds();
+        power::extend_lightning(&mut result.b, size, job, &plan.surface)?;
+    }
+    if trimmed || result.b.entities.len() != count {
         let mut physical = report::estimate(&result.b, job, plan, &result.heating);
         // Preserve fields supplied by specialized builders and the connected
         // supply audit when refreshing the physical measurements.

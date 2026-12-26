@@ -236,6 +236,22 @@ pub(crate) fn decision_probe(
 }
 
 pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
+    let result = realize(job, plan, trial);
+    if result.is_ok()
+        || job.surplus_strategy != crate::plan::SurplusStrategy::Auto
+        || job.floor.contains_key("assignment")
+        || job.floor.contains_key("recovery_supply")
+    {
+        return result;
+    }
+    let mut alternative = job.clone();
+    alternative
+        .floor
+        .insert("recovery_supply".into(), json!("pooled"));
+    realize(&alternative, plan, trial).or(result)
+}
+
+fn realize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     let (local, graph, mut plant) = assembly(job, plan, trial, crate::placement::joint::free(job))?;
     let fixed = if crate::placement::joint::free(job) {
         Some(false)
@@ -289,10 +305,47 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
         };
         result.loads.as_array_mut().ok_or("缺少回收机的负载记录")?.push(json!({"recipe":p.recipe,"machines":machines,"capacity_s":capacity,"runs_s":p.runs_s,"fraction":p.runs_s/capacity}));
     }
-    result.replay = if job.floor.contains_key("assignment") {
-        crate::search::replay_settings(job, plan, trial, true)?
-    } else {
-        Value::Null
-    };
+    result.replay =
+        if job.floor.contains_key("assignment") || job.floor.contains_key("recovery_supply") {
+            crate::search::replay_settings(job, plan, trial, true)?
+        } else {
+            Value::Null
+        };
     Ok(result)
+}
+
+/// Quantities for the first recovery graph. Routing may select another
+/// topology, whose actual production contracts travel with its machines.
+pub(crate) fn estimate(job: &Job, plan: &Plan) -> Answer<Value> {
+    let job = &*job.for_surface(&plan.surface);
+    job.inserters.scope(||job.quality.build(job.modules,||crate::inserters::supply(plan,||{
+        let trial=job.floor.get("variant").and_then(Value::as_u64).unwrap_or_default() as usize;
+        let detached=crate::placement::joint::free(job);
+        let (_,mut graph,plant)=assembly(job,plan,trial,detached)?;
+        let mut demand=plant.net.factory.clone();
+        let producers=graph.blocks.len();
+        if detached{
+            plant.expose(&mut graph,&mut demand)?;
+        }else{
+            plant.processors(&mut graph,&mut demand.inputs_s)?;
+        }
+        let boards=std::iter::once(&plant.rack.board).chain(graph.blocks[producers..].iter().map(|b|&b.cell.board));
+        let mut stages=Vec::new();
+        let mut mixed=0;
+        let mut fixed=0;
+        for b in boards{
+            for e in &b.entities{
+                if e.name=="recycler"{
+                    if e.recipe.is_empty(){mixed+=1;}else{fixed+=1;}
+                }
+                if let Some(spec)=&e.disposal{
+                    let mut row=json!(spec.as_ref());
+                    row["recipe"]=json!(e.recipe);
+                    row["machine"]=json!(e.name);
+                    stages.push(row);
+                }
+            }
+        }
+        Ok(json!({"variant":trial,"manufacturing":stages,"fixed_recyclers":fixed,"mixed_recyclers":mixed}))
+    })))
 }

@@ -472,6 +472,12 @@ impl Candidate {
             result["recovery"] =
                 json!({"feed":feed,"fixed":fixed,"expected_surplus_s":p.recycle_s});
         }
+        if result["recovery"].is_object() {
+            let stages = crate::salvage::operations(b);
+            if !stages.is_empty() {
+                result["recovery"]["manufacturing"] = json!(stages);
+            }
+        }
         if !p.fluid_void_s.is_empty() {
             result["fluid_void_s"] = json!(p.fluid_void_s);
         }

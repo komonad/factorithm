@@ -65,8 +65,17 @@ pub fn equipment(config: &str) -> Answer<String> {
 }
 
 pub fn plan(config: &str) -> Answer<String> {
-    let p = plan::solve(&Job::parse(config)?)?;
-    Ok(plan::overview(&p).to_string())
+    let job = Job::parse(config)?;
+    let p = plan::solve(&job)?;
+    let mut summary = plan::overview(&p);
+    if job.recycle_overflow
+        && p.processes.iter().any(|op| op.machine == "recycler")
+        && p.layout_limitations.is_empty()
+    {
+        summary["recovery"] = salvage::estimate(&job, &p)
+            .unwrap_or_else(|reason| serde_json::json!({"unavailable":reason}));
+    }
+    Ok(summary.to_string())
 }
 
 pub fn inspect(blueprint: &str) -> Answer<String> {

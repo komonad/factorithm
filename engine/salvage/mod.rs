@@ -7,7 +7,9 @@ use crate::plan::Job;
 use std::collections::BTreeSet;
 
 mod array;
+mod dispatch;
 mod distribution;
+pub(crate) use dispatch::{operations, Dispatch};
 mod junction;
 mod layout;
 mod ordering;
@@ -19,7 +21,7 @@ mod shape;
 mod stacks;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod study;
-pub(crate) use layout::{decision_floor, decision_probe, independent, synthesize};
+pub(crate) use layout::{decision_floor, decision_probe, estimate, independent, synthesize};
 pub(crate) use production::{sorting_conflict, validate};
 
 #[cfg(test)]

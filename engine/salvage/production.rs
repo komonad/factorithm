@@ -38,6 +38,7 @@ pub(crate) fn validate(job: &Job, ops: &[Process], exports: &Rates) -> Answer<()
 }
 /// A sorted stream has a single owner until it joins the input manifold.
 /// A feed can supply an intermediate recovery step or a manufacturing inlet.
+#[derive(Clone)]
 pub(super) struct Network<'a> {
     pub root: &'a Process,
     pub feed: &'a str,

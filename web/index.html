@@ -823,6 +823,15 @@
                 <label><input type="checkbox" id="expected" /> 按期望值计算随机产出</label>
                 <label><input type="checkbox" id="recycle_overflow" /> 回收混合余料</label>
               </div>
+              <div class="plan-row">
+                <label>混合余料处理
+                  <select id="surplus_strategy">
+                    <option value="auto">自动选择</option>
+                    <option value="direct">直接回收</option>
+                    <option value="manufacture">优先制造后回收</option>
+                  </select>
+                </label>
+              </div>
             </details>
           </section>
           <section id="network-settings" hidden>

@@ -17,3 +17,19 @@ python research/adaptive/bench.py validate constraints output/constraints/base -
 ## 读数
 
 面积采用不含外部测试设备的包围盒。生产建筑占地率只计生产建筑，不能用插满电杆或插件塔提高分数。另记含地下跨度的带长和管长、回折、转弯、直插数和建造成本。比较交付时保留测量窗口内峰值欠货、期末欠货和每个出口的取货量。
+
+## 混合余料的制造与回收
+
+`recovery-study` 估算所有物料可以自由交换时的分数设备下界。物理规划按各条分拣带计算可用材料。汇入同一条优先供料带时，先扣除直行带承担的需求，再按沿途剩余量选择制造配方。处理能力要覆盖额外到料。两者分别影响可用配方和终端回收机数量。
+
+```powershell
+$exe = 'target/release/factorithm.exe'
+& $exe plan examples/fulgora-scrap.json --seed 13 -o output/recovery-plan.json
+& $exe generate examples/fulgora-scrap.json --seed 13 -o output/recovery-layout
+& $exe validate output/recovery-layout/layout.json --native --activity --warmup 1800 --seconds 600 --period auto -o output/recovery-run
+python research/constraints/recovery.py output/recovery-plan.json output/recovery-run
+```
+
+[计量脚本](recovery.py)核对蓝图摘要和每台组装机的坐标、机型及配方。首个方案与最终排布可能不同，`first_plan_matches` 只比较工序、供料和设备数量。按配方汇总的回收次数包括整个工厂的同名配方。开窗和关窗时的机器、传送带及箱内库存会导致制造次数和回收次数有差异。
+
+Factorio 2.1.28 的种子 13 样本带有 70 台专用回收机、264 台混合回收机。600 秒内，4 台组装机制造变电站 3,184 个，2 台制造离心机 109 台，4 台制造回收机 1,415 台。混合回收机分别完成 3,187、108、1,417 次对应回收。两出口各取走 144,000 个电磁科技包，期末欠货均为零。蓝图字符串 SHA-256 为 `0678946f338af749f583649be643ec3a2ec283e7038b46ae51330f9b0a3c7b3d`。

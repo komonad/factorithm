@@ -54,6 +54,7 @@ const DESIGN: &[&str] = &[
 ];
 const FLOOR: &[&str] = &[
     "assignment",
+    "recovery_supply",
     "contacts",
     "row_counts",
     "rotations",
@@ -253,6 +254,15 @@ pub enum PlacementMode {
     Adaptive,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SurplusStrategy {
+    #[default]
+    Auto,
+    Direct,
+    Manufacture,
+}
+
 #[derive(Clone, Debug, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Job {
@@ -297,6 +307,7 @@ pub struct Job {
     pub byproducts: bool,
     pub molten_copper_overflow: Option<u8>,
     pub recycle_overflow: bool,
+    pub surplus_strategy: SurplusStrategy,
     pub recycle: Vec<String>,
     pub expected: bool,
     pub power: Map<Value>,
@@ -723,6 +734,13 @@ impl Job {
     }
 
     fn validate(&mut self, site: bool) -> Answer<()> {
+        if self
+            .floor
+            .get("recovery_supply")
+            .is_some_and(|v| v != "priority" && v != "pooled")
+        {
+            return Err("floor.recovery_supply 需要 priority 或 pooled".into());
+        }
         if self.overflow_threshold() > 99 {
             return Err("熔融铜溢流阈值应为 1 到 99，填 0 可停用".into());
         }

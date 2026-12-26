@@ -454,6 +454,19 @@ pub(super) fn stacked_fit(rates: &Rates, job: &Job, pitch: i32) -> Answer<P> {
     Ok(Layout::fit(rates, job, true, pitch)?.size())
 }
 
+pub(super) fn sized_build(
+    b: &mut Board,
+    rates: &Rates,
+    available: &Rates,
+    job: &Job,
+    pitch: i32,
+) -> Answer<P> {
+    let layout = Layout::allocate(rates, available, job, true, pitch)?;
+    job.quality
+        .build(job.modules, || layout.build(b, P::default(), rates))?;
+    Ok(layout.size())
+}
+
 pub(super) fn stacked_build(
     b: &mut Board,
     start: P,

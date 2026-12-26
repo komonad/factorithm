@@ -14,6 +14,7 @@ const PLAN: &[&str] = &[
     "planner",
     "oil",
     "discharge",
+    "surplus_strategy",
     "attempts",
     "keep",
     "sample",
@@ -443,8 +444,8 @@ impl Args {
                         .filter(|n| n.is_finite())
                         .ok_or_else(|| format!("{flag} 需要有限数值"))?),
                     "game" | "surface" | "planner" | "objective" | "oil" | "discharge"
-                    | "effort" | "query" | "produces" | "uses" | "orbit" | "job" | "id"
-                    | "label" | "catalog" => json!(v),
+                    | "surplus_strategy" | "effort" | "query" | "produces" | "uses" | "orbit"
+                    | "job" | "id" | "label" | "catalog" => json!(v),
                     k if RANK_INPUT.contains(&k) => json!(v),
                     _ => json!(number(&v, flag)?),
                 }

@@ -27,7 +27,7 @@ mod report;
 mod settings;
 pub(crate) use settings::{defaults, equipment};
 type Amounts = Map<linear::Q>;
-pub use job::{Effort, Job, PlacementMode};
+pub use job::{Effort, Job, PlacementMode, SurplusStrategy};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Process {

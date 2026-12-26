@@ -15,6 +15,17 @@ use crate::{
 };
 use serde_json::json;
 
+struct Shape {
+    banks: i32,
+    rows: i32,
+    body: i32,
+    detached: bool,
+    beacons: usize,
+    pass: usize,
+    trial: usize,
+    shape_height: i32,
+}
+
 pub(super) struct Plant<'a> {
     pub net: Network<'a>,
     pub rows: i32,
@@ -61,13 +72,10 @@ impl<'a> Plant<'a> {
         let capacity = take * job.utilization.min(0.95);
         let total = (net.root.runs_s / capacity).ceil().max(1.);
         let mut banks = 1.;
-        let mut branches = Vec::new();
         let headroom = job.utilization.min(0.93);
-        let mut returns = Vec::new();
         for (_, op) in &net.branches {
             let rate = super::production::branch_rate(op);
             banks = f64::max(banks, (op.runs_s / (rate * headroom)).ceil());
-            returns.push(products(op, rate));
         }
         if !total.is_finite()
             || total + net.branches.len() as f64 * banks > crate::fabric::GRID_TILES as f64 / 8.
@@ -82,8 +90,49 @@ impl<'a> Plant<'a> {
         let (lo, hi) = bounds.bounds();
         let choices = super::shape::rank(job, &net, graph, total as i32, banks as i32, hi - lo);
         let branch = crate::search::branch_index(trial);
-        let index = branch % choices.len();
-        let (banks, rows) = choices[index];
+        let mut failure = None;
+        for step in 0..choices.len() {
+            let (banks, rows) = choices[(branch + step) % choices.len()];
+            let shape = Shape {
+                banks,
+                rows,
+                body,
+                detached,
+                beacons,
+                pass: branch / choices.len(),
+                trial,
+                shape_height: hi.1 - lo.1,
+            };
+            match Self::build(job, net.clone(), shape) {
+                Ok(plant) => return Ok(plant),
+                Err(e) => {
+                    failure.get_or_insert(e);
+                }
+            }
+        }
+        Err(failure.unwrap_or_else(|| "没有可用的回收阵列尺寸".into()))
+    }
+
+    fn build(job: &Job, net: Network<'a>, shape: Shape) -> Answer<Self> {
+        let Shape {
+            banks,
+            rows,
+            body,
+            detached,
+            beacons,
+            pass,
+            trial,
+            shape_height,
+        } = shape;
+        let take = net.machine_rate(beacons);
+        let capacity = take * job.utilization.min(0.95);
+        let headroom = job.utilization.min(0.93);
+        let mut branches = Vec::new();
+        let mut returns = net
+            .branches
+            .iter()
+            .map(|&(_, op)| products(op, super::production::branch_rate(op)))
+            .collect::<Vec<_>>();
         let first = products(net.root, take);
         let per_bank = net.bank_capacity(take, rows, banks);
         let utilization = (capacity / take).min(per_bank / (take * f64::from(rows)));
@@ -196,15 +245,28 @@ impl<'a> Plant<'a> {
         if compact || splits.iter().any(Option::is_none) {
             draw_limits.clear();
         }
-        let pitch = super::overflow::pitch_for_branch(body.max(banks), branch / choices.len());
+        let pitch = super::overflow::pitch_for_branch(body.max(banks), pass);
         let mut sinks = Sinks::with_pitch(pitch);
-        for (group, split) in active.iter().zip(&mut splits) {
+        let fresh = products(net.root, net.root.runs_s / f64::from(banks * rows));
+        for ((group, split), sum) in active.iter().zip(&mut splits).zip(&target) {
             if let Some(c) = split.as_mut().filter(|_| !compact) {
                 let taps = c.direct.iter().filter(|k| c.protect.contains(*k)).count();
                 let projected = 11 + (c.direct.len() + group.len() - 1 + 3 * taps) as i32;
                 c.balance(&mut sinks, job, rows, &first, projected);
-                sinks.prepare(&c.waste, job)?;
-                sinks.prepare(&c.residue, job)?;
+                let mut draw = sum.clone();
+                for &i in group {
+                    let (item, op) = net.branches[i];
+                    let n = active.iter().filter(|g| g.contains(&i)).count();
+                    draw.insert(item.into(), op.runs_s / n as f64);
+                }
+                c.provision(
+                    &mut sinks,
+                    job,
+                    rows,
+                    &fresh,
+                    net.branches[c.target].0,
+                    &draw,
+                )?;
             } else {
                 sinks.prepare(&first, job)?;
             }
@@ -230,7 +292,7 @@ impl<'a> Plant<'a> {
             retry_bands: Vec::new(),
             draw_limits,
         };
-        let physical = (hi.1 - lo.1).max(plant.sinks.height());
+        let physical = shape_height.max(plant.sinks.height());
         let mut err = String::new();
         let order = (0..active.len()).collect::<Vec<_>>();
         // A separate unobstructed track per remaining inlet supplies a
@@ -344,7 +406,9 @@ impl<'a> Plant<'a> {
                     Some(&c.owners),
                 )?;
                 crossings.extend(discharge.crossings);
-                self.sinks.place(b, discharge.end, &c.waste)?;
+                let mix = &c.discharges[row as usize];
+                self.sinks
+                    .install(b, discharge.end, &mix.peak, &mix.available)?;
                 let turn = base + P(9, 0);
                 b.belt(turn, d)?;
                 b.underground(turn.step(d, 1), turn.step(d, 6), d, 1)?;
@@ -411,7 +475,9 @@ impl<'a> Plant<'a> {
                     x += 1;
                 }
             }
-            self.sinks.place(&mut header, P(x, 0), &c.residue)?;
+            let mix = c.collector.as_ref().ok_or("余料汇流端缺少可用流量")?;
+            self.sinks
+                .install(&mut header, P(x, 0), &mix.peak, &mix.available)?;
             return packing::compact(b, &header, join, d, |board, by| {
                 let mut exits = output.clone();
                 exits.extend(ports.iter().map(|(k, &p)| (k.clone(), p + by)));

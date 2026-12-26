@@ -245,6 +245,7 @@ pub struct Entity {
     pub attrs: Value,
     pub recipe: String,
     pub cargo: Vec<String>,
+    pub(crate) disposal: Option<std::sync::Arc<crate::salvage::Dispatch>>,
 }
 impl Entity {
     pub fn new(name: &str, pos: P, d: u8, mut attrs: Value) -> Self {
@@ -259,6 +260,7 @@ impl Entity {
             attrs,
             recipe: String::new(),
             cargo: Vec::new(),
+            disposal: None,
         }
     }
     pub fn tiles(&self) -> impl Iterator<Item = P> {

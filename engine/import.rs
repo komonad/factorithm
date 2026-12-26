@@ -55,6 +55,7 @@ pub(crate) fn read_board(doc: &Value, site: Option<&str>) -> Answer<Board> {
             attrs: raw.clone(),
             recipe: raw["recipe"].as_str().unwrap_or_default().into(),
             cargo: vec![],
+            disposal: None,
         };
         if e.center() != (x, y) {
             return Err(format!("设备网格错位 {name} {pos:?}"));

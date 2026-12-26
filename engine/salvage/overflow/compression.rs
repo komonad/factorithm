@@ -5,11 +5,15 @@ use super::{Answer, Bank, Board, Job, Rates, BIN, BULK, E, EPS, N, P, RECYCLER, 
 use crate::board::{modules, Entity};
 use crate::inserters::{hand_capacity, throughput};
 use crate::linear::{decimal, scalar};
+use crate::plan::SurplusStrategy;
 use serde_json::json;
 
 #[derive(Clone)]
 struct Loop {
     fresh: Rates,
+    runs: f64,
+    product_s: f64,
+    returned: Rates,
     pickups: i32,
     exported: f64,
     pocket: bool,
@@ -148,6 +152,9 @@ impl Loop {
                     {
                         loops.push(Self {
                             fresh: inputs.into_iter().map(|(k, n)| (k, n * rate)).collect(),
+                            runs: rate,
+                            product_s: rate * product,
+                            returned: Rates::new(),
                             pickups: 2,
                             exported: rate * product,
                             pocket: false,
@@ -217,6 +224,12 @@ impl Loop {
                 }
                 loops.push(Self {
                     fresh,
+                    runs,
+                    product_s: count,
+                    returned: reclaim
+                        .iter()
+                        .map(|(k, q)| (k.clone(), q * count))
+                        .collect(),
                     pickups,
                     exported: 0.,
                     pocket: mixed && job.beacons,
@@ -246,6 +259,19 @@ impl Loop {
         loops
     }
 
+    fn dispatch(&self) -> std::sync::Arc<crate::salvage::Dispatch> {
+        std::sync::Arc::new(crate::salvage::Dispatch {
+            runs_s: self.runs,
+            fresh_s: self.fresh.clone(),
+            returned_s: self.returned.clone(),
+            product: self.output.clone(),
+            product_s: self.product_s,
+            recycling: self.reverse.clone(),
+            to_mixed_belt: self.returns_to_belt(),
+            capacity_s: self.runs * self.capacity,
+        })
+    }
+
     fn returns_to_belt(&self) -> bool {
         self.exported > 0.
     }
@@ -267,6 +293,7 @@ impl Loop {
             };
             let mut machine = Entity::new(&self.machine, p + P(2, 2), N, attrs);
             machine.recipe = self.recipe.clone();
+            machine.disposal = Some(self.dispatch());
             machine.cargo.push(self.output.clone());
             b.insert(machine)?;
             for x in 1..=2 {
@@ -297,6 +324,7 @@ impl Loop {
                 e.cargo.extend(self.fresh.keys().cloned());
             } else {
                 e.cargo.push(self.output.clone());
+                e.disposal = Some(self.dispatch());
             }
             b.insert(e)?;
         }
@@ -368,6 +396,45 @@ impl Layout {
         (machines, wires, self.size().0, hands, modules)
     }
 
+    fn work(&self, job: &Job) -> f64 {
+        let db = job.rules();
+        let salvage = self
+            .bank
+            .stages
+            .iter()
+            .flat_map(|s| s.iter())
+            .map(|(k, q)| {
+                let name = format!("{k}-recycling");
+                q * db.recipes[&name].time / db.machines[RECYCLER].speed
+            })
+            .sum::<f64>();
+        salvage
+            + self
+                .stages
+                .iter()
+                .map(|s| {
+                    let make = s.runs * db.recipes[&s.recipe].time / db.machines[&s.machine].speed;
+                    let back = if s.returns_to_belt() {
+                        0.
+                    } else {
+                        s.product_s * db.recipes[&s.reverse].time / db.machines[RECYCLER].speed
+                    };
+                    make + back
+                })
+                .sum::<f64>()
+    }
+
+    fn better(&self, other: &Self, job: &Job) -> bool {
+        if job.surplus_strategy == SurplusStrategy::Manufacture {
+            let (a, b) = (self.work(job), other.work(job));
+            if self.score().0 <= other.score().0 && (a - b).abs() > EPS {
+                return a < b;
+            }
+        }
+        self.score() < other.score()
+            || self.score() == other.score() && self.margin() > other.margin()
+    }
+
     fn margin(&self) -> f64 {
         self.stages
             .iter()
@@ -380,6 +447,16 @@ impl Layout {
     }
 
     pub(super) fn fit(rates: &Rates, job: &Job, stacked: bool, pitch: i32) -> Answer<Self> {
+        Self::allocate(rates, rates, job, stacked, pitch)
+    }
+
+    pub(super) fn allocate(
+        rates: &Rates,
+        available: &Rates,
+        job: &Job,
+        stacked: bool,
+        pitch: i32,
+    ) -> Answer<Self> {
         let mut profiles = super::Returns::new(job);
         if pitch >= 7 {
             profiles.depth = (pitch - 1) / 2;
@@ -388,11 +465,16 @@ impl Layout {
             bank: profiles.bank(rates, stacked)?,
             stages: Vec::new(),
         };
-        if best.bank.pairs < 2 {
+        if job.surplus_strategy == SurplusStrategy::Direct || best.bank.pairs < 2 {
             return Ok(best);
         }
         let width = best.size().0;
-        let mut choices = Loop::candidates(rates, job, stacked);
+        let mut choices = Loop::candidates(available, job, stacked);
+        choices.retain(|s| {
+            s.fresh
+                .iter()
+                .all(|(k, q)| rates.get(k).is_some_and(|v| *v + EPS >= *q))
+        });
         // An enclosed loop can share two columns with a final unpaired recycler.
         choices.sort_by_key(|s| (!s.returns_to_belt(), s.pickups));
         best.explore(
@@ -459,10 +541,7 @@ impl Layout {
                 bank,
                 stages: path.clone(),
             };
-            if candidate.size().0 <= width
-                && (candidate.score() < self.score()
-                    || candidate.score() == self.score() && candidate.margin() > self.margin())
-            {
+            if candidate.size().0 <= width && candidate.better(self, profiles.job) {
                 *self = candidate;
             }
             if choices[i + 1..]
@@ -704,6 +783,57 @@ mod tests {
         job.recipes.clear();
         rates.insert("iron-plate".into(), 80.);
         assert!(Layout::plan(&rates, &job, false)?.stages.is_empty());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+    #[test]
+    fn a_planned_compression_cycle_survives_placement_and_returns_only_its_own_inputs() -> Answer<()>
+    {
+        let job = Job::parse(r#"{"surface":"fulgora","surplus_strategy":"manufacture"}"#)?;
+        let rates = Rates::from([
+            ("iron-gear-wheel".to_owned(), 40.),
+            ("steel-plate".to_owned(), 20.),
+            ("processing-unit".to_owned(), 6.),
+            ("concrete".to_owned(), 20.),
+        ]);
+        let op = Loop::candidates(&rates, &job, true)
+            .into_iter()
+            .find(|s| s.recipe == "recycler" && !s.returns_to_belt())
+            .unwrap();
+        let mut part = Board::default();
+        op.build(&mut part, P(0, 0))?;
+        part.rotate_cw();
+        let mut b = Board::default();
+        b.append(&part, P(10, 20))?;
+        let rows = crate::salvage::operations(&b);
+        assert_eq!(rows.len(), 1);
+        let recipe = &rows[0];
+        let ops = job.rules();
+        let entity = b.entities.iter().find(|e| e.disposal.is_some()).unwrap();
+        assert_eq!(
+            entity.center(),
+            (recipe["x"].as_f64().unwrap(), recipe["y"].as_f64().unwrap())
+        );
+        for (k, n) in &ops.recipes[&op.recipe].inputs {
+            assert!(
+                (op.fresh[k] + op.returned.get(k).copied().unwrap_or_default() - n * op.runs).abs()
+                    < EPS
+            );
+            assert!(op.fresh[k] <= rates[k] + EPS);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn direct_disposal_never_allocates_a_manufacturing_stage() -> Answer<()> {
+        let job = Job::parse(r#"{"surface":"fulgora","surplus_strategy":"direct"}"#)?;
+        let rates = Rates::from([("stone".to_owned(), 90.), ("ice".to_owned(), 42.)]);
+        let plan = Layout::allocate(&rates, &rates, &job, true, 11)?;
+        assert!(plan.stages.is_empty());
         Ok(())
     }
 }

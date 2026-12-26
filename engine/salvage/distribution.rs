@@ -14,7 +14,7 @@ type Feed = Vec<(String, u64)>;
 pub(super) struct Sinks {
     pitch: i32,
     sizes: std::collections::BTreeMap<Feed, Answer<P>>,
-    modules: std::collections::BTreeMap<Feed, (Board, P)>,
+    modules: std::collections::BTreeMap<(Feed, Feed), (Board, P)>,
 }
 
 impl Sinks {
@@ -40,21 +40,55 @@ impl Sinks {
             .clone()
     }
     pub fn prepare(&mut self, rates: &Rates, job: &Job) -> Answer<()> {
-        if let std::collections::btree_map::Entry::Vacant(entry) =
-            self.modules.entry(Self::key(rates))
-        {
+        self.provision(rates, rates, job)
+    }
+
+    pub fn provision(&mut self, rates: &Rates, available: &Rates, job: &Job) -> Answer<()> {
+        let key = (Self::key(rates), Self::key(available));
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.modules.entry(key) {
             let mut unit = Board::default();
-            let size = overflow::stacked_build(&mut unit, P(0, 0), rates, job, self.pitch)?;
+            let size = if rates == available {
+                overflow::stacked_build(&mut unit, P(0, 0), rates, job, self.pitch)?
+            } else {
+                overflow::sized_build(&mut unit, rates, available, job, self.pitch)?
+            };
             entry.insert((unit, size));
         }
         Ok(())
     }
+
     pub fn place(&self, b: &mut Board, start: P, rates: &Rates) -> Answer<()> {
+        self.install(b, start, rates, rates)
+    }
+
+    pub fn install(&self, b: &mut Board, start: P, rates: &Rates, available: &Rates) -> Answer<()> {
         let (module, _) = self
             .modules
-            .get(&Self::key(rates))
+            .get(&(Self::key(rates), Self::key(available)))
             .ok_or("缺少余料处理单元")?;
         b.append(module, start)
+    }
+}
+
+/// Peak flow sizes the terminal bank. Manufacturing may draw only material
+/// left after the primary consumer has taken its share at the priority tap.
+pub(super) struct Blend {
+    pub peak: Rates,
+    pub available: Rates,
+}
+
+impl Blend {
+    fn new(peak: &Rates, steady: &Rates) -> Self {
+        let mut peak = peak.clone();
+        let mut available = Rates::new();
+        for (item, q) in &mut peak {
+            let supply = steady.get(item).copied().unwrap_or_default();
+            if supply > crate::plan::EPS {
+                *q = q.max(supply);
+                available.insert(item.clone(), supply);
+            }
+        }
+        Self { peak, available }
     }
 }
 
@@ -100,6 +134,8 @@ pub(super) struct Split {
     pub target: usize,
     pub waste: Rates,
     pub residue: Rates,
+    pub discharges: Vec<Blend>,
+    pub collector: Option<Blend>,
 }
 impl Split {
     pub fn plan(
@@ -169,6 +205,8 @@ impl Split {
                 .collect(),
             owners,
             target,
+            discharges: Vec::new(),
+            collector: None,
             waste,
             residue,
         })
@@ -176,6 +214,59 @@ impl Split {
 }
 
 impl Split {
+    /// Rows are indexed from the common outlet. A straight continuation
+    /// has priority over the local side load at every merge.
+    pub fn provision(
+        &mut self,
+        sinks: &mut Sinks,
+        job: &Job,
+        rows: i32,
+        fresh: &Rates,
+        high: &str,
+        draw: &Rates,
+    ) -> Answer<()> {
+        if job
+            .floor
+            .get("recovery_supply")
+            .is_some_and(|s| s == "pooled")
+        {
+            self.discharges = (0..rows)
+                .map(|_| Blend::new(&self.waste, &self.waste))
+                .collect();
+            self.collector = Some(Blend::new(&self.residue, &self.residue));
+            sinks.prepare(&self.waste, job)?;
+            return sinks.prepare(&self.residue, job);
+        }
+        let mut remaining = draw.get(high).copied().unwrap_or_default();
+        let mut discharges = Vec::new();
+        for _ in 0..rows {
+            let mut available = fresh.clone();
+            if let Some(q) = available.get_mut(high) {
+                let take = remaining.min(*q);
+                remaining -= take;
+                *q -= take;
+            }
+            let mix = Blend::new(&self.waste, &available);
+            sinks.provision(&mix.peak, &mix.available, job)?;
+            discharges.push(mix);
+        }
+        discharges.reverse();
+        self.discharges = discharges;
+        let available = fresh
+            .iter()
+            .map(|(k, q)| {
+                (
+                    k.clone(),
+                    q * f64::from(rows) - draw.get(k).copied().unwrap_or_default(),
+                )
+            })
+            .collect();
+        let mix = Blend::new(&self.residue, &available);
+        sinks.provision(&mix.peak, &mix.available, job)?;
+        self.collector = Some(mix);
+        Ok(())
+    }
+
     pub fn balance(
         &mut self,
         sinks: &mut Sinks,
@@ -240,5 +331,41 @@ impl Split {
             self.residue.insert(k.clone(), *q);
             self.owners.insert(k.clone(), 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn side_loading_priorities_leave_distinct_surplus_at_each_tap() {
+        let mix = Rates::from([
+            ("iron-gear-wheel".to_owned(), 10.),
+            ("stone".to_owned(), 2.),
+        ]);
+        let mut split = Split {
+            protect: Default::default(),
+            direct: vec![],
+            owners: Map::new(),
+            target: 0,
+            waste: mix.clone(),
+            residue: Rates::from([("ice".into(), 1.)]),
+            discharges: vec![],
+            collector: None,
+        };
+        let job = Job::parse(r#"{"surface":"fulgora"}"#).unwrap();
+        let mut sinks = Sinks::with_pitch(11);
+        let draw = Rates::from([("iron-gear-wheel".into(), 17.)]);
+        split
+            .provision(&mut sinks, &job, 3, &mix, "iron-gear-wheel", &draw)
+            .unwrap();
+        let supply = split
+            .discharges
+            .iter()
+            .map(|m| m.available.get("iron-gear-wheel").copied().unwrap_or(0.))
+            .collect::<Vec<_>>();
+        assert_eq!(supply, [10., 3., 0.]);
+        assert!(split.discharges.iter().all(|m| m.peak == mix));
     }
 }

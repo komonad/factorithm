@@ -11,7 +11,7 @@ import {
   showDialog,
   worlds,
 } from "./controls.js";
-import { configurePlanner, plannerTitle } from "./planner.js";
+import { configurePlanner, plannerTitle, recoveryLoads } from "./planner.js";
 import { editOrder, orderSummary, readOrder } from "./objectives.js";
 import { configEditor } from "./configs.js";
 import { layoutError, renderLayoutSearch, setupLayoutSearch } from "./layout-search.js";
@@ -1512,7 +1512,7 @@ function renderDetails({ layout, metrics: m, surface, search, heating, belts, be
   );
 }
 
-function renderLoads({ loads, processes }) {
+function renderLoads({ loads, processes, recovery }) {
   const tab = document.querySelector('[aria-controls="loads"]');
   tab.hidden = !loads?.length;
   $("loads").replaceChildren();
@@ -1522,10 +1522,14 @@ function renderLoads({ loads, processes }) {
   for (const field of ["配方", "机器", "次数 / 秒", "理论上限 / 秒", "负载率"])
     head.append(element("span", "", field));
   $("loads").append(head);
-  for (const p of loads) {
+  const additional = recoveryLoads(recovery);
+  for (const p of [...loads, ...additional]) {
     const recipe = recipes.get(p.recipe);
+    if (p === additional[0]) {
+      $("loads").append(element("strong", "", "余料制造 · 预计负载"));
+    }
     const title = label(p.recipe),
-      output = Object.keys(recipe?.outputs || {})[0];
+      output = p.product || Object.keys(recipe?.outputs || {})[0];
     const row = element("div", "load-row");
     const name = output ? button("追踪" + label(output)) : element("span");
     if (output) {
@@ -1534,7 +1538,9 @@ function renderLoads({ loads, processes }) {
       name.onclick = () => locate(output);
       name.setAttribute("aria-pressed", String($("material").value === output));
     }
-    name.title = title + (recipe ? " · " + label(recipe.machine) : "") + " · " + p.recipe;
+    const tool = p.machine || recipe?.machine;
+    const feed = p.product ? (p.to_mixed_belt ? " · 送往混合回收带" : " · 独立回收并返料") : "";
+    name.title = title + (tool ? " · " + label(tool) : "") + feed + " · " + p.recipe;
     name.append(element("span", "", title));
     const pct = element("span", "fraction", (p.fraction * 100).toFixed(1) + "%");
     pct.style.setProperty("--load", Math.min(100, p.fraction * 100) + "%");
