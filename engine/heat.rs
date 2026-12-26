@@ -292,105 +292,120 @@ fn route_contacts(
     compact_tree: bool,
     refit: bool,
 ) -> Answer<usize> {
-    let mut base = b.clone();
-    let guard = terminals(&base, links);
-    if compact_tree && trial % 3 == 1 {
-        let mut early = base.clone();
-        if grow(&mut early, size, links, &[]).is_ok() {
-            base = early;
-        }
-    }
-    let distributed = compact_tree && b.entities.iter().filter(|e| e.name == TOWER).count() > 2;
-    let priced_cuts = distributed && spacing(trial) == Spacing::Shared;
-    let soft = priced_cuts || matches!(trial % 4, 1 | 2);
-    let mut prices = BTreeMap::new();
-    if soft {
-        for p in rect(P(1, 0), P(size.0 - 1, size.1)) {
-            if !base.occ.contains_key(&p) {
-                prices.insert(p, 18);
+    let mut offset = 0u32;
+    'restart: loop {
+        let mut base = b.clone();
+        let guard = terminals(&base, links);
+        if compact_tree && trial % 3 == 1 {
+            let mut early = base.clone();
+            if grow(&mut early, size, links, &[]).is_ok() {
+                base = early;
             }
         }
-    }
-    let mut rounds = 0;
-    let mut patches = 0;
-    let mut last_fit = usize::MAX;
-    for pass in 0..if compact_tree && heating(b) < tower_watts() {
-        6
-    } else {
-        14
-    } {
-        let mut next = base.clone();
-        let seed = job.seed.wrapping_add((trial + pass) as u32);
-        rounds += crate::fabric::priced(&mut next, size, links, seed, &prices)?;
-        crossings::open(&mut next)?;
-        if compact_tree {
-            crate::power::construction(&mut next, size, job)?;
+        let distributed = compact_tree && b.entities.iter().filter(|e| e.name == TOWER).count() > 2;
+        let priced_cuts = distributed && spacing(trial) == Spacing::Shared;
+        let soft = priced_cuts || matches!(trial % 4, 1 | 2);
+        let mut prices = BTreeMap::new();
+        if soft {
+            for p in rect(P(1, 0), P(size.0 - 1, size.1)) {
+                if !base.occ.contains_key(&p) {
+                    prices.insert(p, 18);
+                }
+            }
         }
-        let movable = next
-            .occ
-            .keys()
-            .filter(|p| !base.occ.contains_key(p) && !guard.contains(p))
-            .copied()
-            .collect();
-        let options = Crossings::new(&next, &BTreeSet::new());
-        let grid = Grid::new(&next, size, &options, &BTreeSet::new(), &[], movable);
-        let plan = if priced_cuts {
-            grid.priced(&options)?
+        let mut rounds = 0;
+        let mut patches = 0;
+        let mut last_fit = usize::MAX;
+        for pass in 0..if compact_tree && heating(b) < tower_watts() {
+            6
         } else {
-            grid.plan(&options)?
-        };
-        let mut ready = plan.displace.is_empty();
-        if ready {
-            install(&mut next, &plan.tree, &options)?;
-        } else if refit
-            && patches < 4
-            && plan.displace.len() < last_fit
-            && plan.displace.iter().all(|&p| {
-                next.get(p)
-                    .is_some_and(|e| matches!(e.name.as_str(), "pipe" | "pipe-to-ground"))
-            })
-        {
-            patches += 1;
-            last_fit = plan.displace.len();
-            if let Ok((patched, n)) = refit_pipes(&next, &base, size, &plan, &options, seed) {
-                next = patched;
-                rounds += n;
-                ready = true;
+            14
+        } {
+            let mut next = base.clone();
+            let seed = job
+                .seed
+                .wrapping_add((trial + pass) as u32)
+                .wrapping_add(offset);
+            match crate::fabric::priced(&mut next, size, links, seed, &prices) {
+                Ok(n) => rounds += n,
+                Err(_) if pass > 0 && offset < 3 => {
+                    // Heat reservations depend on the previous material paths.
+                    // Reopen those decisions if a later pass loses connectivity.
+                    offset += 1;
+                    continue 'restart;
+                }
+                Err(e) => return Err(e),
             }
-        }
-        if ready {
-            next.open_spans()?;
-            compact_belts(&mut next)?;
+            crossings::open(&mut next)?;
             if compact_tree {
-                if distributed {
-                    forest::refine(&mut next, b, size)?;
-                } else {
-                    compact::refine(&mut next, size)?;
-                }
-            } else if !base.heat_clearance.is_empty() {
-                if let Some(shared) = (refit && !self_fueled::distributed(job, trial))
-                    .then(|| self_fueled::consolidate(&next, &base, size))
-                    .flatten()
-                {
-                    next = shared;
-                } else {
-                    forest::refine(&mut next, &base, size)?;
-                    prime::connect(&mut next)?;
-                    ignition::monitor(&mut next)?;
-                }
+                crate::power::construction(&mut next, size, job)?;
             }
-            *b = next;
-            return Ok(rounds);
-        }
-        for p in plan.displace {
-            if soft && pass < 4 {
-                *prices.entry(p).or_default() += 75;
+            let movable = next
+                .occ
+                .keys()
+                .filter(|p| !base.occ.contains_key(p) && !guard.contains(p))
+                .copied()
+                .collect();
+            let options = Crossings::new(&next, &BTreeSet::new());
+            let grid = Grid::new(&next, size, &options, &BTreeSet::new(), &[], movable);
+            let plan = if priced_cuts {
+                grid.priced(&options)?
             } else {
-                base.reserved.insert(p);
+                grid.plan(&options)?
+            };
+            let mut ready = plan.displace.is_empty();
+            if ready {
+                install(&mut next, &plan.tree, &options)?;
+            } else if refit
+                && patches < 4
+                && plan.displace.len() < last_fit
+                && plan.displace.iter().all(|&p| {
+                    next.get(p)
+                        .is_some_and(|e| matches!(e.name.as_str(), "pipe" | "pipe-to-ground"))
+                })
+            {
+                patches += 1;
+                last_fit = plan.displace.len();
+                if let Ok((patched, n)) = refit_pipes(&next, &base, size, &plan, &options, seed) {
+                    next = patched;
+                    rounds += n;
+                    ready = true;
+                }
+            }
+            if ready {
+                next.open_spans()?;
+                compact_belts(&mut next)?;
+                if compact_tree {
+                    if distributed {
+                        forest::refine(&mut next, b, size)?;
+                    } else {
+                        compact::refine(&mut next, size)?;
+                    }
+                } else if !base.heat_clearance.is_empty() {
+                    if let Some(shared) = (refit && !self_fueled::distributed(job, trial))
+                        .then(|| self_fueled::consolidate(&next, &base, size))
+                        .flatten()
+                    {
+                        next = shared;
+                    } else {
+                        forest::refine(&mut next, &base, size)?;
+                        prime::connect(&mut next)?;
+                        ignition::monitor(&mut next)?;
+                    }
+                }
+                *b = next;
+                return Ok(rounds);
+            }
+            for p in plan.displace {
+                if soft && pass < 4 {
+                    *prices.entry(p).or_default() += 75;
+                } else {
+                    base.reserved.insert(p);
+                }
             }
         }
+        return Err("热管与物料路径无法同时连通".into());
     }
-    Err("热管与物料路径无法同时连通".into())
 }
 
 fn distances(b: &Board, contacts: bool) -> Answer<BTreeMap<P, usize>> {
