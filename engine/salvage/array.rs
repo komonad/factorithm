@@ -7,6 +7,7 @@ use super::{
     packing::{self, Block},
     production::{Branch, Network},
     rack::Rack,
+    sorting::{self, Mode, Outlet, Sorter},
 };
 use crate::{
     board::*,
@@ -29,11 +30,11 @@ struct Shape {
 pub(super) struct Plant<'a> {
     pub net: Network<'a>,
     pub rows: i32,
+    pub inlets: i32,
     pub(super) pitch: i32,
     pub beacons: usize,
     pub faces: usize,
-    first: Rates,
-    returns: Vec<Rates>,
+    returns: Vec<super::distribution::Blend>,
     pub branches: Vec<Branch>,
     blocks: Vec<Block>,
     pub rack: Rack,
@@ -41,7 +42,8 @@ pub(super) struct Plant<'a> {
     pub draw_limits: Map<std::ops::RangeInclusive<f64>>,
     sinks: Sinks,
     compact: bool,
-    cascade: bool,
+    sorters: std::collections::BTreeMap<Vec<usize>, Outlet>,
+    taps: Vec<Option<Sorter>>,
     detached: bool,
 }
 
@@ -142,7 +144,21 @@ impl<'a> Plant<'a> {
             .map(|&(_, op)| products(op, super::production::branch_rate(op)))
             .collect::<Vec<_>>();
         let first = products(net.root, take);
-        let per_bank = net.bank_capacity(take, rows, banks);
+        let mode = Mode::select(job);
+        let merged = rows == 2
+            && mode == Mode::Flow
+            && first.values().sum::<f64>() <= super::production::lane_rate() + crate::plan::EPS;
+        let collectors = if merged { 1 } else { rows };
+        let streaming = mode != Mode::Arms && collectors == 1;
+        let mut secondary = Vec::new();
+        let mut taps = Vec::new();
+        let inlets = net.inlets(job, rows, banks);
+        let per_bank = if inlets == net.input_belts() {
+            net.bank_capacity(take, rows, banks)
+        } else {
+            (f64::from(inlets) * crate::catalog::data().belt_rate(net.feed) / f64::from(banks))
+                .min(take * f64::from(rows))
+        };
         let utilization = (capacity / take).min(per_bank / (take * f64::from(rows)));
         let mut mixed_headroom = true;
         let mut active = vec![Vec::new(); banks as usize];
@@ -176,11 +192,33 @@ impl<'a> Plant<'a> {
             let branch = Branch::size(op, nominal / headroom);
             let cap = branch.rate.min(supply);
             branches.push(branch);
+            let mut outlet = Sorter::default();
+            let mut steady = Rates::new();
+            let incoming = net.root.outputs[feed] * net.root.runs_s / f64::from(banks);
+            let full = streaming
+                && mode == Mode::Flow
+                && op.outputs.len() > 1
+                && branch.rate * headroom >= first[feed] * f64::from(rows);
+            let processed = if full { incoming.min(cap) } else { nominal };
             for (item, q) in rates.iter_mut() {
                 let available = cap * op.outputs[item];
                 let demand = net.factory.inputs_s.get(item).copied().unwrap_or_default() / n as f64;
+                if demand > 0. {
+                    outlet.add(mode, item, available, demand, false);
+                }
                 *q = available - 0.9 * demand.min(available);
+                steady.insert(
+                    item.clone(),
+                    (processed * op.outputs[item] - demand).max(0.),
+                );
             }
+            let steady: &Rates = if super::production::unstacked() {
+                &steady
+            } else {
+                rates
+            };
+            secondary.push(super::distribution::Blend::new(rates, steady));
+            taps.push((mode != Mode::Arms && op.outputs.len() > 1).then_some(outlet));
             if op.outputs.len() == 1 {
                 let low = nominal * super::distribution::MIN_DRAW;
                 let high = cap * headroom;
@@ -270,6 +308,7 @@ impl<'a> Plant<'a> {
         } else {
             None
         };
+        let mut sorters = std::collections::BTreeMap::new();
         if selection.is_none() {
             for ((group, split), sum) in active.iter().zip(&mut splits).zip(&target) {
                 if let Some(c) = split.as_mut().filter(|_| !compact) {
@@ -291,33 +330,56 @@ impl<'a> Plant<'a> {
                         &draw,
                     )?;
                 } else {
-                    sinks.prepare(&first, job)?;
+                    let peak = products(net.root, take * f64::from(rows / collectors));
+                    let steady = if super::production::unstacked() {
+                        products(net.root, net.root.runs_s / f64::from(banks * collectors))
+                    } else {
+                        peak.clone()
+                    };
+                    let mut outlet = Outlet::new(peak, steady, streaming);
+                    if super::production::unstacked() || streaming {
+                        for k in &net.direct {
+                            let draw = net.factory.inputs_s[k] / f64::from(banks * collectors);
+                            outlet.divert(mode, k, draw, false);
+                        }
+                        for &i in group.iter().rev() {
+                            let (k, op) = net.branches[i];
+                            let n = active.iter().filter(|g| g.contains(&i)).count();
+                            let drain = op.outputs.len() > 1
+                                && branches[i].rate * headroom >= first[k] * f64::from(rows);
+                            outlet.divert(
+                                mode,
+                                k,
+                                op.runs_s / (n as f64 * f64::from(collectors)),
+                                drain,
+                            );
+                        }
+                    }
+                    let mix = &outlet.residue;
+                    sinks.provision(&mix.peak, &mix.available, job)?;
+                    sorters.insert(group.clone(), outlet);
                 }
             }
         }
         for (i, (_, op)) in net.branches.iter().enumerate() {
             if op.outputs.len() > 1 {
-                sinks.prepare(&returns[i], job)?;
+                let mix = &secondary[i];
+                sinks.provision(&mix.peak, &mix.available, job)?;
             }
         }
         let mut plant = Self {
             net,
+            inlets,
             rows,
             pitch: 0,
             beacons,
             faces,
-            first,
-            returns,
+            returns: secondary,
             branches,
             sinks,
             compact,
-            cascade: job.floor.get("recovery_sort").map_or_else(
-                || {
-                    super::production::unstacked()
-                        && job.constraints.get("max_splitters").is_none_or(|v| v != 0)
-                },
-                |v| v == "splitters",
-            ),
+            sorters,
+            taps,
             detached,
             blocks: Vec::new(),
             rack: Rack::default(),
@@ -545,6 +607,9 @@ impl<'a> Plant<'a> {
                 self.complete(Block { board, exits }, &[c.target], d)
             });
         } else {
+            let outlet = self.sorters.get(group).ok_or("缺少分拣带流量")?;
+            let mix = &outlet.residue;
+            let mut lower = None;
             for row in (0..self.rows).rev() {
                 let base = start.step(d ^ 2, row * self.pitch);
                 let mut pos = if self.faces == 2 {
@@ -557,9 +622,16 @@ impl<'a> Plant<'a> {
                     .iter()
                     .map(String::as_str)
                     .chain(group.iter().rev().map(|&i| net.branches[i].0));
-                if self.cascade && self.rows == 1 {
-                    let end = super::junction::cascade(b, pos, keys, d, &mut output)?;
-                    self.sinks.place(b, end, &self.first)?;
+                if let Some(sorter) = &outlet.sorter {
+                    if self.rows == 2 {
+                        let Some(second) = lower else {
+                            lower = Some(pos);
+                            continue;
+                        };
+                        pos = sorting::join(b, pos, second)?;
+                    }
+                    let end = sorter.place(b, pos, d, &mut output)?;
+                    self.sinks.install(b, end, &mix.peak, &mix.available)?;
                     continue;
                 }
                 east(b, base.1, pos.0, pos.0 + 1, "")?;
@@ -581,7 +653,7 @@ impl<'a> Plant<'a> {
                     }
                     pos.0 += step;
                 }
-                self.sinks.place(b, pos, &self.first)?;
+                self.sinks.install(b, pos, &mix.peak, &mix.available)?;
             }
         }
         unit.exits = output;
@@ -712,8 +784,8 @@ impl<'a> Plant<'a> {
             .outputs
             .keys()
             .filter(|k| self.net.factory.inputs_s.contains_key(*k));
-        if self.cascade && op.outputs.len() > 1 {
-            to = super::junction::cascade(b, to, products.map(String::as_str), d, &mut unit.exits)?;
+        if let Some(sorter) = &self.taps[i] {
+            to = sorter.place(b, to, d, &mut unit.exits)?;
         } else {
             for product in products {
                 let pin = if op.outputs.len() == 1 {
@@ -741,7 +813,8 @@ impl<'a> Plant<'a> {
             }
         }
         if op.outputs.len() > 1 {
-            self.sinks.place(b, to, &self.returns[i])?;
+            let mix = &self.returns[i];
+            self.sinks.install(b, to, &mix.peak, &mix.available)?;
         }
         unit.seal();
         Ok(unit)

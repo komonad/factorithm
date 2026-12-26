@@ -262,8 +262,8 @@ impl Loop {
         loops
     }
 
-    fn dispatch(&self) -> std::sync::Arc<crate::salvage::Dispatch> {
-        std::sync::Arc::new(crate::salvage::Dispatch {
+    fn dispatch(&self) -> std::sync::Arc<crate::salvage::Role> {
+        std::sync::Arc::new(crate::salvage::Role::Assembly(crate::salvage::Dispatch {
             runs_s: self.runs,
             fresh_s: self.fresh.clone(),
             returned_s: self.returned.clone(),
@@ -272,7 +272,7 @@ impl Loop {
             recycling: self.reverse.clone(),
             to_mixed_belt: self.returns_to_belt(),
             capacity_s: self.runs * self.capacity,
-        })
+        }))
     }
 
     fn returns_to_belt(&self) -> bool {
@@ -295,7 +295,7 @@ impl Loop {
         };
         let mut machine = Entity::new(&self.machine, p + P(1, side * 3), N, attrs);
         machine.recipe = self.recipe.clone();
-        machine.disposal = Some(self.dispatch());
+        machine.recovery = Some(self.dispatch());
         machine.cargo.push(self.output.clone());
         b.insert(machine)?;
         let inward = if side > 0 { N } else { S };
@@ -341,7 +341,7 @@ impl Loop {
                 e.cargo.extend(self.fresh.keys().cloned());
             } else {
                 e.cargo.push(self.output.clone());
-                e.disposal = Some(self.dispatch());
+                e.recovery = Some(self.dispatch());
             }
             b.insert(e)?;
         }
@@ -410,15 +410,16 @@ impl Layout {
 
     pub(super) fn score(&self) -> (usize, usize, i32, usize, usize) {
         let n = self.bank.pairs as usize;
-        let arms = self.bank.arms as usize;
+        let arms = self
+            .bank
+            .pickups
+            .iter()
+            .map(|p| p.arms as usize)
+            .sum::<usize>();
         let mut machines = 2 * n;
         let transfers = self.bank.pose.transfer.iter().flatten().count();
-        let mut hands = n * (arms + transfers);
-        let mut wires = if transfers == 0 {
-            0
-        } else {
-            n * (arms + transfers - 1)
-        };
+        let mut hands = arms + n * transfers;
+        let mut wires = if transfers == 0 { 0 } else { hands - n };
         let mut modules = n * self.bank.slots.iter().sum::<usize>();
         for unit in &self.stages {
             machines += 1 + usize::from(!unit.returns_to_belt());
@@ -597,6 +598,24 @@ impl Layout {
         }
     }
 
+    pub(super) fn assign(&mut self, available: &Rates, job: &Job, pitch: i32) {
+        let mut net = available.clone();
+        for stage in &self.stages {
+            for (name, q) in &stage.fresh {
+                *net.entry(name.clone()).or_default() -= q;
+            }
+            if stage.returns_to_belt() {
+                *net.entry(stage.output.clone()).or_default() += stage.exported;
+            }
+        }
+        net.retain(|_, q| *q > EPS);
+        let depth = if self.bank.gaps == 0 && pitch >= 7 {
+            (pitch - 1) / 2
+        } else {
+            super::BEACON_COLUMN
+        };
+        self.bank.assign(&net, job, depth);
+    }
     pub(super) fn build(&self, b: &mut Board, start: P, rates: &Rates) -> Answer<()> {
         let mut feed = rates.clone();
         let mut x = 0;
@@ -659,7 +678,9 @@ impl Layout {
         let end = (0..self.bank.pairs)
             .flat_map(|i| {
                 let base = self.offset() + self.bank.column((i + odd) / 2);
-                self.bank.pickups(i % 2 == 0).map(move |x| base + x)
+                self.bank
+                    .pickups(i % 2 == 0, self.bank.pickups[i as usize].arms)
+                    .map(move |x| base + x)
             })
             .max()
             .ok_or("回收单元缺少取料位置")?;
@@ -673,7 +694,13 @@ impl Layout {
         self.bank.towers(b, start + P(self.offset(), 0))?;
         for i in 0..self.bank.pairs {
             let x = self.offset() + self.bank.column((i + odd) / 2);
-            self.bank.pair(b, start + P(x, 0), i % 2 == 0, &feed)?;
+            self.bank.pair(
+                b,
+                start + P(x, 0),
+                i % 2 == 0,
+                &feed,
+                self.bank.pickups[i as usize],
+            )?;
         }
         Ok(())
     }
@@ -928,7 +955,7 @@ mod dispatch_tests {
         assert_eq!(rows.len(), 1);
         let recipe = &rows[0];
         let ops = job.rules();
-        let entity = b.entities.iter().find(|e| e.disposal.is_some()).unwrap();
+        let entity = b.entities.iter().find(|e| e.recovery.is_some()).unwrap();
         assert_eq!(
             entity.center(),
             (recipe["x"].as_f64().unwrap(), recipe["y"].as_f64().unwrap())

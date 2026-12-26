@@ -216,7 +216,7 @@ fn model(b: &Board, plan: &Plan) -> Option<Model> {
         else {
             // Disposal capacity is separate from required production. Its
             // material may remain unused in this upper bound.
-            if e.disposal.is_some() || e.name == "recycler" {
+            if e.recovery.is_some() || e.name == "recycler" {
                 continue;
             }
             return None;

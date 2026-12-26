@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 mod array;
 mod dispatch;
 mod distribution;
-pub(crate) use dispatch::{manifest, Dispatch};
+pub(crate) use dispatch::{manifest, Dispatch, Role};
 mod junction;
 mod layout;
 mod ordering;
@@ -19,6 +19,7 @@ mod production;
 mod rack;
 mod risk;
 mod shape;
+mod sorting;
 mod stacks;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod study;

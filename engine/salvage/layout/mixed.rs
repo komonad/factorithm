@@ -114,7 +114,7 @@ pub(super) fn place(
         .chain(bus.sinks.values().flatten().map(|v| v.pin.before()))
         .chain(bus.sources.values().flatten().map(|v| v.pin.next()))
         .collect::<std::collections::BTreeSet<_>>();
-    let n = plant.net.input_belts();
+    let n = plant.inlets;
     let amount = plant.net.root.runs_s / f64::from(n);
     let mut sinks = bus
         .sinks

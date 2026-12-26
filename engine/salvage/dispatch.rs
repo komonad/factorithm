@@ -15,6 +15,28 @@ pub(crate) struct Dispatch {
     pub capacity_s: f64,
 }
 
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub(crate) struct Intake {
+    pub feed_s: f64,
+    pub peak_s: f64,
+    pub hand_s: f64,
+    pub arms: i32,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum Role {
+    Assembly(Dispatch),
+    Intake(Intake),
+    Tap {
+        item: String,
+        kind: &'static str,
+        arrivals_s: f64,
+        draw_s: f64,
+        capture_s: f64,
+    },
+}
+
 #[derive(Default, serde::Serialize)]
 struct Balance {
     fresh_s: Rates,
@@ -64,6 +86,8 @@ pub(crate) fn manifest<'a>(
 ) -> Value {
     let mut balance = Balance::default();
     let mut stages = Vec::new();
+    let mut taps = Vec::new();
+    let mut intakes = Vec::new();
     let mut fixed = 0;
     let mut mixed = 0;
     let mut counts = crate::catalog::Map::<usize>::new();
@@ -75,27 +99,41 @@ pub(crate) fn manifest<'a>(
                 fixed += 1;
             }
         }
-        if let Some(stage) = e.disposal.as_deref() {
-            let mut row = json!(stage);
-            row["recipe"] = json!(e.recipe);
-            row["machine"] = json!(e.name);
+        let place = |mut row: Value, dst: &mut Vec<Value>| {
             if located {
                 let (x, y) = e.center();
                 row["x"] = json!(x);
                 row["y"] = json!(y);
             }
-            balance.add(stage);
-            stages.push(row);
-        } else if !e.recipe.is_empty() {
-            *counts.entry(e.recipe.clone()).or_default() += 1;
+            dst.push(row);
+        };
+        match e.recovery.as_deref() {
+            Some(Role::Assembly(stage)) => {
+                let mut row = json!(stage);
+                row["recipe"] = json!(e.recipe);
+                row["machine"] = json!(e.name);
+                balance.add(stage);
+                place(row, &mut stages);
+            }
+            Some(Role::Intake(load)) => place(json!(load), &mut intakes),
+            Some(tap @ Role::Tap { .. }) => place(json!(tap), &mut taps),
+            None if !e.recipe.is_empty() => *counts.entry(e.recipe.clone()).or_default() += 1,
+            None => (),
         }
     }
     balance.finish(surplus);
     let machines = counts.values().sum::<usize>() + mixed + stages.len();
-    json!({
+    let mut result = json!({
         "manufacturing":stages,"fixed_recyclers":fixed,"mixed_recyclers":mixed,
         "machine_count":machines,"process_counts":counts,"balance":balance
-    })
+    });
+    if !intakes.is_empty() {
+        result["intakes"] = json!(intakes);
+    }
+    if !taps.is_empty() {
+        result["sorters"] = json!(taps);
+    }
+    result
 }
 
 #[cfg(test)]

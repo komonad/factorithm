@@ -1,0 +1,285 @@
+//! Mixed products have three distinct contracts. A sink with independent
+//! disposal for every output can take the entire stream. A consumer may
+//! draw a fraction or require a priority port with a path for the excess.
+use crate::{
+    board::{Board, BULK, E, N, P, S},
+    catalog::Map,
+    inserters::{hand_capacity, throughput},
+    plan::{Answer, Job, EPS},
+};
+use serde_json::json;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Arms,
+    Priority,
+    Flow,
+}
+
+impl Mode {
+    pub fn select(job: &Job) -> Self {
+        match job.floor.get("recovery_sort").and_then(|x| x.as_str()) {
+            Some("arms") => Self::Arms,
+            Some("splitters") => Self::Priority,
+            _ if super::production::unstacked()
+                && job.constraints.get("max_splitters").is_none_or(|v| v != 0) =>
+            {
+                Self::Flow
+            }
+            _ => Self::Arms,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Tap {
+    Priority,
+    Drain,
+    Pickup,
+}
+
+/// A hand waiting for a sparse item can miss arrivals during its round trip.
+/// In the single-item limit the interval is a swing plus one interarrival.
+/// The filtered belt calibration also limits service at high arrival rates.
+fn capture(arrivals: f64, swing: f64, service: f64) -> f64 {
+    (arrivals / (1. + arrivals * swing)).min(service)
+}
+
+#[derive(Default)]
+pub(super) struct Sorter(Vec<(String, Tap, std::sync::Arc<super::Role>)>);
+
+impl Sorter {
+    pub fn add(&mut self, mode: Mode, name: &str, arrivals: f64, draw: f64, drain: bool) {
+        let swing = hand_capacity(BULK) as f64 / throughput(BULK, "direct");
+        let single = throughput(BULK, "feed-filtered").min(throughput(BULK, "extract"));
+        let tap = if mode == Mode::Priority {
+            Tap::Priority
+        } else if drain {
+            Tap::Drain
+        } else if draw <= capture(arrivals, swing, single) * super::distribution::MIN_DRAW + EPS {
+            Tap::Pickup
+        } else {
+            Tap::Priority
+        };
+        let role = super::Role::Tap {
+            item: name.into(),
+            kind: match tap {
+                Tap::Pickup => "pickup",
+                Tap::Drain => "filter",
+                Tap::Priority => "priority",
+            },
+            arrivals_s: arrivals,
+            draw_s: draw,
+            capture_s: capture(arrivals, swing, single),
+        };
+        self.0
+            .push((name.to_owned(), tap, std::sync::Arc::new(role)));
+        self.0.sort_by_key(|(_, kind, _)| *kind);
+    }
+
+    /// A filter can merge the preceding priority spill at its second input.
+    /// Put through-drains after priority taps to share that final merger.
+    pub fn place(&self, b: &mut Board, mut p: P, d: u8, exits: &mut Map<P>) -> Answer<P> {
+        let (out, through) = if d == N {
+            ("left", "right")
+        } else {
+            ("right", "left")
+        };
+        let anchor = |p: P| p + P(0, i32::from(d == S));
+        let mut spill = false;
+        let merger = |b: &mut Board, p: P| -> Answer<P> {
+            b.add(
+                super::junction::SPLITTER,
+                anchor(p),
+                E,
+                json!({"output_priority":through}),
+            )?;
+            b.belt(p.step(E, 1), E)?;
+            Ok(p.step(E, 2))
+        };
+        for (k, kind, role) in &self.0 {
+            let pin = if *kind == Tap::Pickup {
+                if spill {
+                    p = merger(b, p)?;
+                    spill = false;
+                }
+                b.belt(p, E)?;
+                let arm = p.step(d, 1);
+                b.add(
+                    BULK,
+                    arm,
+                    d ^ 2,
+                    json!({"use_filters":true, "filters":[
+                        {"index":1,"name":k,"quality":"normal","comparator":"="}
+                    ]}),
+                )?;
+                b.tag(arm, k);
+                let pin = p.step(d, 2);
+                p = p.step(E, 1);
+                pin
+            } else {
+                let selector = anchor(p);
+                b.add(
+                    super::junction::SPLITTER,
+                    selector,
+                    E,
+                    json!({"output_priority":out,
+                    "filter":{"name":k,"quality":"normal","comparator":"="}}),
+                )?;
+                b.belt(p.step(E, 1), E)?;
+                spill = *kind == Tap::Priority;
+                let pin = if spill {
+                    let priority = selector.step(d, 1).step(E, 1);
+                    b.add(
+                        super::junction::SPLITTER,
+                        priority,
+                        E,
+                        json!({"output_priority":out}),
+                    )?;
+                    b.tag(priority, k);
+                    p.step(E, 2).step(d, 2)
+                } else {
+                    b.belt(p.step(E, 1).step(d, 1), d)?;
+                    p.step(E, 1).step(d, 2)
+                };
+                p = p.step(E, 2);
+                pin
+            };
+            let id = b.belt(pin, d)?;
+            b.entities[id].recovery = Some(role.clone());
+            b.tag(pin, k);
+            if exits.insert(k.clone(), pin).is_some() {
+                return Err(format!("同一分拣带存在重复出口 · {k}"));
+            }
+        }
+        if spill {
+            p = merger(b, p)?;
+        }
+        Ok(p)
+    }
+}
+
+/// Each bank can serve a different subset of secondary recipes. Its
+/// unclaimed mixture must follow the physical taps assigned to that bank.
+pub(super) struct Outlet {
+    pub sorter: Option<Sorter>,
+    pub residue: super::distribution::Blend,
+}
+
+impl Outlet {
+    pub fn new(peak: crate::catalog::Rates, steady: crate::catalog::Rates, active: bool) -> Self {
+        Self {
+            sorter: active.then(Sorter::default),
+            residue: super::distribution::Blend::new(&peak, &steady),
+        }
+    }
+
+    pub fn divert(&mut self, mode: Mode, name: &str, draw: f64, drain: bool) {
+        let peak = self.residue.peak[name];
+        let full = mode == Mode::Flow && self.sorter.is_some() && drain;
+        if let Some(sorter) = &mut self.sorter {
+            sorter.add(mode, name, peak, draw, full);
+        }
+        if full {
+            self.residue.peak.remove(name);
+            self.residue.available.remove(name);
+        } else if let Some(q) = self.residue.available.get_mut(name) {
+            *q -= draw;
+            if *q <= EPS {
+                self.residue.available.remove(name);
+            }
+        }
+    }
+}
+
+/// Two side loads feed opposite lanes of the outgoing mixed stream.
+pub(super) fn join(b: &mut Board, a: P, z: P) -> Answer<P> {
+    let center = P(a.0, (a.1 + z.1).div_euclid(2));
+    for p in [a, z] {
+        let d = if p.1 < center.1 { S } else { N };
+        for i in 0..(p.1 - center.1).abs() {
+            b.belt(p.step(d, i), d)?;
+        }
+    }
+    b.belt(center, E)?;
+    Ok(center.step(E, 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::Rates;
+
+    #[test]
+    fn guarantees_apply_to_individual_taps_on_both_sides() -> Answer<()> {
+        let peak = Rates::from([
+            ("iron-plate".into(), 2.),
+            ("steel-plate".into(), 2.),
+            ("stone".into(), 2.),
+        ]);
+        let mut out = Outlet::new(peak.clone(), peak, true);
+        out.divert(Mode::Flow, "stone", 0.05, false);
+        out.divert(Mode::Flow, "iron-plate", 1.98, false);
+        out.divert(Mode::Flow, "steel-plate", 0.5, true);
+        assert!(!out.residue.peak.contains_key("steel-plate"));
+        assert!(!out.residue.available.contains_key("steel-plate"));
+        assert!((out.residue.available["iron-plate"] - 0.02).abs() < EPS);
+        assert!((out.residue.available["stone"] - 1.95).abs() < EPS);
+        let sorter = out.sorter.unwrap();
+        let parts = sorter
+            .0
+            .iter()
+            .map(|(_, kind, _)| *kind)
+            .collect::<Vec<_>>();
+        assert_eq!(parts, [Tap::Priority, Tap::Drain, Tap::Pickup]);
+        for d in [N, S] {
+            let mut b = Board::default();
+            let mut pins = Map::new();
+            let tail = sorter.place(&mut b, P(0, 0), d, &mut pins)?;
+            assert_eq!(tail, P(5, 0));
+            assert_eq!(pins.len(), 3);
+            assert_eq!(
+                b.entities
+                    .iter()
+                    .filter(|e| e.name.ends_with("splitter"))
+                    .count(),
+                3
+            );
+            assert_eq!(b.entities.iter().filter(|e| e.name == BULK).count(), 1);
+            b.rotate_cw();
+            let report = super::super::manifest([&b], &Rates::new(), true);
+            let rows = report["sorters"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            assert!(rows
+                .iter()
+                .all(|v| v["x"].is_number() && v["y"].is_number()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_priority_tap_without_a_drain_joins_the_overflow_before_an_arm() -> Answer<()> {
+        let mut sorter = Sorter::default();
+        sorter.add(Mode::Flow, "iron-plate", 2., 1.96, false);
+        sorter.add(Mode::Flow, "steel-plate", 2., 0.05, false);
+        let mut b = Board::default();
+        let z = sorter.place(&mut b, P(0, 0), S, &mut Map::new())?;
+        assert_eq!(z, P(5, 0));
+        assert_eq!(b.get(P(2, 0)).unwrap().attrs["output_priority"], "left");
+        assert_eq!(
+            b.get(P(4, 1)).unwrap().attrs["filters"][0]["name"],
+            "steel-plate"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn merging_two_rows_uses_opposed_side_loads() -> Answer<()> {
+        let mut b = Board::default();
+        assert_eq!(join(&mut b, P(6, -5), P(6, 6))?, P(7, 0));
+        assert_eq!(b.get(P(6, 0)).unwrap().d, E);
+        assert_eq!(b.get(P(6, -1)).unwrap().d, S);
+        assert_eq!(b.get(P(6, 1)).unwrap().d, N);
+        Ok(())
+    }
+}

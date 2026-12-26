@@ -161,6 +161,23 @@ impl<'a> Network<'a> {
         (self.root.runs_s / crate::catalog::data().belt_rate(self.feed)).ceil() as i32
     }
 
+    /// Leave intake capacity for short runs of poor yields. Independent
+    /// origins can use one lane group per row without further fan-out.
+    pub fn inlets(&self, job: &Job, rows: i32, banks: i32) -> i32 {
+        let minimum = self.input_belts();
+        if !unstacked()
+            || job
+                .constraints
+                .get("minimum_input_belts")
+                .is_some_and(|v| v == true)
+        {
+            return minimum;
+        }
+        let available = self.root.runs_s / job.utilization.min(0.93);
+        let rate = crate::catalog::data().belt_rate(self.feed);
+        minimum.max(((available / rate).ceil() as i32).min(rows * banks))
+    }
+
     /// Independent draws split the external supply uniformly across banks.
     /// Every material diverted from a subset of banks is limited by that share.
     pub fn bank_capacity(&self, take: f64, rows: i32, banks: i32) -> f64 {

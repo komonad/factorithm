@@ -13,6 +13,7 @@ use crate::recovery::{
 use serde_json::json;
 
 mod compression;
+use super::dispatch::Intake;
 use compression::Layout;
 
 const RECYCLER: &str = "recycler";
@@ -106,7 +107,8 @@ fn expand(
 struct Bank {
     pose: &'static Pair,
     pairs: i32,
-    arms: i32,
+    pickups: Vec<Intake>,
+    boosted_share: f64,
     gaps: i32,
     slots: [usize; 2],
     stages: [Rates; 2],
@@ -132,7 +134,10 @@ fn mixed_service(
 ) -> f64 {
     let probability = adjacent_stacks(rates, total) - 1.;
     let batch = 1. + hand.saturating_sub(1) as f64 * probability;
-    (direct / hand as f64 * batch).min(single) * duty
+    // Approximate a partial mixed pickup between an inventory swing and
+    // a full single-layer pickup. Interpolate cycle times, not item rates.
+    let cycle = hand as f64 * (direct.recip() + single.recip()) / 2.;
+    (batch / cycle).min(single) * duty
 }
 
 // A plan evaluates many blends under one job. Each unit input has the
@@ -406,11 +411,64 @@ impl Bank {
         Ok(Self {
             pose: Self::contact(job, &stages, arms, depth, gaps),
             pairs,
-            arms,
+            pickups: vec![
+                Intake {
+                    feed_s: total / f64::from(pairs),
+                    peak_s: total / f64::from(pairs),
+                    hand_s: sparse,
+                    arms,
+                };
+                pairs as usize
+            ],
+            boosted_share: load[0].max(load[1])
+                / (load[0] / (1. + gain[0]))
+                    .max(load[1] / (1. + gain[1]))
+                    .max(EPS),
             gaps,
             slots,
             stages,
         })
+    }
+
+    /// Split the expected residue over the available processing capacity.
+    /// The opposed receivers of a column have the same beacon coverage.
+    /// Keep one pickup even on an idle tail so unclaimed batches can drain.
+    fn assign(&mut self, available: &Rates, job: &Job, depth: i32) {
+        let total = available.values().sum::<f64>();
+        let peak = self.pickups.iter().map(|p| p.peak_s).sum::<f64>();
+        let (direct, single) = job.quality.build(job.modules, || {
+            (
+                throughput(BULK, "direct"),
+                throughput(BULK, "feed-running-single"),
+            )
+        });
+        let service = if available.len() <= 1 {
+            single * job.utilization.min(0.75)
+        } else {
+            mixed_service(
+                available,
+                total,
+                direct,
+                single,
+                hand_capacity(BULK),
+                job.utilization.min(0.75),
+            )
+        };
+        let boosted = (4 * self.gaps).min(self.pairs);
+        let gain = self.boosted_share.max(1.);
+        let sum = f64::from(boosted) * gain + f64::from(self.pairs - boosted);
+        let mut arms = 1;
+        for (i, load) in self.pickups.iter_mut().enumerate() {
+            let fraction = if i < boosted as usize { gain } else { 1. } / sum;
+            load.feed_s = total * fraction;
+            load.peak_s = peak * fraction;
+            load.hand_s = service;
+            let steady = load.feed_s / service;
+            let surge = load.peak_s / single;
+            load.arms = steady.max(surge).ceil().clamp(1., 4.) as i32;
+            arms = arms.max(load.arms);
+        }
+        self.pose = Self::contact(job, &self.stages, arms, depth, self.gaps);
     }
 
     fn width(pairs: i32, gaps: i32) -> i32 {
@@ -447,10 +505,10 @@ impl Bank {
         self.pose.size.0 * n + 3 * gaps
     }
 
-    fn pickups(&self, upper: bool) -> impl Iterator<Item = i32> + '_ {
+    fn pickups(&self, upper: bool, arms: i32) -> impl Iterator<Item = i32> + '_ {
         let pose = self.pose;
-        (0..self.arms).map(move |i| {
-            let x = pose.left + (pose.face - 1) * i / (self.arms - 1).max(1);
+        (0..arms).map(move |i| {
+            let x = pose.left + (pose.face - 1) * i / (arms - 1).max(1);
             if upper {
                 pose.size.0 - 1 - x
             } else {
@@ -459,7 +517,14 @@ impl Bank {
         })
     }
 
-    fn pair(&self, b: &mut Board, base: P, upper: bool, feed: &Rates) -> Answer<()> {
+    fn pair(
+        &self,
+        b: &mut Board,
+        base: P,
+        upper: bool,
+        feed: &Rates,
+        intake: Intake,
+    ) -> Answer<()> {
         // A half turn preserves the left-side ejection point. An even-sized
         // machine has an integer center, a single tile a half-integer center.
         let turn = |d| if upper { d ^ 2 } else { d };
@@ -477,7 +542,10 @@ impl Bank {
             } else {
                 json!({"items":modules(0, self.slots[i], 4)})
             };
-            b.add(RECYCLER, p, turn(d), attrs)?;
+            let id = b.add(RECYCLER, p, turn(d), attrs)?;
+            if i == 0 && super::production::unstacked() {
+                b.entities[id].recovery = Some(std::sync::Arc::new(super::Role::Intake(intake)));
+            }
             let Some(dir) = self.pose.transfer[i].map(turn) else {
                 continue;
             };
@@ -503,7 +571,7 @@ impl Bank {
             json!({})
         };
         let mut prev = bins[1];
-        for x in self.pickups(upper) {
+        for x in self.pickups(upper, intake.arms) {
             let arm = base + P(x, if upper { -1 } else { 1 });
             let id = b.add(BULK, arm, turn(N), gate.clone())?;
             if let Some(from) = prev {
@@ -550,7 +618,12 @@ pub(super) struct Charge {
 
 impl Schedule {
     pub fn plan(peak: &Rates, available: &Rates, job: &Job, pitch: i32) -> Answer<Self> {
-        Layout::allocate(peak, available, job, !super::production::unstacked(), pitch).map(Self)
+        let single = super::production::unstacked();
+        let mut layout = Layout::allocate(peak, available, job, !single, pitch)?;
+        if single {
+            layout.assign(available, job, pitch);
+        }
+        Ok(Self(layout))
     }
 
     pub fn charge(&self, job: &Job) -> Charge {
@@ -617,6 +690,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mixed_pickups_account_for_hand_size_and_material_concentration() {
+        let uniform = Rates::from([
+            ("stone".into(), 3.),
+            ("iron-plate".into(), 3.),
+            ("ice".into(), 3.),
+            ("steel-plate".into(), 3.),
+        ]);
+        let concentrated = Rates::from([("stone".into(), 11.), ("ice".into(), 1.)]);
+        let service = mixed_service(&uniform, 12., 20., 10., 8, 0.75);
+        assert!((service - 3.4375).abs() < EPS);
+        assert!(mixed_service(&concentrated, 12., 20., 10., 8, 0.75) > service);
+        assert!(mixed_service(&uniform, 12., 10., 5., 4, 0.75) < service);
+    }
+
+    #[test]
+    fn residual_intake_tracks_the_sink_after_primary_draws() -> Answer<()> {
+        let job = Job::parse(
+            r#"{"surface":"fulgora","quality":{"inserters":"normal"},"inserters":["bulk-inserter"],"inserter_capacity_level":5,"belt_stack_size":1}"#,
+        )?;
+        let rates = Rates::from([
+            ("iron-gear-wheel".into(), 5.),
+            ("copper-cable".into(), 1.),
+            ("concrete".into(), 2.),
+            ("steel-plate".into(), 1.),
+            ("solid-fuel".into(), 2.),
+            ("stone".into(), 1.),
+        ]);
+        job.inserters.scope(|| {
+            job.quality.build(job.modules, || {
+                let mut bank = Bank::plan(&rates, &job)?;
+                bank.assign(&rates, &job, 5);
+                let first = bank.pickups.iter().map(|p| p.arms).sum::<i32>();
+                let reduced = rates.iter().map(|(k, v)| (k.clone(), v / 4.)).collect();
+                bank.assign(&reduced, &job, 5);
+                assert!(bank.pickups.iter().map(|p| p.arms).sum::<i32>() < first);
+                assert!((bank.pickups.iter().map(|p| p.feed_s).sum::<f64>() - 3.).abs() < EPS);
+                assert!((bank.pickups.iter().map(|p| p.peak_s).sum::<f64>() - 12.).abs() < EPS);
+                assert!(bank
+                    .pickups
+                    .iter()
+                    .all(|p| p.arms >= 1 && f64::from(p.arms) * p.hand_s >= p.feed_s));
+                Ok(())
+            })
+        })
+    }
+
+    #[test]
     fn fractional_outputs_break_unbuffered_cycles() -> Answer<()> {
         for strategy in ["narrow", "shallow", "return"] {
             let job = Job::parse(
@@ -637,7 +757,7 @@ mod tests {
                 );
                 for upper in [true, false] {
                     let mut b = Board::default();
-                    bank.pair(&mut b, P(0, 0), upper, &rates)?;
+                    bank.pair(&mut b, P(0, 0), upper, &rates, bank.pickups[0])?;
                     let direct = b
                         .entities
                         .iter()
@@ -754,7 +874,7 @@ mod tests {
         ]);
         let full = Bank::for_belt(&rates, &job, true)?;
         let loose = Bank::for_belt(&rates, &job, false)?;
-        let pickups = |bank: &Bank| bank.pairs * bank.arms;
+        let pickups = |bank: &Bank| bank.pickups.iter().map(|p| p.arms).sum::<i32>();
         let hand = job
             .quality
             .build(job.modules, || throughput(BULK, "direct"));

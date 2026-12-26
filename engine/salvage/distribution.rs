@@ -69,10 +69,6 @@ impl Sinks {
         Ok(())
     }
 
-    pub fn place(&self, b: &mut Board, start: P, rates: &Rates) -> Answer<()> {
-        self.install(b, start, rates, rates)
-    }
-
     pub fn install(&self, b: &mut Board, start: P, rates: &Rates, available: &Rates) -> Answer<()> {
         let (module, _) = self
             .modules
@@ -91,7 +87,7 @@ pub(super) struct Blend {
 }
 
 impl Blend {
-    fn new(peak: &Rates, steady: &Rates) -> Self {
+    pub fn new(peak: &Rates, steady: &Rates) -> Self {
         let mut peak = peak.clone();
         let mut available = Rates::new();
         for (item, q) in &mut peak {
