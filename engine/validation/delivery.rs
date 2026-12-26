@@ -201,6 +201,18 @@ impl History {
         if !self.fluid && (q - q.round()).abs() > tolerance(q) {
             return false;
         }
+        // The last partial cycle still owes all requests already issued by the
+        // receiver. A fractional solid request is not issued until a whole item is due.
+        let n = self.taken.len() - 1;
+        let target = self.target * n as f64;
+        let due = if self.fluid {
+            target
+        } else {
+            (target + 1e-8).floor()
+        };
+        if due - self.taken[n] > tolerance(due) {
+            return false;
+        }
         self.taken
             .iter()
             .step_by(p)
@@ -225,7 +237,7 @@ impl History {
 }
 
 /// Try every repeated whole-second period. An explicit period may also be
-/// used for a single cycle. An unfinished tail stays visible in the report.
+/// used for a single cycle. Tail demand is checked at the final sample.
 pub(super) fn evaluate(
     outputs: &[Value],
     period: &Value,
@@ -307,6 +319,17 @@ mod tests {
         assert_eq!(d[0]["mean_s"], 1.);
         assert_eq!(d[0]["minimum_cycle_s"], 0.5);
     }
+    #[test]
+    fn an_unserved_last_request_invalidates_complete_prefixes() {
+        let ports = [samples(1., &[0, 2, 2, 4, 4])];
+        for period in [json!("auto"), json!(2)] {
+            let (s, d) = evaluate(&ports, &period, 5).unwrap();
+            assert_eq!(s["passed"], false);
+            assert_eq!(d[0]["passed"], false);
+            assert_eq!(d[0]["end_debt"], 1.);
+        }
+    }
+
     #[test]
     fn integer_demand_keeps_the_unfinished_tail_visible() {
         let ports = [samples(0.5, &[0, 1, 1, 2, 2])];

@@ -42,13 +42,14 @@ def solve(args, settings, name):
     job = hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:16]
     code = invoke(
         "validate", "layout.json", "game", "--job", "rc" + job,
-        "--native", "--activity", "--hands", "--period", "auto",
+        "--native", "--activity", "--hands", "--period", str(args.period),
         "--warmup", str(args.warmup), "--seconds", str(args.seconds),
     )
     if code not in (0, 2) or not (path / "game" / "measurement.json").is_file():
         raise RuntimeError(f"measurement failed in {path}")
     report = read(path / "game" / "measurement.json")
-    if report["seconds"] != args.seconds or report["warmup"] != args.warmup:
+    if (report["seconds"] != args.seconds or report["warmup"] != args.warmup
+            or str(report["period"]) != str(args.period)):
         raise RuntimeError(f"measurement window changed in {path}")
     row.update(measure(layout, read(path / "plan.json"), report))
     for key in ("area", "routing_tiles", "machine_occupancy"):
@@ -77,6 +78,8 @@ def summary(rows):
 def run(args):
     args.exe = args.exe.resolve()
     base = read(args.job)
+    if args.period is None:
+        args.period = base.get("period", "auto")
     if args.workers < 1 or args.seconds < 1 or args.warmup < 1:
         raise ValueError("workers and windows must be positive")
     args.output.mkdir(parents=True)
@@ -86,7 +89,7 @@ def run(args):
     ]
     binary = hashlib.sha256(args.exe.read_bytes()).hexdigest()
     save(args.output / "manifest.json", dict(
-        binary=binary, warmup=args.warmup, seconds=args.seconds, period="auto",
+        binary=binary, warmup=args.warmup, seconds=args.seconds, period=args.period,
         jobs=[name for _, name in tasks],
     ))
 
@@ -114,6 +117,7 @@ if __name__ == "__main__":
     parser.add_argument("--seeds", type=int, nargs="+", required=True)
     policies = ("direct", "auto", "manufacture")
     parser.add_argument("--strategies", nargs="+", choices=policies, default=policies)
+    parser.add_argument("--period", help="Withdrawal period in seconds or auto (default from the job)")
     parser.add_argument("--seconds", type=int, default=600)
     parser.add_argument("--warmup", type=int, default=1800)
     parser.add_argument("--workers", type=int, default=1)
