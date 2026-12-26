@@ -596,3 +596,31 @@ fn propellants_are_withdrawn_from_both_networks() -> Result<()> {
     audit(std::slice::from_ref(&layout), &r, &options)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "runs continuous feed and drain intervals for every recycler link mode"]
+fn recovery_transfer_frontier() -> Result<()> {
+    let mut poses = Vec::new();
+    for mask in [[false, false], [false, true], [true, false], [true, true]] {
+        let pose = crate::recovery::pairs::catalog()
+            .iter()
+            .filter(|p| p.transfer.map(|d| d.is_some()) == mask)
+            .min_by_key(|p| (p.size.area(), p.size.1))
+            .unwrap();
+        poses.push(pose.report());
+    }
+    let lab = Lab::new("recovery-frontier")?;
+    let raw = lab.benchmark(
+        include_str!("lua/recovery_frontier.lua"),
+        &json!(poses),
+        21601,
+        true,
+    )?;
+    let rows = raw.as_array().ok_or("missing recovery samples")?;
+    assert_eq!(rows.len(), 4 * 2 * 7 * 6);
+    for row in rows {
+        assert!(row["120"]["taken"].as_u64() > Some(0), "{row}");
+        assert!(row["360"]["remaining"].is_u64(), "{row}");
+    }
+    Ok(())
+}
