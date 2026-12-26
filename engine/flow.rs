@@ -10,6 +10,8 @@ use std::collections::BTreeSet;
 
 mod inputs;
 mod lanes;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod origin;
 mod sources;
 
 #[derive(Clone, Default)]

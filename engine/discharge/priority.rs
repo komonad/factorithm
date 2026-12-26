@@ -3,6 +3,7 @@
 
 use super::P;
 use crate::board::Board;
+use crate::flow::origin::Supply;
 use crate::plan::Answer;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -35,65 +36,6 @@ impl Priority {
 }
 
 type Pressure = BTreeMap<String, BTreeMap<P, u64>>;
-
-// A free output buffer on one branch gives no evidence about the
-// producers serving a different outlet of the same material.
-struct Supply<'a> {
-    b: &'a Board,
-    upstream: Vec<Vec<usize>>,
-}
-
-impl<'a> Supply<'a> {
-    fn new(b: &'a Board) -> Self {
-        let (_, mut upstream) = crate::belts::tracks(b);
-        for (i, arm) in b
-            .entities
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.name.ends_with("inserter"))
-        {
-            let n = if arm.name == crate::inserters::LONG {
-                2
-            } else {
-                1
-            };
-            if let Some(&src) = b.occ.get(&arm.pos.step(arm.d, n)) {
-                upstream[i].push(src);
-            }
-            if let Some(&dst) = b.occ.get(&arm.pos.step(arm.d, -n)) {
-                upstream[dst].push(i);
-            }
-        }
-        Self { b, upstream }
-    }
-
-    fn producers(&self, item: &str, start: usize) -> BTreeSet<P> {
-        let mut found = BTreeSet::new();
-        let mut visited = BTreeSet::new();
-        let mut open = self.upstream[start].clone();
-        while let Some(i) = open.pop() {
-            if !visited.insert(i) {
-                continue;
-            }
-            let e = &self.b.entities[i];
-            if !e.recipe.is_empty() {
-                if e.cargo.iter().any(|k| k == item) {
-                    found.insert(e.pos);
-                }
-                continue;
-            }
-            if !e.cargo.is_empty() && !e.cargo.iter().flat_map(|v| v.split('|')).any(|k| k == item)
-            {
-                continue;
-            }
-            if e.name.ends_with("inserter") && !crate::inserters::accepts(e, item) {
-                continue;
-            }
-            open.extend(&self.upstream[i]);
-        }
-        found
-    }
-}
 
 fn starving(b: &Board, case: &Value, failed: &BTreeSet<String>) -> Pressure {
     let records = case["machines"]

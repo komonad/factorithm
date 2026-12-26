@@ -22,6 +22,35 @@ pub(super) fn pickups(src: Cow<'_, str>, enabled: bool) -> Cow<'_, str> {
     ]))
 }
 
+pub(super) fn shortages(src: Cow<'_, str>, enabled: bool) -> Cow<'_, str> {
+    if !enabled {
+        return src;
+    }
+    let inspect = "local function inspect(c,at_start)";
+    let load = "      local fixed=e.get_recipe()";
+    let status = "    ref.states[state]=(ref.states[state] or 0)+1";
+    let record = "        states=ref.states,lacking=ref.lacking,";
+    Cow::Owned(super::supply::apply(
+        src.into_owned(),
+        [
+            (
+                inspect,
+                format!("{}\n{inspect}", include_str!("lua/shortages.lua")),
+            ),
+            (load, format!("{load}\n      watch_shortages(ref,fixed)")),
+            (status, format!("{status}\n    trace_shortage(c,ref,code)")),
+            (record, format!("{record}shortages=ref.starved,")),
+            ("  local networks={}\n  for _,t in ipairs(c.spec.pipes or {}) do", "  local networks,segments={},{}\n  for j,t in ipairs(c.spec.pipes or {}) do\n    segments[j]=0".into()),
+            ("local id=tostring(e.get_fluid_segment_id(1))","local id=tostring(e.get_fluid_segment_id(1))\n      segments[j]=tonumber(id)".into()),
+            ("fluid_segments=networks,", "fluid_segments=networks,pipe_segments=segments,".into()),
+            (
+                "lanes=cfg.activity and c.spec.meters or nil,",
+                "shortage_probe=true,lanes=cfg.activity and c.spec.meters or nil,".into(),
+            ),
+        ],
+    ))
+}
+
 fn at<'a>(b: &'a Board, point: &Value, center: bool) -> Result<&'a Entity> {
     let x = num(&point[0])?;
     let y = num(&point[1])?;

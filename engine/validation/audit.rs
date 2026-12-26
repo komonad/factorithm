@@ -134,6 +134,9 @@ pub fn review(layouts: &[Value], report: &Value, options: &Value) -> Result<Valu
     // Archives with the original hand counter script contain no pickup samples.
     let legacy = cfg.arm_activity && report["control_sha256"] == digest(control.as_bytes());
     let control = super::observations::pickups(control, cfg.arm_activity && !legacy);
+    let pressure =
+        cfg.arm_activity && !legacy && report["control_sha256"] != digest(control.as_bytes());
+    let control = super::observations::shortages(control, pressure);
     conditions(&cfg, w, &levels, report, &control)?;
     let cases = rows(&report["cases"])?;
     if cases.len() != specs.len() {
@@ -142,6 +145,16 @@ pub fn review(layouts: &[Value], report: &Value, options: &Value) -> Result<Valu
     let mut verified = Vec::new();
     for (s, c) in specs.iter().zip(cases) {
         let id = text(&s.raw["id"])?;
+        if pressure != (c["shortage_probe"] == true)
+            || (!pressure
+                && (c.get("pipe_segments").is_some()
+                    || c.get("shortfalls").is_some()
+                    || rows(&c["machines"])?
+                        .iter()
+                        .any(|r| r.get("shortages").is_some())))
+        {
+            return Err(format!("{id} · 供料观察记录与脚本不符"));
+        }
         if legacy
             && rows(&c["hands"])?
                 .iter()

@@ -438,5 +438,8 @@ pub(super) fn inspect(
     );
     c["passed"] = json!(passed && faults.is_empty());
     c["errors"] = errors;
+    if c["shortage_probe"] == true {
+        c["shortfalls"] = super::shortages::inspect(c, s, ticks)?;
+    }
     Ok(())
 }
