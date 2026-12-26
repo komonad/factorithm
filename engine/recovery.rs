@@ -18,6 +18,14 @@ pub(crate) fn ejection(center: P, d: u8) -> P {
     center + [P(-1, -3), P(2, -1), P(0, 2), P(-3, 0)][d as usize]
 }
 
+/// A fixed recycler can eject onto a surface tile or into a forward
+/// underground entrance. The exit of a tunnel is not a free drop tile.
+pub(crate) fn belt_drop(e: &crate::board::Entity, direction: u8) -> bool {
+    crate::board::BeltTier::by_name(&e.name).is_some_and(|tier| {
+        e.name == tier.ground || (e.attrs["type"] == "input" && e.d == direction)
+    })
+}
+
 struct Conversion {
     product: &'static str,
     yield_each: f64,

@@ -127,7 +127,7 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             json!({"center":e.center(),"receiver":target.center(),"inbound":arms})
-        } else if target.name.ends_with("transport-belt") {
+        } else if crate::recovery::belt_drop(target, e.d) {
             let recipe = fixed_recipe.ok_or_else(|| format!("回收带缺少固定配方 · {p:?}"))?;
             json!({"center":e.center(),"recipe":recipe,"belt":target.name,"drop":target.center()})
         } else {

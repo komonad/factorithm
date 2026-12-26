@@ -284,6 +284,18 @@ impl Candidate {
         if let Some(p) = crate::fabric::access::curved_meter(&self.b) {
             return Err(format!("出口计量带必须为直线，位置 {p:?}"));
         }
+        if job.recycle_overflow && !self.b.ports.is_empty() {
+            crate::import::check_edges(&self.b)?;
+            for e in self.b.entities.iter().filter(|e| e.name == "recycler") {
+                let p = crate::recovery::ejection(e.pos, e.d);
+                if !self.b.get(p).is_some_and(|t| {
+                    matches!(t.name.as_str(), "recycler" | "steel-chest")
+                        || crate::recovery::belt_drop(t, e.d)
+                }) {
+                    return Err(format!("回收机出料落点无效 · {p:?}"));
+                }
+            }
+        }
         let m = &self.metrics;
         if let Some(k) = self.heating["fuel"]
             .as_str()

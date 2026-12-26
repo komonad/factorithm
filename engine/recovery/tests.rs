@@ -1,6 +1,23 @@
 use super::*;
 use crate::board::{E, N, S, W};
 
+#[test]
+fn drop_belt_matches_the_exposed_tunnel_mouth() {
+    use crate::board::{BeltTier, Entity};
+    for tier in BeltTier::ALL {
+        let belt = Entity::new(tier.ground, P(3, 3), S, json!({}));
+        assert!(belt_drop(&belt, W));
+        for (kind, d, accepts) in [
+            ("input", W, true),
+            ("input", S, false),
+            ("output", W, false),
+        ] {
+            let mouth = Entity::new(tier.underground, P(3, 3), d, json!({"type":kind}));
+            assert_eq!(belt_drop(&mouth, W), accepts);
+        }
+    }
+}
+
 fn slots(b: &Board) -> Vec<usize> {
     b.entities
         .iter()

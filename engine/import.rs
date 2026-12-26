@@ -75,6 +75,54 @@ pub(crate) fn read_board(doc: &Value, site: Option<&str>) -> Answer<Board> {
     Ok(b)
 }
 
+pub(crate) fn check_edges(b: &Board) -> Answer<()> {
+    let (lo, hi) = b.bounds();
+    let mut banks = BTreeMap::<String, Vec<i32>>::new();
+    for (&p, &i) in &b.occ {
+        let e = &b.entities[i];
+        if p.0 == lo.0 || p.0 == hi.0 - 1 {
+            if !e.external() || is_output(e) != (p.0 == hi.0 - 1) {
+                return Err(format!("接口列被占用 {p:?}"));
+            }
+        } else if e.external() {
+            return Err(format!("输入输出端口偏离边界 {p:?}"));
+        }
+        if e.name == LOAD {
+            if e.attrs
+                .get("belt_stack_size_override")
+                .is_some_and(|v| !matches!(v.as_u64(), Some(1..=4)))
+            {
+                return Err(format!("接口堆叠高度无效 {p:?}"));
+            }
+            if e.d != E {
+                return Err(format!("接口朝向错误 {p:?}"));
+            }
+            if is_output(e) {
+                if !b.get(p.step(W, 1)).is_some_and(|q| {
+                    q.d == E
+                        && BeltTier::by_name(&q.name).is_some_and(|tier| {
+                            q.name == tier.ground || q.attrs["type"] == "output"
+                        })
+                }) {
+                    return Err(format!("出口缺少直行测量带 {p:?}"));
+                }
+            } else {
+                let filters = &e.attrs["filters"];
+                let name = filters[0]["name"].as_str().ok_or("入口缺少物品过滤器")?;
+                if filters[1]["name"] == name {
+                    banks.entry(name.into()).or_default().push(p.1);
+                }
+            }
+        }
+    }
+    for (k, ys) in banks {
+        if ys.windows(2).any(|pair| pair[1] != pair[0] + 1) {
+            return Err(format!("同类物料入口不连续 {k}"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn is_output(e: &Entity) -> bool {
     (e.name == LOAD && e.attrs["type"] == "input")
         || (e.name == FLUID && e.attrs["infinity_settings"]["mode"] == "at-most")
