@@ -232,6 +232,17 @@ pub(super) fn check(b: &Board) -> Result<(Value, u64)> {
     Ok((record, seconds))
 }
 
+fn same_field(key: &str, expected: &Value, observed: &Value) -> Result<bool> {
+    // The Lua JSON encoder represents a table without indexed elements as {}.
+    if key == "edge_columns"
+        && expected.as_array().is_some_and(Vec::is_empty)
+        && observed.as_object().is_some_and(|o| o.is_empty())
+    {
+        return Ok(true);
+    }
+    Ok(observed == expected || expected.is_number() && near(num(observed)?, num(expected)?))
+}
+
 pub(super) fn verify(
     site: &str,
     expected: &Value,
@@ -244,7 +255,7 @@ pub(super) fn verify(
     }
     let fields = expected.as_object().ok_or("供热配置错误")?;
     for (key, value) in fields {
-        if h[key] != *value && !(value.is_number() && near(num(&h[key])?, num(value)?)) {
+        if !same_field(key, value, &h[key])? {
             return Err(format!("供热实测与蓝图参数不一致 · {key}"));
         }
     }
@@ -324,6 +335,16 @@ mod tests {
             broken.entities[bridge].name = "pipe".into();
             assert!(check(&broken).is_err());
         });
+    }
+
+    #[test]
+    fn empty_heat_contacts_roundtrip_as_an_empty_lua_table() -> Result<()> {
+        assert!(same_field("edge_columns", &json!([]), &json!({}))?);
+        assert!(!same_field("edge_columns", &json!([3]), &json!({}))?);
+        assert!(!same_field("edge_columns", &json!([]), &json!({"x":3}))?);
+        assert!(!same_field("edge_columns", &json!([]), &Value::Null)?);
+        assert!(!same_field("ignition", &json!([]), &json!({}))?);
+        Ok(())
     }
 
     #[test]

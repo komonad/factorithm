@@ -84,6 +84,19 @@ fn stacked_inlet_and_flat_outlet_are_independent() {
         );
     }
     cfg["belts"]["input"]["stacked"] = json!(false);
+    assert_eq!(
+        estimate(&cfg)["summary"]["materials"]["iron-ore"]["minimum_belts"],
+        4
+    );
+    let flat = layout(&cfg);
+    assert_eq!(flat["metrics"]["input_belts"], 5);
+    assert_eq!(
+        flat["search"]["violations"],
+        json!([
+            {"key":"max_input_belts","limit":2.0,"actual":5.0,"delta":3.0}
+        ])
+    );
+    cfg["best_effort"] = json!(false);
     assert!(plan(&cfg.to_string()).is_err());
     assert!(generate(&cfg.to_string()).is_err());
 }
