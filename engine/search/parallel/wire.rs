@@ -115,6 +115,8 @@ impl Queue {
             let mut outcome: Outcome = decode(&payload)?;
             if let Ok(score) = &mut outcome.result {
                 score.task_id = Some(id);
+            }
+            for score in outcome.result.iter().chain(&outcome.peers) {
                 let required = [
                     "area",
                     "arms",
@@ -148,9 +150,10 @@ impl Queue {
             })
             .collect::<Answer<Vec<_>>>()?;
         let mut status = search.progress()?;
-        let best_id = status["best_trial"]
-            .as_u64()
-            .and_then(|n| search.score(n as usize))
+        let best_id = search
+            .telemetry
+            .winner
+            .and_then(|key| search.score(key))
             .and_then(|s| s.task_id);
         status["best_id"] = json!(best_id);
         status["tasks"] = json!(tasks);

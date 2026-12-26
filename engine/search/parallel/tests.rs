@@ -168,8 +168,7 @@ fn dependent() -> Outcome {
     Outcome {
         adaptive: None,
         near_miss: None,
-        #[cfg(not(target_arch = "wasm32"))]
-        alternative: None,
+        peers: Vec::new(),
         result: Err("area exceeded".into()),
         next: Some(Pending {
             refit: None,
@@ -211,8 +210,7 @@ fn a_finished_branch_continues_before_other_roots_and_never_repeats_a_trial() {
                 Outcome {
                     adaptive: None,
                     near_miss: None,
-                    #[cfg(not(target_arch = "wasm32"))]
-                    alternative: None,
+                    peers: Vec::new(),
                     result: Err(format!("failure {n}")),
                     next: None,
                 }
@@ -365,8 +363,7 @@ fn independent_plans_fill_idle_slots_and_never_borrow_a_move() {
             Outcome {
                 adaptive: None,
                 near_miss: None,
-                #[cfg(not(target_arch = "wasm32"))]
-                alternative: None,
+                peers: Vec::new(),
                 result: Err("blocked".into()),
                 next: None,
             },

@@ -164,7 +164,9 @@ impl Search {
     pub(super) fn observe(&mut self, outcome: Observation) {
         let winner = self.telemetry.winner;
         let updated = winner
-            .filter(|&n| Some(n) != self.convergence.trial)
+            .filter(|&(n, _)| {
+                Some(n) != self.convergence.trial || self.telemetry.last_improvement == Some(self.n)
+            })
             .and_then(|n| {
                 let best = self.score(n)?;
                 let (worst, total) = super::limits::penalty(&self.job, &best.metrics);
@@ -180,7 +182,7 @@ impl Search {
                 if super::limits::active(&self.job) {
                     scores.splice(0..0, [(worst, 0.), (total, 0.)]);
                 }
-                Some((n, scores))
+                Some((n.0, scores))
             });
         let improved = self.telemetry.last_improvement == Some(self.n);
         self.convergence

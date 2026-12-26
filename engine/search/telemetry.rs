@@ -80,7 +80,7 @@ pub(super) struct Telemetry {
     refining: usize,
     improvements: usize,
     pub(super) last_improvement: Option<usize>,
-    pub(super) winner: Option<usize>,
+    pub(super) winner: Option<(usize, u64)>,
     pub(super) adaptive: Option<Value>,
     failures: BTreeMap<String, usize>,
 }
@@ -142,10 +142,11 @@ impl Search {
     pub(super) fn update_winner(&mut self, ix: usize) {
         let winner = &self.passes[ix];
         let prior = self.telemetry.winner;
-        if prior == Some(winner.trial) {
+        let key = (winner.trial, winner.fingerprint);
+        if prior == Some(key) {
             return;
         }
-        self.telemetry.winner = Some(winner.trial);
+        self.telemetry.winner = Some(key);
         if let Some(old) = prior.and_then(|n| self.score(n)) {
             // A late result with an earlier trial number can win a tie.
             if select_metrics(&self.job, &[&old.metrics, &winner.metrics]) != Ok(Some(1)) {
@@ -162,6 +163,7 @@ impl Search {
         let mut summary = json!({
             "step":self.n,"steps":self.steps,"solved":self.solved,
             "best_trial":best.map(|s|s.trial),
+            "best_signature":best.map(|s|format!("{:016x}",s.fingerprint)),
             "best_metrics":best.map(|s|&s.metrics),
             "unique":t.layouts.len(),"improvements":t.improvements,
             "last_improvement":t.last_improvement,

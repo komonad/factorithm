@@ -618,3 +618,23 @@ test("an open-ended serial search can resume after no layout without throwing or
   assert.deepEqual(events.resumes, ["deep"]);
   search.close();
 });
+
+test("a new winning layout can come from a previous trial", async () => {
+  let step = 0;
+  const client = {
+    async call(op) {
+      if (op === 3) return { steps: 3 };
+      if (op === 4) return {
+        step: ++step, solved: step, best_trial: 0,
+        best_signature: step === 1 ? "abc" : "def",
+      };
+      if (op === 10) return { search: { trial: 0 }, blueprint: "layout-" + step };
+      assert.fail("unexpected engine call " + op);
+    },
+  };
+  const seen = [];
+  await createSearch({ attempts: 3 }, client, 1).run(({ layout }) => {
+    if (layout) seen.push(layout.blueprint);
+  }, new AbortController().signal);
+  assert.deepEqual(seen, ["layout-1", "layout-2"]);
+});

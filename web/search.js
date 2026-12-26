@@ -37,6 +37,7 @@ export function searchSession(config, coordinator, requested) {
   let paused = false;
   let running = false;
   let trial = null;
+  let signature = null;
   let solved = 0;
   let reason = "";
   let near_miss = null;
@@ -151,7 +152,7 @@ export function searchSession(config, coordinator, requested) {
     if (!summary.search && !Object.hasOwn(summary, "best_trial"))
       throw new Error("计算模块与网页版本不匹配，请刷新页面。");
     const winner = summary.search?.trial ?? summary.best_trial;
-    const changed = winner != null && winner !== trial;
+    const changed = winner != null && (winner !== trial || (summary.best_signature ?? null) !== signature);
     let layout;
     if (changed) {
       if (owner) {
@@ -191,6 +192,7 @@ export function searchSession(config, coordinator, requested) {
     reason = summary.reason || "";
     near_miss = stats.near_miss ?? null;
     trial = winner;
+    signature = summary.best_signature ?? null;
     report({ layout });
   }
 
@@ -243,7 +245,8 @@ export function searchSession(config, coordinator, requested) {
       const status = await call(coordinator, 12, { slots, answers }, signal);
       if (status.tasks.length > slots) throw new Error("并行搜索返回了过多任务。");
       // A winner read occupies one compute slot even if Rust must replay it.
-      const winner = status.best_trial != null && status.best_trial !== trial;
+      const winner = status.best_trial != null &&
+        (status.best_trial !== trial || (status.best_signature ?? null) !== signature);
       const owner =
         winner && status.best_id != null
           ? idle.find((worker) => workers.get(worker) === status.best_id)
