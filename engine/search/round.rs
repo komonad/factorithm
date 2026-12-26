@@ -217,6 +217,18 @@ pub(super) fn evaluate(
             batch.submit(other);
         }
     }
+    if job.recycle_overflow
+        && job.floor.is_empty()
+        && job.design.is_empty()
+        && !job.inserters.contains(crate::board::STACK)
+    {
+        let round = trial / plans.len();
+        let mode = ["shallow", "narrow", "return"][round % 3];
+        let mut peer = job.clone();
+        peer.floor
+            .insert("recovery_links".into(), serde_json::json!(mode));
+        batch.submit(attempt(&peer, plan, round).and_then(&mut validate));
+    }
     if let Some(sibling) = super::lines::proposal(job, plan, trial / plans.len(), batch.leader()) {
         let other = attempt(&sibling, plan, 0).and_then(&mut validate);
         batch.submit(other);

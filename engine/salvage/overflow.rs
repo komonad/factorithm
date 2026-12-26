@@ -118,6 +118,23 @@ fn adjacent_stacks(rates: &Rates, total: f64) -> f64 {
     1. + rates.values().map(|q| (q / total).powi(2)).sum::<f64>()
 }
 
+/// A pickup locks onto one item. Among H independent belt slots, the
+/// expected number matching that first item is 1 + (H - 1) Σ pᵢ².
+/// Use the swing rate for this estimate, capped by measured single-layer
+/// service. Parallel pickups compete for the same slots.
+fn mixed_service(
+    rates: &Rates,
+    total: f64,
+    direct: f64,
+    single: f64,
+    hand: usize,
+    duty: f64,
+) -> f64 {
+    let probability = adjacent_stacks(rates, total) - 1.;
+    let batch = 1. + hand.saturating_sub(1) as f64 * probability;
+    (direct / hand as f64 * batch).min(single) * duty
+}
+
 // A plan evaluates many blends under one job. Each unit input has the
 // same alternating return coefficients across all those blends.
 struct Returns<'a> {
@@ -224,7 +241,11 @@ impl Bank {
         let mut feeds = 0;
         for (item, &q) in rates.iter().filter(|(_, q)| **q > 0.) {
             cache.add(item, q, &mut stages)?;
-            let layers = db.stack(item).min(4) as f64;
+            let layers = if !super::production::unstacked() {
+                db.stack(item).min(crate::inserters::stack_height()) as f64
+            } else {
+                1.
+            };
             occupied += q / layers;
             // Compression stages drop single items alongside intact upstream
             // stacks. Only those returns consume extra positions on the belt.
@@ -262,7 +283,19 @@ impl Bank {
             } else {
                 single * mean / hand_capacity(BULK) as f64
             };
-            (pickup, pickup.min(sparse_limit))
+            let contact = if super::production::unstacked() {
+                mixed_service(
+                    rates,
+                    total,
+                    direct,
+                    single,
+                    hand_capacity(BULK),
+                    job.utilization.min(0.75),
+                )
+            } else {
+                pickup.min(sparse_limit)
+            };
+            (pickup, contact)
         };
         let mut transport = total / (4. * pickup);
         let mut load = [0.; 2];
@@ -279,7 +312,12 @@ impl Bank {
             let mut work = Vec::with_capacity(stage.len());
             for (k, &q) in stage {
                 let key = format!("{k}-recycling");
-                let changes = (1. - q / amount) / (db.stack(k).min(4) as f64 * burst);
+                let layers = if !super::production::unstacked() {
+                    db.stack(k).min(crate::inserters::stack_height())
+                } else {
+                    1
+                };
+                let changes = (1. - q / amount) / (layers as f64 * burst);
                 work.push((q, db.recipes[&key].time * 60., changes));
                 if let Some(n) = job.speed_override(&key) {
                     if n > machine.slots || fixed.is_some_and(|other| other != n) {
@@ -494,11 +532,11 @@ pub(crate) fn size(rates: &Rates, job: &Job) -> Answer<P> {
 
 /// Every stack at the input is full. Splitters preserve that property.
 pub(crate) fn stacked_size(rates: &Rates, job: &Job) -> Answer<P> {
-    Ok(Layout::plan(rates, job, true)?.size())
+    Ok(Layout::plan(rates, job, !super::production::unstacked())?.size())
 }
 
 pub(super) fn stacked_fit(rates: &Rates, job: &Job, pitch: i32) -> Answer<P> {
-    Ok(Layout::fit(rates, job, true, pitch)?.size())
+    Ok(Layout::fit(rates, job, !super::production::unstacked(), pitch)?.size())
 }
 
 pub(super) struct Schedule(Layout);
@@ -512,7 +550,7 @@ pub(super) struct Charge {
 
 impl Schedule {
     pub fn plan(peak: &Rates, available: &Rates, job: &Job, pitch: i32) -> Answer<Self> {
-        Layout::allocate(peak, available, job, true, pitch).map(Self)
+        Layout::allocate(peak, available, job, !super::production::unstacked(), pitch).map(Self)
     }
 
     pub fn charge(&self, job: &Job) -> Charge {

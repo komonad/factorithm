@@ -13,7 +13,7 @@ pub(crate) use spacing::{before_power, space};
 mod supply;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use allowed::capacities;
-pub(crate) use allowed::{allowed, hand_capacity, Allowed};
+pub(crate) use allowed::{allowed, hand_capacity, stack_height, Allowed};
 pub(crate) use commission::fit;
 pub(crate) use commission::stagger;
 pub(crate) use long::shorten;

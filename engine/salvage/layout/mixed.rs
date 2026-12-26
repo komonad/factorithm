@@ -124,12 +124,34 @@ pub(super) fn place(
         .map(|s| s.pin.p)
         .collect::<Vec<_>>();
     sinks.sort_by_key(|q| q.1);
-    for i in 0..n {
-        let end = (i * 2 + 1) as usize * sinks.len();
-        let (lo, hi) = ((end - 1) / (2 * n as usize), end / (2 * n as usize));
-        let y = (sinks[lo].1 + sinks[hi].1) / 2;
-        let direct = (sinks.len() == n as usize).then(|| sinks[i as usize]);
-        let at = inlet(&p, y, false, &reserved, direct)?;
+    let targets = (0..n as usize)
+        .map(|i| {
+            let end = (i * 2 + 1) * sinks.len();
+            let (lo, hi) = ((end - 1) / (2 * n as usize), end / (2 * n as usize));
+            (
+                (sinks[lo].1 + sinks[hi].1) / 2,
+                (sinks.len() == n as usize).then(|| sinks[i]),
+            )
+        })
+        .collect::<Vec<_>>();
+    // Inputs of the same material form a continuous bank on the interface.
+    let top = (0..=p.size.1 - n)
+        .filter(|&first| {
+            targets.iter().enumerate().all(|(i, &(_, direct))| {
+                let at = P(0, first + i as i32);
+                free_inlet(&p, at, false, &reserved, direct)
+            })
+        })
+        .min_by_key(|&first| {
+            targets
+                .iter()
+                .enumerate()
+                .map(|(i, (y, _))| (first + i as i32 - y).abs())
+                .sum::<i32>()
+        })
+        .ok_or("入口边界没有连续的回收进料段")?;
+    for y in top..top + n {
+        let at = P(0, y);
         reserved.insert(at.step(E, 1));
         p.b.port(at, feed, false)?;
         p.b.feeder_load.insert(at, amount);
@@ -141,7 +163,11 @@ pub(super) fn place(
                 .get(item)
                 .and_then(|ps| ps.iter().min_by_key(|q| q.0))
                 .map_or(p.size.1 / 2, |q| q.1);
-        let at = inlet(&p, target, true, &reserved, None)?;
+        let at = (0..p.size.1)
+            .map(|y| P(0, y))
+            .filter(|&at| free_inlet(&p, at, true, &reserved, None))
+            .min_by_key(|at| ((at.1 - target).abs(), at.1))
+            .ok_or("入口边界没有空闲管道")?;
         p.b.port(at, item, false)?;
         p.b.pipe(at.step(E, 1), item)?;
     }
@@ -150,27 +176,21 @@ pub(super) fn place(
     Ok((graph, p, P::default()))
 }
 
-fn inlet(
+fn free_inlet(
     p: &Placement,
-    y: i32,
+    at: P,
     liquid: bool,
     reserved: &std::collections::BTreeSet<P>,
     direct: Option<P>,
-) -> Answer<P> {
+) -> bool {
     let free = |q| p.b.get(q).is_none() && !p.b.reserved.contains(&q);
-    (0..p.size.1)
-        .map(|t| P(0, t))
-        .filter(|&at| {
-            let mouth = at.step(E, 1);
-            free(at)
-                && free(mouth)
-                && (!reserved.contains(&mouth) || direct == Some(mouth.step(E, 1)))
-                && (!liquid
-                    || mouth
-                        .neighbors()
-                        .iter()
-                        .all(|q| !p.b.pipes.values().any(|ps| ps.contains(q))))
-        })
-        .min_by_key(|&at| ((at.1 - y).abs(), at.1))
-        .ok_or_else(|| "入口边界没有空闲通道".into())
+    let mouth = at.step(E, 1);
+    free(at)
+        && free(mouth)
+        && (!reserved.contains(&mouth) || direct == Some(mouth.step(E, 1)))
+        && (!liquid
+            || mouth
+                .neighbors()
+                .iter()
+                .all(|q| !p.b.pipes.values().any(|ps| ps.contains(q))))
 }

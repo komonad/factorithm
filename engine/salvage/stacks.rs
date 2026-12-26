@@ -59,6 +59,12 @@ pub(super) fn support(b: &mut Board, op: &Process, count: usize) -> Answer<()> {
         .peekable();
     let first = machines.peek().ok_or("回收列缺少工作面")?;
     let left = first.pos.0 - first.size.0 / 2;
+    let common = machines
+        .clone()
+        .map(|e| e.pos.0 - e.size.0 / 2 - 4)
+        .max()
+        .unwrap_or(left - 1);
+    let x0 = (left - 1).max(common);
     let mut faces = machines
         .map(|e| {
             let top = e.pos.1 - e.size.1 / 2;
@@ -66,9 +72,7 @@ pub(super) fn support(b: &mut Board, op: &Process, count: usize) -> Answer<()> {
         })
         .collect::<Vec<_>>();
     faces.sort_unstable();
-    let cols = (0..count)
-        .map(|i| left - 1 + 3 * i as i32)
-        .collect::<Vec<_>>();
+    let cols = (0..count).map(|i| x0 + 3 * i as i32).collect::<Vec<_>>();
     let mut open = faces.as_slice();
     while let Some(&(top, bottom)) = open.first() {
         let (n, y) = (top - 4..=bottom + 4)
@@ -136,6 +140,109 @@ pub(super) struct Discharge {
     pub crossings: Vec<(P, i32)>,
 }
 
+/// The two machines feed opposite sides of a common belt. Leave the
+/// first tile of each lane free of other drops and pickups for metering.
+pub(super) fn single_layer(
+    b: &mut Board,
+    base: P,
+    op: &Process,
+    feed: &str,
+    contacts: i32,
+    sides: usize,
+    first: i32,
+) -> Answer<P> {
+    east(b, base.1, base.0, base.0 + 1 + contacts, feed)?;
+    let mut merge = base + P(5, 0);
+    for side in [first, -first].into_iter().take(sides) {
+        let d = if side < 0 { S } else { N };
+        let center = base + P(3, if side < 0 { -2 } else { 3 });
+        b.machine(op, center, E)?;
+        for i in 0..contacts {
+            let hand = base + P(1 + i, side);
+            b.add(BULK, hand, d, json!({}))?;
+            b.tag(hand, feed);
+        }
+        let chute = crate::recovery::ejection(center, E);
+        if sides == 1 {
+            b.belt(chute, E)?;
+            merge = chute;
+        } else {
+            for n in 0..(chute.1 - base.1).abs() {
+                b.belt(chute.step(d, n), d)?;
+            }
+        }
+        for k in op.outputs.keys() {
+            b.tag(chute, k);
+        }
+    }
+    if sides == 2 {
+        b.belt(merge, E)?;
+    }
+    for k in op.outputs.keys() {
+        b.tag(merge, k);
+    }
+    Ok(merge.step(E, 1))
+}
+
+/// Facing columns use a common mixed belt. The input passes under the
+/// chutes and the output passes under the remaining pickups on another tier.
+pub(super) fn paired(
+    b: &mut Board,
+    base: P,
+    op: &Process,
+    feed: &str,
+    beacons: usize,
+) -> Answer<Discharge> {
+    let contacts = super::production::pickups(op, beacons, 3).count;
+    let a = base + P(3, -2);
+    let z = base + P(9, -2);
+    let front = crate::recovery::ejection(a, E).0;
+    let back = crate::recovery::ejection(z, W).0;
+    let west = front - 1;
+    let east_end = back + 2;
+    let raw_in = P(west, base.1);
+    let raw_out = P(east_end, base.1);
+    east(b, base.1, base.0, west, feed)?;
+    b.underground(raw_in, raw_out, E, 1)?;
+    b.tag(raw_in, feed);
+    b.tag(raw_out, feed);
+    east(b, base.1, east_end + 1, z.0 + 2, feed)?;
+    for side in [-1, 1] {
+        let d = if side < 0 { S } else { N };
+        for (mut center, orientation) in [(a, E), (z, W)] {
+            if side > 0 {
+                center.1 += 5;
+            }
+            b.machine(op, center, orientation)?;
+            for i in 0..contacts {
+                let x = if orientation == E {
+                    center.0 - 2 + i
+                } else {
+                    center.0 + 1 - i
+                };
+                let hand = P(x, base.1 + side);
+                b.add(BULK, hand, d, json!({}))?;
+                b.tag(hand, feed);
+            }
+            let chute = crate::recovery::ejection(center, orientation);
+            for i in 0..(chute.1 - base.1).abs() {
+                b.belt(chute.step(d, i), d)?;
+            }
+            for k in op.outputs.keys() {
+                b.tag(chute, k);
+            }
+        }
+    }
+    let inlet = P(back + 1, base.1);
+    let outlet = P(z.0 + 2, base.1);
+    east(b, base.1, front, inlet.0, "")?;
+    b.underground(inlet, outlet, E, 7)?;
+    Ok(Discharge {
+        end: outlet.step(E, 1),
+        crossings: Vec::new(),
+    })
+}
+
 pub(super) fn discharge(
     b: &mut Board,
     base: P,
@@ -146,6 +253,13 @@ pub(super) fn discharge(
 ) -> Answer<Discharge> {
     let mut crossings = Vec::new();
     let contacts = super::production::pickups(op, beacons, 3).count;
+    if super::production::unstacked() {
+        if routing.is_some() {
+            return Err("单层出料需要共用分拣带".into());
+        }
+        let end = single_layer(b, base, op, feed, contacts, 2, -1)?;
+        return Ok(Discharge { end, crossings });
+    }
     // Keeping the pickups at the leading edge minimizes the inlet and
     // leaves adjacent empty cells for a through belt to emerge and dive.
     let first = 2;

@@ -31,6 +31,7 @@ pub(super) struct Plant<'a> {
     pub rows: i32,
     pub(super) pitch: i32,
     pub beacons: usize,
+    pub faces: usize,
     first: Rates,
     returns: Vec<Rates>,
     pub branches: Vec<Branch>,
@@ -40,6 +41,7 @@ pub(super) struct Plant<'a> {
     pub draw_limits: Map<std::ops::RangeInclusive<f64>>,
     sinks: Sinks,
     compact: bool,
+    cascade: bool,
     detached: bool,
 }
 
@@ -68,7 +70,8 @@ impl<'a> Plant<'a> {
         detached: bool,
     ) -> Answer<Self> {
         let beacons = if job.beacons { 2 } else { 0 };
-        let take = net.machine_rate(beacons);
+        let faces = net.faces(beacons, job);
+        let take = net.machine_rate(beacons) * faces as f64;
         let capacity = take * job.utilization.min(0.95);
         let total = (net.root.runs_s / capacity).ceil().max(1.);
         let mut banks = 1.;
@@ -83,7 +86,11 @@ impl<'a> Plant<'a> {
             return Err("回收机占地超出可用布局网格".into());
         }
         let mut bounds = Board::default();
-        super::stacks::discharge(&mut bounds, P(0, 0), net.root, net.feed, beacons, None)?;
+        if faces == 2 {
+            super::stacks::paired(&mut bounds, P(0, 0), net.root, net.feed, beacons)?;
+        } else {
+            super::stacks::discharge(&mut bounds, P(0, 0), net.root, net.feed, beacons, None)?;
+        }
         let (lower, upper) = bounds.bounds();
         let body = upper.1 - lower.1;
         super::stacks::support(&mut bounds, net.root, beacons)?;
@@ -124,7 +131,8 @@ impl<'a> Plant<'a> {
             trial,
             shape_height,
         } = shape;
-        let take = net.machine_rate(beacons);
+        let faces = net.faces(beacons, job);
+        let take = net.machine_rate(beacons) * faces as f64;
         let capacity = take * job.utilization.min(0.95);
         let headroom = job.utilization.min(0.93);
         let mut branches = Vec::new();
@@ -148,7 +156,15 @@ impl<'a> Plant<'a> {
             if n > active.len() {
                 return Err(format!("回收支路的取料上限不足 · {feed}"));
             }
-            let n = if op.outputs.len() == 1 {
+            let n = if super::production::unstacked() {
+                net.collectors(
+                    feed,
+                    op,
+                    n..=active.len(),
+                    per_bank,
+                    job.seconds.max(1) as f64,
+                )
+            } else if op.outputs.len() == 1 {
                 active.len()
             } else {
                 n
@@ -227,21 +243,22 @@ impl<'a> Plant<'a> {
             .min(crate::inserters::throughput(BULK, "extract"))
             .min(lane)
             * headroom;
-        let compact = (job.max_interface.is_some()
-            || job.placement == crate::plan::PlacementMode::Adaptive)
-            && trial % 3 != 2
-            && mixed_headroom
-            && rows == 1
-            && first.values().sum::<f64>() <= crate::catalog::data().belt_rate(net.feed) / 2.
-            && splits.iter().all(Option::is_some)
-            && net.branches.iter().all(|(_, op)| {
-                op.outputs.len() == 1
-                    || op
-                        .outputs
-                        .keys()
-                        .filter_map(|k| net.factory.inputs_s.get(k))
-                        .all(|&q| q <= filter_capacity)
-            });
+        let compact = super::production::unstacked()
+            || (job.max_interface.is_some()
+                || job.placement == crate::plan::PlacementMode::Adaptive)
+                && trial % 3 != 2
+                && mixed_headroom
+                && rows == 1
+                && first.values().sum::<f64>() <= crate::catalog::data().belt_rate(net.feed) / 2.
+                && splits.iter().all(Option::is_some)
+                && net.branches.iter().all(|(_, op)| {
+                    op.outputs.len() == 1
+                        || op
+                            .outputs
+                            .keys()
+                            .filter_map(|k| net.factory.inputs_s.get(k))
+                            .all(|&q| q <= filter_capacity)
+                });
         if compact || splits.iter().any(Option::is_none) {
             draw_limits.clear();
         }
@@ -288,11 +305,19 @@ impl<'a> Plant<'a> {
             rows,
             pitch: 0,
             beacons,
+            faces,
             first,
             returns,
             branches,
             sinks,
             compact,
+            cascade: job.floor.get("recovery_sort").map_or_else(
+                || {
+                    super::production::unstacked()
+                        && job.constraints.get("max_splitters").is_none_or(|v| v != 0)
+                },
+                |v| v == "splitters",
+            ),
             detached,
             blocks: Vec::new(),
             rack: Rack::default(),
@@ -522,22 +547,33 @@ impl<'a> Plant<'a> {
         } else {
             for row in (0..self.rows).rev() {
                 let base = start.step(d ^ 2, row * self.pitch);
-                let mut pos =
-                    super::stacks::discharge(b, base, net.root, net.feed, self.beacons, None)?.end;
-                east(b, base.1, pos.0, pos.0 + 1, "")?;
-                pos.0 += 1;
-                for k in net
+                let mut pos = if self.faces == 2 {
+                    super::stacks::paired(b, base, net.root, net.feed, self.beacons)?.end
+                } else {
+                    super::stacks::discharge(b, base, net.root, net.feed, self.beacons, None)?.end
+                };
+                let keys = net
                     .direct
                     .iter()
                     .map(String::as_str)
-                    .chain(group.iter().rev().map(|&i| net.branches[i].0))
-                {
-                    if self.compact && split.is_some_and(|s| s.protect.contains(k)) {
+                    .chain(group.iter().rev().map(|&i| net.branches[i].0));
+                if self.cascade && self.rows == 1 {
+                    let end = super::junction::cascade(b, pos, keys, d, &mut output)?;
+                    self.sinks.place(b, end, &self.first)?;
+                    continue;
+                }
+                east(b, base.1, pos.0, pos.0 + 1, "")?;
+                pos.0 += 1;
+                for k in keys {
+                    if self.rows == 1
+                        && self.compact
+                        && split.is_some_and(|s| s.protect.contains(k))
+                    {
                         output.insert(k.into(), tap(b, pos, k, d)?);
                         pos.0 += 4;
                         continue;
                     }
-                    let step = if self.compact { 1 } else { 2 };
+                    let step = if self.compact && self.rows == 1 { 1 } else { 2 };
                     east(b, base.1, pos.0, pos.0 + step, "")?;
                     let pin = collect(b, pos, k, d)?;
                     if let Some(lower) = output.insert(k.into(), pin) {
@@ -672,33 +708,37 @@ impl<'a> Plant<'a> {
         let mut unit = Block::default();
         let b = &mut unit.board;
         let mut to = process(b, P(0, 0), op, k, self.branches[i], side)?;
-        for product in op
+        let products = op
             .outputs
             .keys()
-            .filter(|k| self.net.factory.inputs_s.contains_key(*k))
-        {
-            let pin = if op.outputs.len() == 1 {
-                b.belt(to, d)?;
-                b.tag(to, product);
-                to
-            } else if self.compact {
-                b.belt(to, E)?;
-                b.add(
-                    BULK,
-                    to.step(d, 1),
-                    d ^ 2,
-                    json!({"use_filters":true,"filters":[{"index":1, "name":product,
+            .filter(|k| self.net.factory.inputs_s.contains_key(*k));
+        if self.cascade && op.outputs.len() > 1 {
+            to = super::junction::cascade(b, to, products.map(String::as_str), d, &mut unit.exits)?;
+        } else {
+            for product in products {
+                let pin = if op.outputs.len() == 1 {
+                    b.belt(to, d)?;
+                    b.tag(to, product);
+                    to
+                } else if self.compact {
+                    b.belt(to, E)?;
+                    b.add(
+                        BULK,
+                        to.step(d, 1),
+                        d ^ 2,
+                        json!({"use_filters":true,"filters":[{"index":1, "name":product,
                          "quality":"normal","comparator":"="}]}),
-                )?;
-                let out = to.step(d, 2);
-                b.belt(out, d)?;
-                b.tag(out, product);
-                out
-            } else {
-                tap(b, to, product, d)?
-            };
-            unit.exits.insert(product.clone(), pin);
-            to.0 += if self.compact { 1 } else { 4 };
+                    )?;
+                    let out = to.step(d, 2);
+                    b.belt(out, d)?;
+                    b.tag(out, product);
+                    out
+                } else {
+                    tap(b, to, product, d)?
+                };
+                unit.exits.insert(product.clone(), pin);
+                to.0 += if self.compact { 1 } else { 4 };
+            }
         }
         if op.outputs.len() > 1 {
             self.sinks.place(b, to, &self.returns[i])?;
@@ -717,6 +757,9 @@ pub(super) fn process(
     first: i32,
 ) -> Answer<P> {
     let contacts = branch.contacts;
+    if super::production::unstacked() {
+        return super::stacks::single_layer(b, base, op, k, contacts, branch.sides, first);
+    }
     east(b, base.1, base.0, base.0 + 1 + contacts, k)?;
     for side in [first, -first].into_iter().take(branch.sides) {
         let d = if side < 0 { S } else { N };

@@ -17,6 +17,7 @@ mod overflow;
 mod packing;
 mod production;
 mod rack;
+mod risk;
 mod shape;
 mod stacks;
 #[cfg(not(target_arch = "wasm32"))]

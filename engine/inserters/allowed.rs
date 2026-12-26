@@ -133,7 +133,7 @@ pub(crate) fn hand_capacity(arm: &str) -> usize {
     }
 }
 
-pub(super) fn stack_height() -> usize {
+pub(crate) fn stack_height() -> usize {
     ACTIVE.get().1.map_or(4, |(_, _, n)| usize::from(n))
 }
 

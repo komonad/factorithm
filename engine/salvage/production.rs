@@ -168,11 +168,46 @@ impl<'a> Network<'a> {
         (flow / f64::from(banks)).min(take * f64::from(rows))
     }
 
+    /// Number of independent discharge pairs that fit one input belt
+    /// and its common return tunnel, at the machines' full crafting rate.
+    pub fn faces(&self, beacons: usize, job: &Job) -> usize {
+        let Some(bore) = crate::inserters::tiers().secondary() else {
+            return 1;
+        };
+        if !unstacked() || job.floor.get("recovery_faces").is_some_and(|v| v == 1) {
+            return 1;
+        }
+        let pair = self.machine_rate(beacons);
+        let feed = crate::catalog::data().belt_rate(self.feed);
+        let output = 2. * pair * self.root.outputs.values().sum::<f64>();
+        let carry = job.rules().belts[bore.key].speed * 480.;
+        let gains = (self.root.runs_s / (pair * job.utilization.min(0.95))).ceil();
+        if gains > 1. && 2. * pair <= feed + EPS && output <= carry + EPS && bore.reach() >= 4 {
+            2
+        } else {
+            1
+        }
+    }
+
     pub fn machine_rate(&self, beacons: usize) -> f64 {
         let yield_all = self.root.outputs.values().sum::<f64>();
-        let discharge = crate::catalog::data().belt_rate(self.feed) / yield_all;
+        let speed = if unstacked() {
+            lane_rate() * 2.
+        } else {
+            crate::catalog::data().belt_rate(self.feed)
+        };
+        let discharge = speed / yield_all;
         pickups(self.root, beacons, 3).rate.min(discharge)
     }
+}
+
+pub(super) fn unstacked() -> bool {
+    !crate::inserters::allowed(crate::board::STACK)
+}
+
+pub(super) fn lane_rate() -> f64 {
+    let tier = crate::inserters::tiers().primary();
+    crate::catalog::data().belts[tier.key].speed * 240.
 }
 
 pub(super) struct Pickups {
@@ -190,9 +225,9 @@ fn face(op: &Process, beacons: usize, positions: i32, sides: usize) -> Pickups {
     let db = crate::catalog::data();
     let feed = op.inputs.first_key_value().unwrap().0;
     let hand = hand_capacity(BULK);
-    let speed = throughput(BULK, "feed").min(throughput(BULK, "feed-running"))
-        * db.stack(feed).min(hand) as f64
-        / hand as f64;
+    let hand_rate = crate::inserters::belt_service(BULK, feed, true, hand.min(db.stack(feed)));
+    let speed = hand_rate
+        .min(throughput(BULK, "feed-running") * db.stack(feed).min(hand) as f64 / hand as f64);
     let demand = op.capacity(beacons).min(db.belt_rate(feed) / sides as f64);
     let count = ((demand / speed).ceil() as i32).clamp(1, positions);
     Pickups {
@@ -215,7 +250,12 @@ pub(super) struct Branch {
 impl Branch {
     fn new(op: &Process, sides: usize, positions: i32) -> Self {
         let input = face(op, 0, positions, sides);
-        let hands = sides as f64 * crate::inserters::throughput(crate::board::STACK, "extract");
+        let hands = sides as f64
+            * if unstacked() {
+                lane_rate()
+            } else {
+                crate::inserters::throughput(crate::board::STACK, "extract")
+            };
         let belt = crate::catalog::data().belt_rate(op.inputs.first_key_value().unwrap().0);
         // One recycling operation consumes one item. A discharge arm moves
         // products, so its service rate is divided by the total expected yield.

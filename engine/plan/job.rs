@@ -56,6 +56,8 @@ const FLOOR: &[&str] = &[
     "assignment",
     "recovery_supply",
     "recovery_links",
+    "recovery_sort",
+    "recovery_faces",
     "contacts",
     "row_counts",
     "rotations",
@@ -738,6 +740,20 @@ impl Job {
     }
 
     fn validate(&mut self, site: bool) -> Answer<()> {
+        if self
+            .floor
+            .get("recovery_faces")
+            .is_some_and(|v| !matches!(v.as_u64(), Some(1 | 2)))
+        {
+            return Err("floor.recovery_faces 需要 1 或 2".into());
+        }
+        if self
+            .floor
+            .get("recovery_sort")
+            .is_some_and(|v| !matches!(v.as_str(), Some("splitters" | "arms")))
+        {
+            return Err("floor.recovery_sort 需要 splitters 或 arms".into());
+        }
         if self.floor.get("recovery_links").is_some_and(|v| {
             !matches!(
                 v.as_str(),

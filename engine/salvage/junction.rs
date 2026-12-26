@@ -54,6 +54,53 @@ pub(super) fn tap(b: &mut Board, p: P, k: &str, d: u8) -> Answer<P> {
     Ok(far + P(2, 0))
 }
 
+/// Each filter also merges the overflow from the preceding priority output.
+/// Only the final tap needs an additional merger. Backpressure at any selected
+/// outlet leaves an unfiltered path to the terminal recycling belt.
+pub(super) fn cascade<'a>(
+    b: &mut Board,
+    mut p: P,
+    keys: impl IntoIterator<Item = &'a str>,
+    d: u8,
+    exits: &mut crate::catalog::Map<P>,
+) -> Answer<P> {
+    let (out, through) = if d == N {
+        ("left", "right")
+    } else {
+        ("right", "left")
+    };
+    let anchor = |p: P| p + P(0, i32::from(d == S));
+    let mut active = false;
+    for k in keys {
+        let selector = anchor(p);
+        b.add(
+            SPLITTER,
+            selector,
+            E,
+            json!({"output_priority":out,
+              "filter":{"name":k,"quality":"normal","comparator":"="}}),
+        )?;
+        let priority = selector.step(d, 1).step(E, 1);
+        b.add(SPLITTER, priority, E, json!({"output_priority":out}))?;
+        b.tag(priority, k);
+        b.belt(p.step(E, 1), E)?;
+        p = p.step(E, 2);
+        let pin = p.step(d, 2);
+        b.belt(pin, d)?;
+        b.tag(pin, k);
+        if exits.insert(k.to_owned(), pin).is_some() {
+            return Err(format!("同一分拣带存在重复出口 · {k}"));
+        }
+        active = true;
+    }
+    if active {
+        b.add(SPLITTER, anchor(p), E, json!({"output_priority":through}))?;
+        b.belt(p.step(E, 1), E)?;
+        p = p.step(E, 2);
+    }
+    Ok(p)
+}
+
 /// Traverse a column along the collection direction. A splitter port that points into this column
 /// needs just as much clearance as an occupied tile.
 pub(super) fn rise(b: &mut Board, from: P, top: i32, k: &str, d: u8) -> Answer<()> {
@@ -159,7 +206,12 @@ pub(super) fn collect(b: &mut Board, p: P, k: &str, d: u8) -> Answer<P> {
     b.tag(outlet, k);
     for d in [N, S] {
         let at = p.step(d, 1);
-        b.add(crate::board::STACK, at, d ^ 2, json!({ "use_filters":true,
+        let hand = if super::production::unstacked() {
+            crate::board::BULK
+        } else {
+            crate::board::STACK
+        };
+        b.add(hand, at, d ^ 2, json!({ "use_filters":true,
             "filter_mode":"whitelist","filters":[{"index":1,"name":k,"quality":"normal","comparator":"="}]
         }))?;
         b.tag(at, k);

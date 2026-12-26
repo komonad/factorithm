@@ -349,6 +349,7 @@ fn realize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     result.replay = if job.floor.contains_key("assignment")
         || job.floor.contains_key("recovery_supply")
         || job.floor.contains_key("recovery_links")
+        || job.floor.contains_key("recovery_sort")
     {
         crate::search::replay_settings(job, plan, trial, true)?
     } else {

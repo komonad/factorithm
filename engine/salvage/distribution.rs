@@ -126,10 +126,15 @@ fn captured(rate: f64, hand: usize, service: f64) -> f64 {
 pub(super) const MIN_DRAW: f64 = 0.9;
 
 fn hand_limit(available: f64) -> f64 {
+    let (arm, layers) = if super::production::unstacked() {
+        (crate::board::BULK, 1)
+    } else {
+        (STACK, crate::inserters::stack_height())
+    };
     captured(
         available,
-        crate::inserters::hand_capacity(STACK) / 4,
-        crate::inserters::throughput(STACK, "extract"),
+        crate::inserters::hand_capacity(arm) / layers,
+        crate::inserters::throughput(arm, "extract"),
     )
 }
 
