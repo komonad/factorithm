@@ -281,6 +281,24 @@ pub(super) fn evaluate(
         super::reopen::solve(job, plan, trial / plans.len(), batch.target())
     {
         let previous = batch.leader().map(|v| v.metrics.clone());
+        // The probe budget is finite. A new assignment can displace a
+        // routable one before the first wire is installed. Retain the native
+        // search as an independent source of verification candidates.
+        #[cfg(not(target_arch = "wasm32"))]
+        if job.worker.is_some()
+            && trace["worker"]["contributed"]
+                .as_u64()
+                .is_some_and(|n| n > 0)
+        {
+            let mut native = job.clone();
+            native.worker = None;
+            if let Some((cpu, fallback)) =
+                super::reopen::solve(&native, plan, trial / plans.len(), batch.target())
+            {
+                trace["native"] = cpu;
+                batch.submit(fallback.and_then(&mut validate));
+            }
+        }
         batch.submit(other.and_then(&mut validate));
         trace["baseline"] = serde_json::json!(previous.is_some());
         trace["improved"] = serde_json::json!(batch
