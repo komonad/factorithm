@@ -67,6 +67,33 @@ fn priority_needs_an_imbalance_related_to_the_missing_output() {
     assert!(priority::choose(&b, &case, &deficits).is_none());
 }
 
+#[test]
+fn a_backed_up_parallel_outlet_does_not_mask_the_starved_producers() {
+    let (mut b, mut case) = split(E, [320, 0]);
+    let item = "iron-gear-wheel";
+    let deficits = BTreeSet::from([item.to_owned()]);
+    let mut outputs = Vec::new();
+    for (i, row) in case["machines"].as_array().unwrap().iter().enumerate() {
+        let pos = &row["position"];
+        let p = P(
+            pos["x"].as_f64().unwrap() as i32,
+            pos["y"].as_f64().unwrap() as i32,
+        );
+        b.add(BULK, p.step(E, 2), W, json!({})).unwrap();
+        let out = p.step(E, 3);
+        b.port(out, item, true).unwrap();
+        outputs.push(json!({"name":item,"passed":i==1,"position":{"x":out.0 as f64+0.5,"y":out.1 as f64+0.5}}));
+    }
+    case["outputs"] = json!(outputs);
+    case["machines"][1]["states"]["full_output"] = json!(700);
+    let shift = priority::choose(&b, &case, &deficits).unwrap();
+    assert_eq!(shift.shortage_ticks, [320, 0]);
+    assert_eq!(shift.output_priority, "left");
+    case["outputs"][0]["passed"] = json!(true);
+    case["outputs"][1]["passed"] = json!(false);
+    assert!(priority::choose(&b, &case, &deficits).is_none());
+}
+
 fn delivery(b: &mut Board, y: i32) -> Value {
     let t = Tail {
         drop: P(4, y),
@@ -89,6 +116,15 @@ fn successive_repairs_restore_the_earlier_priority_and_only_the_deficient_ports(
     let (mut base, mut case) = split(E, [90, 0]);
     let a = delivery(&mut base, 30);
     let b = delivery(&mut base, 36);
+    // The first tail draws gears from the iron-starved side of the fork.
+    base.add(BULK, P(16, 8), S, json!({})).unwrap();
+    for x in 2..=16 {
+        base.belt(P(x, 7), W).unwrap();
+    }
+    for y in 7..30 {
+        base.belt(P(1, y), S).unwrap();
+    }
+    base.belt(P(1, 30), E).unwrap();
     case["outputs"] = json!([a, b]);
     case["outputs"][0]["passed"] = json!(false);
     let mut feedback = json!({"cases":[case],"strict":true});

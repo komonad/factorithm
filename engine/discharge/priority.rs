@@ -36,6 +36,65 @@ impl Priority {
 
 type Pressure = BTreeMap<String, BTreeMap<P, u64>>;
 
+// A free output buffer on one branch gives no evidence about the
+// producers serving a different outlet of the same material.
+struct Supply<'a> {
+    b: &'a Board,
+    upstream: Vec<Vec<usize>>,
+}
+
+impl<'a> Supply<'a> {
+    fn new(b: &'a Board) -> Self {
+        let (_, mut upstream) = crate::belts::tracks(b);
+        for (i, arm) in b
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.name.ends_with("inserter"))
+        {
+            let n = if arm.name == crate::inserters::LONG {
+                2
+            } else {
+                1
+            };
+            if let Some(&src) = b.occ.get(&arm.pos.step(arm.d, n)) {
+                upstream[i].push(src);
+            }
+            if let Some(&dst) = b.occ.get(&arm.pos.step(arm.d, -n)) {
+                upstream[dst].push(i);
+            }
+        }
+        Self { b, upstream }
+    }
+
+    fn producers(&self, item: &str, start: usize) -> BTreeSet<P> {
+        let mut found = BTreeSet::new();
+        let mut visited = BTreeSet::new();
+        let mut open = self.upstream[start].clone();
+        while let Some(i) = open.pop() {
+            if !visited.insert(i) {
+                continue;
+            }
+            let e = &self.b.entities[i];
+            if !e.recipe.is_empty() {
+                if e.cargo.iter().any(|k| k == item) {
+                    found.insert(e.pos);
+                }
+                continue;
+            }
+            if !e.cargo.is_empty() && !e.cargo.iter().flat_map(|v| v.split('|')).any(|k| k == item)
+            {
+                continue;
+            }
+            if e.name.ends_with("inserter") && !crate::inserters::accepts(e, item) {
+                continue;
+            }
+            open.extend(&self.upstream[i]);
+        }
+        found
+    }
+}
+
 fn starving(b: &Board, case: &Value, failed: &BTreeSet<String>) -> Pressure {
     let records = case["machines"]
         .as_array()
@@ -50,16 +109,41 @@ fn starving(b: &Board, case: &Value, failed: &BTreeSet<String>) -> Pressure {
             Some((p, row))
         })
         .collect::<BTreeMap<_, _>>();
-    let mut pending = VecDeque::from_iter(failed.iter().cloned());
+    let supply = Supply::new(b);
+    let mut pending = VecDeque::new();
+    for item in failed {
+        let mut bound = false;
+        for out in case["outputs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| o["name"] == *item && o["passed"] == false)
+        {
+            let (Some(x), Some(y)) = (out["position"]["x"].as_f64(), out["position"]["y"].as_f64())
+            else {
+                continue;
+            };
+            let p = P(x.floor() as i32, y.floor() as i32);
+            if let Some(&id) = b.occ.get(&p) {
+                pending.push_back((item.clone(), Some(id)));
+                bound = true;
+            }
+        }
+        if !bound {
+            pending.push_back((item.clone(), None));
+        }
+    }
     let mut seen = BTreeSet::new();
     let mut demand = Pressure::new();
-    while let Some(product) = pending.pop_front() {
-        if !seen.insert(product.clone()) {
+    while let Some((product, origin)) = pending.pop_front() {
+        if !seen.insert((product.clone(), origin)) {
             continue;
         }
+        let incident = origin.map(|id| supply.producers(&product, id));
         let group = records.iter().filter(|(p, _)| {
-            b.get(**p)
-                .is_some_and(|e| !e.recipe.is_empty() && e.cargo.contains(&product))
+            incident.as_ref().is_none_or(|set| set.contains(*p))
+                && b.get(**p)
+                    .is_some_and(|e| !e.recipe.is_empty() && e.cargo.contains(&product))
         });
         let blocked = |name: &str| {
             group
@@ -76,7 +160,7 @@ fn starving(b: &Board, case: &Value, failed: &BTreeSet<String>) -> Pressure {
                     continue;
                 };
                 demand.entry(item.clone()).or_default().insert(p, n);
-                pending.push_back(item.clone());
+                pending.push_back((item.clone(), b.occ.get(&p).copied()));
             }
         }
     }
@@ -98,7 +182,13 @@ fn consumers(
             continue;
         }
         let Some(tile) = b.get(p) else { continue };
-        if !tile.cargo.iter().any(|k| k == item) {
+        if !tile.cargo.is_empty()
+            && !tile
+                .cargo
+                .iter()
+                .flat_map(|s| s.split('|'))
+                .any(|k| k == item)
+        {
             continue;
         }
         if let Some(machines) = pickups.get(&p) {

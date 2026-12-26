@@ -9,7 +9,7 @@ fn conveyor(e: &Entity) -> bool {
     e.name == LOAD || BeltTier::component(&e.name).is_some()
 }
 
-fn tracks(b: &Board) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+pub(crate) fn tracks(b: &Board) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
     let mut out = vec![Vec::new(); b.entities.len()];
     let mut incoming = out.clone();
     let pairs = b

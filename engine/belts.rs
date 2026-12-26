@@ -6,6 +6,8 @@ use crate::plan::{Answer, Job, Plan, EPS};
 use serde::Serialize;
 use serde_json::{json, Value};
 mod economy;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use economy::tracks;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Tiers(u16);
