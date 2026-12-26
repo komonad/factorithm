@@ -343,3 +343,30 @@ fn a_side_merge_keeps_one_straight_output_buffer() {
     assert_eq!(b.get(P(4, 2)).unwrap().d, E);
     assert_eq!(b.get(P(5, 2)).unwrap().name, LOAD);
 }
+
+#[test]
+fn a_manhattan_path_can_still_lose_two_turns() {
+    let mut b = Board::default();
+    for (x, y, d) in [
+        (2, 3, E),
+        (3, 3, E),
+        (4, 3, S),
+        (4, 4, E),
+        (5, 4, E),
+        (6, 4, S),
+        (6, 5, S),
+        (6, 6, S),
+    ] {
+        b.belt(P(x, y), d).unwrap();
+    }
+    b.add(BULK, P(2, 2), N, json!({})).unwrap();
+    b.add(BULK, P(7, 6), W, json!({})).unwrap();
+    assert_eq!(shorten(&mut b, SIZE, &Rates::new()), 0);
+    for x in 2..6 {
+        assert_eq!(b.get(P(x, 3)).unwrap().d, E);
+    }
+    for y in 3..=6 {
+        assert_eq!(b.get(P(6, y)).unwrap().d, S);
+    }
+    assert!(b.get(P(4, 4)).is_none());
+}

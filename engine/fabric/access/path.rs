@@ -1,5 +1,5 @@
-//! A directional A* prices the unfolded path. A candidate must shorten
-//! the original segment without adding bends or buried pairs.
+//! A directional A* prices the unfolded path. At the geometric length
+//! bound a replacement must remove bends without adding buried pairs.
 use super::*;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
@@ -50,9 +50,20 @@ impl Bores {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Goal {
+    Shorter,
+    FewerTurns,
+    Surface,
+}
+
 impl Segment {
     pub(super) fn plan(&self, b: &Board, set: &Contacts, size: P, bores: &Bores) -> Option<Edit> {
-        self.search(b, set, size, bores, false)
+        self.search(b, set, size, bores, Goal::Shorter)
+    }
+
+    pub(super) fn smooth(&self, b: &Board, set: &Contacts, size: P, bores: &Bores) -> Option<Edit> {
+        self.search(b, set, size, bores, Goal::FewerTurns)
     }
 
     pub(super) fn surface(
@@ -62,7 +73,7 @@ impl Segment {
         size: P,
         bores: &Bores,
     ) -> Option<Edit> {
-        self.search(b, set, size, bores, true)
+        self.search(b, set, size, bores, Goal::Surface)
     }
 
     fn search(
@@ -71,8 +82,10 @@ impl Segment {
         set: &Contacts,
         size: P,
         bores: &Bores,
-        surface: bool,
+        policy: Goal,
     ) -> Option<Edit> {
+        let surface = policy == Goal::Surface;
+        let smooth = policy == Goal::FewerTurns;
         let begin = (self.start.next(), self.start.d);
         let goal = (self.end.p, self.end.d);
         let meter = b
@@ -181,8 +194,10 @@ impl Segment {
                     } else {
                         q.distance(self.end.before()) + 1
                     };
-                if estimate >= self.length
+                if estimate > self.length
+                    || estimate == self.length && !smooth
                     || next_score.1 > self.turns
+                    || smooth && next_score.1 == self.turns
                     || next_score.2 > pairs
                     || !surface && next_score.3 > self.freed.len() as i32
                 {

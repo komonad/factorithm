@@ -69,3 +69,16 @@ fn circuit_observers_and_mixed_contacts_block_reversal() -> Answer<()> {
     assert!(choices(&wired).changes.is_empty());
     Ok(())
 }
+
+#[test]
+fn fixed_receiver_preserves_its_arrival_when_the_producer_reverses() -> Answer<()> {
+    let mut base = turnback()?;
+    base.b.reserved.insert(P(4, 2));
+    let end = choices(&base).changes.pop().unwrap();
+    assert!(end.send.is_some() && end.take.is_none());
+    assert_eq!(end.to.p, P(3, 2));
+    assert_eq!(end.to.d, E);
+    base.links[0].to.arrivals = 1;
+    assert!(choices(&base).changes.is_empty());
+    Ok(())
+}

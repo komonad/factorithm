@@ -301,10 +301,17 @@ pub(crate) fn shorten(b: &mut Board, size: P, prices: &Rates) -> usize {
 
         // This lower bound applies only to fixed contacts. Reversing a
         // producer or consumer changes the endpoints and the bound.
-        if run.length <= run.start.next().distance(run.end.before()) + 1 {
-            continue;
-        }
-        let Some((run, edit)) = run.repair(b, &set, size, &bores) else {
+        let (run, edit) = if run.length <= run.start.next().distance(run.end.before()) + 1 {
+            if run.turns < 3 {
+                continue;
+            }
+            let Some(edit) = run.smooth(b, &set, size, &bores) else {
+                continue;
+            };
+            (run, edit)
+        } else if let Some(pair) = run.repair(b, &set, size, &bores) {
+            pair
+        } else {
             continue;
         };
         bores.reserve(&edit);

@@ -163,7 +163,9 @@ fn choose_ends(
     i: usize,
 ) -> Option<(i32, Option<Face>, Option<Face>)> {
     let l = &base.links[i];
-    let receiving = receiving?;
+    if l.item.contains('|') || l.from.arrivals != 0 || l.to.arrivals != 0 {
+        return None;
+    }
     let mut best = None;
     let initial = l.from.next().distance(l.to.before());
     let mut cost = initial;
@@ -175,7 +177,8 @@ fn choose_ends(
             from = Pin::new(*line.line.last()?, from.d ^ 2);
         }
         if take {
-            to = Pin::new(*receiving.line.last()?, to.d ^ 2);
+            let Some(line) = &receiving else { continue };
+            to = Pin::new(*line.line.last()?, to.d ^ 2);
         }
         let n = from.next().distance(to.before());
         if n < cost
@@ -192,7 +195,7 @@ fn choose_ends(
     Some((
         initial - cost,
         sending.filter(|_| send),
-        take.then_some(receiving),
+        receiving.filter(|_| take),
     ))
 }
 
