@@ -2176,6 +2176,17 @@ body:has(.fullscreen) {
   display: block;
   padding-top: 0;
 }
+.recovery-flows {
+  margin-top: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.recovery-flows summary {
+  font-weight: 600;
+  cursor: pointer;
+}
 .load-row {
   display: grid;
   grid-template-columns: 1.5fr 0.65fr 1fr 1fr 1.3fr;

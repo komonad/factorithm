@@ -31,7 +31,15 @@ def measure(layout, plan, result):
     equipment = {
         (m["position"]["x"], m["position"]["y"]): m for m in case["machines"]
     }
+    pickups = {}
+    drops = {}
+    for arm in case.get("hands", []):
+        for side, table in [("source", drops), ("destination", pickups)]:
+            point = arm.get(side)
+            if point:
+                table.setdefault((point["x"], point["y"]), []).append(arm)
     actual = {}
+    ledger = []
     for operation in built:
         x, y = operation["x"], operation["y"]
         unit = equipment.pop((x, y), None)
@@ -41,6 +49,24 @@ def measure(layout, plan, result):
         ):
             raise ValueError(f"unexpected machine at {x}, {y}")
         name = operation["recipe"]
+        if result.get("arm_activity"):
+            incoming = Counter()
+            returned = Counter()
+            for arm in pickups.get((x, y), []):
+                store = returned if arm.get("source_name") == "steel-chest" else incoming
+                store.update(arm.get("items", {}))
+            destinations = Counter()
+            for arm in drops.get((x, y), []):
+                destinations.update(arm.get("items", {}))
+            if (incoming.keys() - operation["fresh_s"].keys()
+                    or returned.keys() - operation["returned_s"].keys()
+                    or destinations.keys() - {operation["product"]}):
+                raise ValueError(f"unplanned material at {x}, {y}")
+            ledger.append(dict(
+                x=x, y=y, recipe=name, machine=operation["machine"],
+                mixed=operation["to_mixed_belt"], crafts=unit["crafts"],
+                fresh=incoming, returned=returned, discharged=destinations,
+            ))
         site = actual.setdefault(
             name,
             dict(machines=0, working=0, planned_s=0.0, crafts=0, idle=[]),
@@ -70,6 +96,7 @@ def measure(layout, plan, result):
         "fixed_recyclers": case["recovery"]["fixed"],
         "mixed_recyclers": case["recovery"]["mixed"],
         "stages": actual,
+        "transfers": ledger,
         "delivery": [
             {
                 "name": entry["name"],

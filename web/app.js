@@ -11,7 +11,7 @@ import {
   showDialog,
   worlds,
 } from "./controls.js";
-import { configurePlanner, plannerTitle, recoveryLoads } from "./planner.js";
+import { configurePlanner, plannerTitle, recoveryLoads, recoveryPanel } from "./planner.js";
 import { editOrder, orderSummary, readOrder } from "./objectives.js";
 import { configEditor } from "./configs.js";
 import { layoutError, renderLayoutSearch, setupLayoutSearch } from "./layout-search.js";
@@ -1553,6 +1553,8 @@ function renderLoads({ loads, processes, recovery }) {
     );
     $("loads").append(row);
   }
+  const flows = recoveryPanel(recovery, label);
+  if (flows) $("loads").append(flows);
 }
 
 function renderBill({ layout, metrics }) {

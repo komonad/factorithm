@@ -34,6 +34,7 @@ function table(head, rows) {
 function updatePlannerFields() {
   $("utilization").disabled = $("planner").value === "fixed";
   const recover = $("recycle_overflow").checked;
+  $("surplus_strategy").disabled = !recover;
   for (const key of ["byproducts", "expected"]) {
     const field = $(key);
     if (field.disabled === recover) continue;
@@ -110,24 +111,57 @@ export function recoveryLoads(recovery) {
   }));
 }
 
-export function surplusLines({ summary, recycle_s = {}, fluid_void_s = {} }, label) {
-  const surplus = Object.entries(summary.surplus_s).filter(([k]) => !Object.hasOwn(recycle_s, k));
+function ratesText(entries, label) {
+  return Object.entries(entries || {})
+    .filter(([, v]) => v > 0)
+    .map(([k, v]) => label(k) + " × " + displayRate(v * 60))
+    .join("、");
+}
+
+export function recoveryLines(recovery, label) {
+  const b = recovery?.balance;
+  if (!b || !recovery.manufacturing?.length) return [];
+  return [
+    ["余料制造取料", b.fresh_s],
+    ["就地回收返料", b.returned_s],
+    ["送往专用回收机", b.local_input_s],
+    ["送往混合回收带", b.mixed_input_s],
+    ["预计供料缺口", b.short_s],
+  ].flatMap(([title, values]) => {
+    const rates = ratesText(values, label);
+    return rates ? [title + " " + rates] : [];
+  });
+}
+
+export function recoveryPanel(recovery, label) {
+  const lines = recoveryLines(recovery, label);
+  if (!lines.length) return;
+  const details = element("details", "recovery-flows");
+  details.append(element("summary", "", "预计余料流向 · 每分钟"));
+  for (const line of lines) details.append(element("p", "plan-note", line));
+  return details;
+}
+
+export function surplusLines({ summary, recovery, recycle_s = {}, fluid_void_s = {} }, label) {
+  const surplus = Object.fromEntries(
+    Object.entries(summary.surplus_s).filter(([k]) => !Object.hasOwn(recycle_s, k)),
+  );
+  const detailed = recovery?.manufacturing?.length && recovery.balance;
   const lines = [];
-  for (const [title, entries] of [
-    ["每分钟送往回收机", Object.entries(recycle_s)],
-    ["每分钟切配方销毁", Object.entries(fluid_void_s)],
+  for (const [title, values] of [
+    ["每分钟送往回收机", detailed ? {} : recycle_s],
+    ["每分钟切配方销毁", fluid_void_s],
     ["每分钟剩余", surplus],
   ]) {
-    if (!entries.length) continue;
-    const rates = entries.map(([k, v]) => label(k) + " × " + displayRate(v * 60));
-    lines.push(title + " " + rates.join("、"));
+    const rates = ratesText(values, label);
+    if (rates) lines.push(title + " " + rates);
   }
   return lines;
 }
 
 function renderSingle(block, plan, label) {
   const { summary: s, solver, lower_bound } = plan;
-  const counts = solver.counts;
+  const counts = plan.recovery?.process_counts ?? solver.counts;
   const total = plannedMachines(plan);
   block.append(
     element("h3", "", "工艺计算 · " + worlds[plan.surface]),
@@ -169,9 +203,13 @@ function renderSingle(block, plan, label) {
     block.append(element("h3", "", "余料处理预估"));
     block.append(element("p", "plan-note",
       `专用回收机 ${recovery.fixed_recyclers} 台 · 混合回收机 ${recovery.mixed_recyclers} 台。最终配置随布线结果调整。`));
-    if (extra.length) block.append(table(["先制造", "设备", "台数", "合成 / 秒", "回收去向"],
-      extra.map((r) => [label(r.recipe), label(r.machine), r.machines, displayRate(r.runs_s),
-        r.to_mixed_belt ? "混合回收带" : "就地回收返料"])));
+    if (extra.length) {
+      block.append(table(["先制造", "设备", "台数", "合成 / 秒", "回收去向"],
+        extra.map((r) => [label(r.recipe), label(r.machine), r.machines, displayRate(r.runs_s),
+          r.to_mixed_belt ? "混合回收带" : "就地回收返料"])));
+      const flows = recoveryPanel(recovery, label);
+      if (flows) block.append(flows);
+    }
   }
 }
 

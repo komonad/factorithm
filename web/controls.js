@@ -12,6 +12,8 @@ export const worlds = {
 export const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 3 });
 
 export function plannedMachines(plan) {
+  const installed = plan?.recovery?.machine_count;
+  if (Number.isSafeInteger(installed) && installed > 0) return installed;
   const counts = plan?.solver?.counts;
   if (counts) return Object.values(counts).reduce((n, count) => n + count, 0);
   return plan?.summary?.minimum_machines ?? 0;

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 mod array;
 mod dispatch;
 mod distribution;
-pub(crate) use dispatch::{operations, Dispatch};
+pub(crate) use dispatch::{manifest, Dispatch};
 mod junction;
 mod layout;
 mod ordering;

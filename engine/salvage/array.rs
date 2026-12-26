@@ -29,7 +29,7 @@ struct Shape {
 pub(super) struct Plant<'a> {
     pub net: Network<'a>,
     pub rows: i32,
-    pitch: i32,
+    pub(super) pitch: i32,
     pub beacons: usize,
     first: Rates,
     returns: Vec<Rates>,

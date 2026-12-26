@@ -469,14 +469,11 @@ impl Candidate {
                 .filter(|op| op.machine == "recycler")
                 .flat_map(|op| op.inputs.keys())
                 .find(|k| p.inputs_s.contains_key(*k));
-            result["recovery"] =
-                json!({"feed":feed,"fixed":fixed,"expected_surplus_s":p.recycle_s});
-        }
-        if result["recovery"].is_object() {
-            let stages = crate::salvage::operations(b);
-            if !stages.is_empty() {
-                result["recovery"]["manufacturing"] = json!(stages);
-            }
+            let mut recovery = crate::salvage::manifest([b], &p.recycle_s, true);
+            recovery["feed"] = json!(feed);
+            recovery["fixed"] = json!(fixed);
+            recovery["expected_surplus_s"] = json!(p.recycle_s);
+            result["recovery"] = recovery;
         }
         if !p.fluid_void_s.is_empty() {
             result["fluid_void_s"] = json!(p.fluid_void_s);

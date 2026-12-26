@@ -359,34 +359,31 @@ fn realize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
 /// topology, whose actual production contracts travel with its machines.
 pub(crate) fn estimate(job: &Job, plan: &Plan) -> Answer<Value> {
     let job = &*job.for_surface(&plan.surface);
-    job.inserters.scope(||job.quality.build(job.modules,||crate::inserters::dispatch(job,plan,||{
-        let trial=job.floor.get("variant").and_then(Value::as_u64).unwrap_or_default() as usize;
-        let detached=crate::placement::joint::free(job);
-        let (_,mut graph,plant)=assembly(job,plan,trial,detached)?;
-        let mut demand=plant.net.factory.clone();
-        let producers=graph.blocks.len();
-        if detached{
-            plant.expose(&mut graph,&mut demand)?;
-        }else{
-            plant.processors(&mut graph,&mut demand.inputs_s)?;
+    let estimate = || {
+        let trial = job
+            .floor
+            .get("variant")
+            .and_then(Value::as_u64)
+            .unwrap_or_default() as usize;
+        let detached = crate::placement::joint::free(job);
+        let (_, mut graph, plant) = assembly(job, plan, trial, detached)?;
+        let mut demand = plant.net.factory.clone();
+        if detached {
+            plant.expose(&mut graph, &mut demand)?;
+        } else {
+            plant.processors(&mut graph, &mut demand.inputs_s)?;
         }
-        let boards=std::iter::once(&plant.rack.board).chain(graph.blocks[producers..].iter().map(|b|&b.cell.board));
-        let mut stages=Vec::new();
-        let mut mixed=0;
-        let mut fixed=0;
-        for b in boards{
-            for e in &b.entities{
-                if e.name=="recycler"{
-                    if e.recipe.is_empty(){mixed+=1;}else{fixed+=1;}
-                }
-                if let Some(spec)=&e.disposal{
-                    let mut row=json!(spec.as_ref());
-                    row["recipe"]=json!(e.recipe);
-                    row["machine"]=json!(e.name);
-                    stages.push(row);
-                }
-            }
-        }
-        Ok(json!({"variant":trial,"manufacturing":stages,"fixed_recyclers":fixed,"mixed_recyclers":mixed}))
-    })))
+        let boards =
+            std::iter::once(&plant.rack.board).chain(graph.blocks.iter().map(|b| &b.cell.board));
+        let mut report = super::manifest(boards, &plan.recycle_s, false);
+        report["variant"] = json!(trial);
+        report["rows"] = json!(plant.rows);
+        report["pitch"] = json!(plant.pitch);
+        Ok(report)
+    };
+    job.inserters.scope(|| {
+        job.quality.build(job.modules, || {
+            crate::inserters::dispatch(job, plan, estimate)
+        })
+    })
 }

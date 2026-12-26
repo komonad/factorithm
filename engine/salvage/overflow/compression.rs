@@ -809,7 +809,13 @@ mod tests {
         let mut b = Board::default();
         program.build(&mut b, P::default(), &feed)?;
         assert_eq!(program.offset(), 3);
-        assert_eq!(crate::salvage::operations(&b).len(), 2);
+        assert_eq!(
+            crate::salvage::manifest([&b], &feed, true)["manufacturing"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         for x in 0..3 {
             assert_eq!(b.get(P(x, 0)).unwrap().d, E);
         }
@@ -912,7 +918,8 @@ mod dispatch_tests {
         part.rotate_cw();
         let mut b = Board::default();
         b.append(&part, P(10, 20))?;
-        let rows = crate::salvage::operations(&b);
+        let report = crate::salvage::manifest([&b], &rates, true);
+        let rows = report["manufacturing"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
         let recipe = &rows[0];
         let ops = job.rules();
