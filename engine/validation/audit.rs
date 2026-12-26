@@ -38,9 +38,7 @@ fn check_replica(
     cfg.period = period.clone();
     if (proof.get("control_sha256").is_some() || spec.raw["liquid_controls"].is_array())
         && proof["control_sha256"]
-            != digest(
-                super::delivery::control(super::supply::control([&spec.raw]), period).as_bytes(),
-            )
+            != digest(super::delivery::instrument([&spec.raw], period).as_bytes())
     {
         return Err("副本测量探针摘要不匹配".into());
     }
@@ -132,8 +130,7 @@ pub fn review(layouts: &[Value], report: &Value, options: &Value) -> Result<Valu
     let cfg = Options::parse(options)?;
     let (specs, levels) = cfg.inputs(layouts)?;
     let w = cfg.window(&specs)?;
-    let control = super::supply::control(specs.iter().map(|s| &s.raw));
-    let control = super::delivery::control(control, &cfg.period);
+    let control = super::delivery::instrument(specs.iter().map(|s| &s.raw), &cfg.period);
     // Archives with the original hand counter script contain no pickup samples.
     let legacy = cfg.arm_activity && report["control_sha256"] == digest(control.as_bytes());
     let control = super::observations::pickups(control, cfg.arm_activity && !legacy);

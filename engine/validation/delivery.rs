@@ -5,6 +5,48 @@ use crate::catalog::data;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 
+/// An infinity pipe with no filter can still drain the entire network.
+/// Disable its native transfer for the measured withdrawal window only.
+pub(crate) fn instrument<'a>(
+    specs: impl IntoIterator<Item = &'a Value>,
+    period: &Value,
+) -> Cow<'static, str> {
+    let specs = specs.into_iter().collect::<Vec<_>>();
+    let fluid = specs.iter().any(|v| {
+        v["sinks"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|s| s["fluid_products"].is_object()))
+    });
+    let base = control(super::supply::control(specs), period);
+    if !fluid || period.is_null() {
+        return base;
+    }
+    Cow::Owned(super::supply::apply(
+        base.into_owned(),
+        [
+            (
+                "t.e.set_infinity_pipe_filter(nil)",
+                "t.e.disabled_by_script=true\n    t.e.set_infinity_pipe_filter(nil)".into(),
+            ),
+            (
+                "t.e.set_infinity_pipe_filter(t.saved_filter)",
+                "t.e.set_infinity_pipe_filter(t.saved_filter)\n    t.e.disabled_by_script=false"
+                    .into(),
+            ),
+            (
+                "local taken=t.e.remove_fluid(1,n)",
+                r#"local closed=cfg.stall and tick>cfg.stall[1]*60 and tick<=cfg.stall[2]*60
+      local taken=not closed and t.e.remove_fluid(1,n)"#
+                    .into(),
+            ),
+            (
+                "t.e.disabled_by_script=(event.tick==cfg.stall[1]*60)",
+                "t.e.disabled_by_script=t.fluid~=nil or (event.tick==cfg.stall[1]*60)".into(),
+            ),
+        ],
+    ))
+}
+
 pub(crate) fn control<'a>(base: &'a str, period: &Value) -> Cow<'a, str> {
     if period.is_null() {
         return Cow::Borrowed(base);
@@ -273,6 +315,22 @@ mod tests {
         assert_eq!(s["tail_s"], 1);
         assert_eq!(d[0]["minimum_cycle_s"], 0.5);
         assert_eq!(d[0]["end_debt"], 0.5);
+    }
+    #[test]
+    fn a_metered_fluid_port_has_only_one_active_drain() {
+        let solid = json!({"sinks":[{"name":"iron-plate"}]});
+        let liquid = json!({"sinks":[{"name":"water","fluid_products":{}}]});
+        let unmetered = instrument([&liquid], &Value::Null);
+        assert!(!unmetered.contains("attach_demand(c,t)"));
+        let original = instrument([&solid], &json!(1));
+        assert_eq!(
+            original,
+            control(crate::validation::supply::control([&solid]), &json!(1))
+        );
+        let mixed = instrument([&solid, &liquid], &json!(1));
+        assert!(mixed.contains("t.e.disabled_by_script=true"));
+        assert!(mixed.contains("local taken=not closed and t.e.remove_fluid(1,n)"));
+        assert!(mixed.contains("t.e.disabled_by_script=false"));
     }
     #[test]
     fn audits_reject_impossible_receivers() {

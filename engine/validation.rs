@@ -311,8 +311,7 @@ pub fn measure(layouts: &[Value], options: &Value) -> Result<Value> {
             replicas::Settings::for_spec(cfg.copies, &spec.raw, window)?.schedule(window.warmup)?;
         }
     }
-    let base = supply::control(specs.iter().map(|s| &s.raw));
-    let control = delivery::control(base, &cfg.period);
+    let control = delivery::instrument(specs.iter().map(|s| &s.raw), &cfg.period);
     let control = observations::pickups(control, cfg.arm_activity);
     let groups = batches(&specs);
     if !cfg.shipments.is_null() && groups.len() != 1 {

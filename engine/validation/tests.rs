@@ -576,3 +576,23 @@ fn side_loading_underground_mouths_selects_exactly_one_lane() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "runs metered propellant receivers including a commissioning stall in Factorio"]
+fn propellants_are_withdrawn_from_both_networks() -> Result<()> {
+    let mut job: Value =
+        serde_json::from_str(include_str!("../../examples/propellants.json")).unwrap();
+    job["attempts"] = json!(3);
+    job["placement"] = json!("adaptive");
+    let layout: Value = serde_json::from_str(&crate::generate(&job.to_string())?).unwrap();
+    let options = json!({"job":"propellant-meter","native":true,"copies":1,"period":1,
+        "warmup":120,"stall":[20,60],"seconds":120});
+    let r = validate(&layout, &options)?;
+    assert_eq!(r["passed"], true);
+    for o in r["cases"][0]["outputs"].as_array().unwrap() {
+        assert!((o["delivery"]["withdrawn"].as_f64().unwrap() - 72000.).abs() < 1e-4);
+        assert!((o["total"].as_f64().unwrap() - 72000.).abs() < 1e-3);
+    }
+    audit(std::slice::from_ref(&layout), &r, &options)?;
+    Ok(())
+}

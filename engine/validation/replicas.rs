@@ -236,8 +236,7 @@ pub(super) fn sample(
         }
     }
     let input = json!({"cases":cases,"reference":reference,"array":schedule,"levels":levels,"warmup":warmup,"materials":materials});
-    let control = super::supply::control(spec.map(|s| &s.raw).or(reference));
-    let control = super::delivery::control(control, &cfg.period);
+    let control = super::delivery::instrument(spec.map(|s| &s.raw).or(reference), &cfg.period);
     lab.configure(&control, &input)?;
     let save = lab.create(fresh)?;
     lab.clear("array.json")?;

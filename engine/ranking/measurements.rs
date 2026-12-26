@@ -19,8 +19,7 @@ fn verify_run(
     version: &Value,
 ) -> Answer<()> {
     let s = spec.unwrap_or(first);
-    let control = validation::supply::control([&s.raw]);
-    let control = validation::delivery::control(control, &cfg.period);
+    let control = validation::delivery::instrument([&s.raw], &cfg.period);
     if run["version"] != *version || run["control_sha256"] != validation::digest(control.as_bytes())
     {
         return Err("计时所用游戏版本或探针不同".into());
