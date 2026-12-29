@@ -34,6 +34,7 @@
   {
     "id": "fulgora-recovery-1",
     "comparison": "雷神星 120 SPM",
+    "comparison_axis": "objective",
     "stage": "三颗星",
     "title": "雷神星 · 电磁科技 120 SPM · 回收增产 1 级",
     "focus": "完成首级废料回收增产研究后，四条单层红带供料。普通品质、二级插件、机械臂运量 5 级。"
@@ -41,6 +42,7 @@
   {
     "id": "fulgora-sorting",
     "comparison": "雷神星 120 SPM",
+    "comparison_axis": "objective",
     "stage": "三颗星",
     "title": "雷神星 · 电磁科技 120 SPM · 机内分料",
     "focus": "废料回收增产 1 级。加长臂将齿轮送到中央收料带，集装臂将其余产物分送两侧。"
