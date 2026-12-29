@@ -12,6 +12,9 @@ pub(super) mod forest;
 mod outlets;
 mod pairing;
 mod residual;
+mod pickups;
+mod tandem;
+pub(super) use tandem::pair_rows;
 pub(super) use outlets::separate;
 pub(super) use pairing::{bundle, pair_sources};
 pub(super) use residual::apply;
@@ -62,9 +65,53 @@ fn split(g: &mut Graph, item: &str, outputs: [(&str, f64); 2], external: bool) -
     Ok(id)
 }
 
+/// A floor may have been computed with one or more abstract external
+/// splitter trees. Keep its block indices through mounting, then expose the
+/// consumer pins to the same supply planner as an ungrouped graph.
+pub(super) fn consumers(g:&mut Graph,offsets:&mut Vec<P>,inlets:&BTreeMap<String,usize>){
+    let children=g.edges.iter().copied().collect::<BTreeMap<_,_>>();
+    let mut removed=BTreeMap::new();
+    let mut inputs=Vec::new();
+    for &root in &g.external{
+        let item=&g.sink(root).name;
+        if !inlets.contains_key(item) || g.blocks[root.owner].kind!="fork" {
+            inputs.push(root);
+            continue;
+        }
+        let mut queue=vec![root];
+        let mut stations=Vec::new();
+        let mut forks=BTreeSet::new();
+        let mut valid=true;
+        while let Some(z)=queue.pop(){
+            let c=&g.blocks[z.owner];
+            if c.kind!="fork"{stations.push(z);continue;}
+            if c.cell.inputs.len()!=1 || c.cell.outputs.len()!=2 || !forks.insert(z.owner)
+                || c.details.get("filter").is_some() || c.details.get("provider").is_some()
+                || !c.cell.board.wires.is_empty()
+                || c.cell.board.entities.iter().any(|e|["control_behavior","input_priority","output_priority","filter"]
+                    .iter().any(|key|e.attrs.get(*key).is_some()))
+                || c.cell.outputs.iter().any(|v|&v.name!=item) {valid=false;break;}
+            for j in (0..2).rev(){
+                if let Some(&into)=children.get(&at(z.owner,j)){queue.push(into);}
+                else{valid=false;break;}
+            }
+        }
+        if !valid || stations.len()<2{
+            inputs.push(root);
+            continue;
+        }
+        removed.extend(forks.into_iter().map(|i|(i,stations[0])));
+        inputs.extend(stations);
+    }
+    if !removed.is_empty(){
+        g.external=inputs;
+        g.edges.retain(|(a,_)|!removed.contains_key(&a.owner));
+        discard(g,offsets,&removed);
+    }
+}
+
 fn pickup_tail(c: &Block, input: usize, dual: bool) -> Option<(Pin, f64)> {
     let track = &c.cell.inputs[input];
-    let b = &c.cell.board;
     let start = track.pin.p;
     if (!dual && c.full.contains(&input))
         || track.name.contains('|')
@@ -73,19 +120,29 @@ fn pickup_tail(c: &Block, input: usize, dual: bool) -> Option<(Pin, f64)> {
     {
         return None;
     }
-    let mut p = start;
-    let mut d = track.pin.d;
+    trace(c,track,dual,track.pin.d)
+}
+
+fn trace(c:&Block,track:&Flow,dual:bool,mut d:u8)->Option<(Pin,f64)>{
+    let b=&c.cell.board;
+    let mut p=track.pin.p;
     let mut visited = BTreeSet::new();
     let mut touched = false;
     let lanes = if dual { 1. } else { 2. };
-    let mut cap = (data().belt_rate(&track.name) / lanes).floor();
-    let stack = if data().game == "base" {
-        1
-    } else {
-        data()
-            .stack(&track.name)
-            .min(crate::inserters::belt(&track.name).max_layers.into())
-    };
+    let mut cap = data().belt_rate(&track.name) / lanes;
+    let stack = crate::inserters::belt(&track.name).layers(data(),&track.name);
+    let mut deliveries=BTreeSet::new();
+    let mut pickups=BTreeSet::new();
+    for entity in &b.entities {
+        if let Some(stroke)=entity.stroke(){
+            deliveries.insert(stroke.drop.tile);
+            pickups.insert(stroke.pickup.tile);
+        }
+        if let Some(drop)=entity.ejection(){deliveries.insert(drop.tile);}
+    }
+    for &[a,_,z,_] in &b.wires{
+        for index in [a,z]{deliveries.extend(b.entities[index-1].tiles());}
+    }
     while visited.insert(p) {
         let e = b.get(p)?;
         if !(e.name.ends_with("transport-belt") || e.name.ends_with("underground-belt"))
@@ -106,25 +163,11 @@ fn pickup_tail(c: &Block, input: usize, dual: bool) -> Option<(Pin, f64)> {
                 }
             }
         }
-        let tier = e
-            .name
-            .strip_suffix("-transport-belt")
-            .or_else(|| e.name.strip_suffix("-underground-belt"))
-            .unwrap_or("basic");
-        cap = cap.min((data().belts.get(tier)?.speed * 480. * stack as f64 / lanes).floor());
-        for hand in b.entities.iter().filter(|h| h.name.ends_with("inserter")) {
-            let reach = if hand.name == "long-handed-inserter" {
-                2
-            } else {
-                1
-            };
-            if hand.pos.step(hand.d, -reach) == p {
-                return None;
-            }
-            if hand.pos.step(hand.d, reach) == p {
-                touched = true;
-            }
-        }
+        if deliveries.contains(&p) || e.attrs.get("control_behavior").is_some(){return None;}
+        let face=crate::board::BeltTier::by_name(&e.name)?;
+        let tier=crate::inserters::tiers().physical(face);
+        cap=cap.min(data().belts.get(tier.key)?.speed*480.*stack as f64/lanes);
+        touched|=pickups.contains(&p);
         if e.attrs["type"] == "input" {
             p = b.tunnels.iter().find(|t| t.a == p && t.d == d)?.b;
             continue;
@@ -174,7 +217,10 @@ impl Space<'_> {
     fn tail(&self, g: &Graph, z: Endpoint, dual: bool) -> Option<Tail> {
         let cell = &g.blocks[z.owner];
         let (local, capacity) = pickup_tail(cell, z.port, dual)?;
-        let world = local.shift(self.offsets[z.owner]);
+        self.available(cell,z.owner,local,capacity)
+    }
+    fn available(&self,cell:&Block,owner:usize,local:Pin,capacity:f64)->Option<Tail>{
+        let world = local.shift(self.offsets[owner]);
         let p = world.next();
         if p.0 <= 0
             || p.0 >= self.size.0 - 1

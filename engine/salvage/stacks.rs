@@ -3,7 +3,7 @@
 use super::junction::east;
 use crate::{
     board::*,
-    catalog::Map,
+    catalog::{data,Map},
     inserters::hand_capacity,
     plan::{Answer, Process},
 };
@@ -105,7 +105,7 @@ pub(super) fn buffered_intake(
 ) -> Answer<usize> {
     // Reserve half the slots for in-flight ingredients, stochastic outputs
     // and partially filled stacks when a downstream belt stops.
-    let slots = 48 / (2 * op.outputs.len().max(1));
+    let slots = data().steel_chest_slots / (2 * op.outputs.len().max(1));
     let min_stack = op
         .outputs
         .keys()
@@ -120,7 +120,13 @@ pub(super) fn buffered_intake(
         "first_signal":{"type":"virtual","name":"signal-everything"},
         "comparator":"<","constant":threshold
     }}});
-    let bin = b.add("steel-chest", chute, N, json!({}))?;
+    let flight=contacts as usize * hand_capacity(BULK);
+    let attrs=crate::contacts::storage::working_stock(op.outputs.keys().map(|k|{
+        let peak=data().recipes[&op.recipe].outputs.iter()
+            .find(|(name,_)|k==name).map_or(1,|(_,q)|q.ceil() as usize);
+        (k.as_str(),threshold+peak.max(1)*(flight+1))
+    }));
+    let bin=b.add("steel-chest",chute,N,attrs)?;
     let mut prev = bin;
     for x in (0..contacts).rev() {
         let p = start + P(x, 0);
@@ -140,8 +146,34 @@ pub(super) struct Discharge {
     pub crossings: Vec<(P, i32)>,
 }
 
-/// The two machines feed opposite sides of a common belt. Leave the
-/// first tile of each lane free of other drops and pickups for metering.
+/// Select a reachable drop before committing the machine. A closer mouth
+/// shortens the side feed and leaves more clearance between successive rows.
+pub(super) fn receiver(
+    b: &Board,
+    center: P,
+    facing: u8,
+    axis: i32,
+    clearance: impl Fn(P) -> bool,
+) -> Answer<crate::recovery::pairs::Machine> {
+    crate::recovery::pairs::Machine::outlets(center, facing)
+        .filter(|m| {
+            let p = m.drop_tile();
+            b.get(p).is_none() && !b.reserved.contains(&p) && clearance(p)
+        })
+        .min_by_key(|m| (m.drop_tile().1 - axis).abs())
+        .ok_or_else(|| format!("回收机缺少可达出料点 · {center:?}"))
+}
+
+fn collector(b: &Board, center: P, facing: u8, axis: i32, d: u8) -> Answer<crate::recovery::pairs::Machine> {
+    receiver(b, center, facing, axis, |p| {
+        (1..(p.1 - axis).abs()).all(|i| {
+            let at = p.step(d, i);
+            b.get(at).is_none() && !b.reserved.contains(&at)
+        })
+    })
+}
+
+/// Opposite approaches side-load different lanes of the common return belt.
 pub(super) fn single_layer(
     b: &mut Board,
     base: P,
@@ -156,13 +188,17 @@ pub(super) fn single_layer(
     for side in [first, -first].into_iter().take(sides) {
         let d = if side < 0 { S } else { N };
         let center = base + P(3, if side < 0 { -2 } else { 3 });
-        b.machine(op, center, E)?;
+        let pose = if sides == 1 {
+            receiver(b, center, E, base.1, |p| b.get(p.step(E, 1)).is_none())?
+        } else {
+            collector(b, center, E, base.1, d)?
+        };
+        let chute = pose.process(b, op)?;
         for i in 0..contacts {
             let hand = base + P(1 + i, side);
             b.add(BULK, hand, d, json!({}))?;
             b.tag(hand, feed);
         }
-        let chute = crate::recovery::ejection(center, E);
         if sides == 1 {
             b.belt(chute, E)?;
             merge = chute;
@@ -196,8 +232,8 @@ pub(super) fn paired(
     let contacts = super::production::pickups(op, beacons, 3).count;
     let a = base + P(3, -2);
     let z = base + P(9, -2);
-    let front = crate::recovery::ejection(a, E).0;
-    let back = crate::recovery::ejection(z, W).0;
+    let front = collector(b, a, E, base.1, S)?.drop_tile().0;
+    let back = collector(b, z, W, base.1, S)?.drop_tile().0;
     let west = front - 1;
     let east_end = back + 2;
     let raw_in = P(west, base.1);
@@ -213,7 +249,7 @@ pub(super) fn paired(
             if side > 0 {
                 center.1 += 5;
             }
-            b.machine(op, center, orientation)?;
+            let chute = collector(b, center, orientation, base.1, d)?.process(b, op)?;
             for i in 0..contacts {
                 let x = if orientation == E {
                     center.0 - 2 + i
@@ -224,7 +260,6 @@ pub(super) fn paired(
                 b.add(BULK, hand, d, json!({}))?;
                 b.tag(hand, feed);
             }
-            let chute = crate::recovery::ejection(center, orientation);
             for i in 0..(chute.1 - base.1).abs() {
                 b.belt(chute.step(d, i), d)?;
             }
@@ -249,8 +284,9 @@ pub(super) fn discharge(
     op: &Process,
     feed: &str,
     beacons: usize,
-    routing: Option<&Map<usize>>,
+    split: Option<(&Map<usize>, P)>,
 ) -> Answer<Discharge> {
+    let routing = split.map(|(owners, _)| owners);
     let mut crossings = Vec::new();
     let contacts = super::production::pickups(op, beacons, 3).count;
     if super::production::unstacked() {
@@ -268,8 +304,19 @@ pub(super) fn discharge(
     for s in [-1, 1] {
         let d = if s < 0 { S } else { N };
         let q = base + P(4, if s < 0 { -2 } else { 3 });
-        b.machine(op, q, E)?;
-        let chute = q + P(2, -1);
+        let pose = receiver(b, q, E, base.1, |p| {
+            // A riser needs a free first tile before it can go underground.
+            let edge = p + P(0, 2 * s);
+            if split.is_some_and(|(_, entry)| entry.1 == edge.1
+                && (edge.0..=base.0 + SPLIT_END).contains(&entry.0)) {
+                return false;
+            }
+            [E, N, S].into_iter().all(|dir| (1..=2).all(|i| {
+                let at = p.step(dir, i);
+                b.get(at).is_none() && !b.reserved.contains(&at)
+            }))
+        })?;
+        let chute = pose.process(b, op)?;
         let bin = buffered_intake(b, op, feed, chute, base + P(first, s), d, contacts)?;
         for (i, (p, dir)) in [
             (chute + P(1, 0), W),
@@ -304,6 +351,9 @@ pub(super) fn discharge(
             b.wire(bin, arm, 1);
             b.wire(bias, arm, 2);
         }
+        for i in 1..=(chute.1 - base.1).abs() - 2 {
+            b.belt(P(chute.0, base.1 + s * i), d)?;
+        }
         let edge = chute + P(0, 2 * s);
         let split = routing.is_some();
         let end = if split { 13 } else { 8 };
@@ -324,7 +374,6 @@ pub(super) fn discharge(
         }
     }
     if routing.is_some() {
-        b.belt(base + P(6, -1), S)?;
         b.belt(base + P(6, 0), E)?;
         b.underground(base + P(7, 0), base + P(10, 0), E, 1)?;
         b.belt(base + P(8, 0), E)?;
@@ -334,7 +383,6 @@ pub(super) fn discharge(
             crossings,
         })
     } else {
-        b.belt(base + P(6, -1), S)?;
         east(b, base.1, base.0 + 6, base.0 + 9, "")?;
         Ok(Discharge {
             end: base + P(9, 0),

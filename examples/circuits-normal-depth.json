@@ -15,11 +15,29 @@
     "max_depth": 62
   },
   "objective": "area",
+  "utilization": 0.95,
   "seed": 62,
   "attempts": 10,
   "keep": 1,
   "period": 1,
   "warmup": 960,
   "seconds": 600,
-  "placement": "adaptive"
+  "placement": "adaptive",
+  "belt_stack_size": 4,
+  "inserter_capacity_level": 7,
+  "belts": {
+    "allowed": [
+      "basic",
+      "fast",
+      "express"
+    ],
+    "input": {
+      "tier": "express",
+      "stacked": true
+    },
+    "output": {
+      "tier": "express",
+      "stacked": true
+    }
+  }
 }

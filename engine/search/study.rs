@@ -14,7 +14,7 @@ fn run(config: &Value, feedback: bool) -> (Option<Value>, usize) {
         assert_eq!(search.n, trial);
         if let Some(parent) = search
             .predecessor(trial)
-            .and_then(|p| search.pending.get(&p))
+            .and_then(|p| search.pending.get(&p)?.step.as_ref())
         {
             // Each reroute evaluates a changed design and the independent sample.
             assert!(matches!(parent.movement, Refinement::Reroute { .. }));

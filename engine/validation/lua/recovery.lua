@@ -1,18 +1,152 @@
 -- The drop belt or the only arm leaving a return chest measures ejected
 -- items. Include both inventories to count production at the crafting tick.
+-- All chutes entering one machine share its input counter. Include work
+-- in progress at the window boundaries and subtract other arm deliveries.
+local function chute_balance(group)
+  local e = group.machine
+  local recipe = e.get_recipe()
+  assert(not recipe or recipe.name == group.recipe, "chute receiver recipe changed")
+  local bonus = math.min(group.limit, e.productivity_bonus + (recipe and recipe.productivity_bonus or 0))
+  local crafts = math.floor((e.products_finished + e.bonus_progress - bonus*e.crafting_progress)/(1+bonus)+0.5)
+  if e.is_crafting() then crafts=crafts+1 end
+  local total = {}
+  for name,qty in pairs(group.inputs) do
+    local n = group.inventory.get_item_count(name) + crafts*qty - (group.inserted[name] or 0)
+    for _,out in ipairs(group.sources) do n = n + out.get_item_count(name) end
+    total[name] = n
+  end
+  return total
+end
+
+local function other_inserts(g)
+  for _,arm in ipairs(g.arms) do
+    local s=arm.stack
+    local n=s.valid_for_read and s.count or 0
+    if arm.n and arm.n>n then g.inserted[arm.key]=(g.inserted[arm.key] or 0)+arm.n-n end
+    arm.n=n
+    arm.key=n>0 and s.name or nil
+  end
+end
+
+-- The output inventory contains both automatic drops and arm-only products.
+-- Measure the latter as hand pickups plus the stock change for each item.
+local function bind_extractors(r,entries,at)
+  r.taps={hands={},items={}}
+  for _,spec in ipairs(entries) do
+    local a=at(spec.inserter,spec.center)
+    local dest=at(spec.destination,spec.target)
+    local hand={arm=a,destination=dest,center=spec.center,stack=a.held_stack,items={},counts={}}
+    for _,name in ipairs(spec.items) do
+      r.taps.items[name]=true
+      hand.items[name]=true
+    end
+    r.taps.hands[#r.taps.hands+1]=hand
+  end
+end
+
+local function extractor_tick(r,start)
+  local taps=r.taps
+  taps.ticks=start and 0 or taps.ticks+1
+  local sample=not start and taps.ticks%60==0
+  for _,h in ipairs(taps.hands) do
+    local n=h.stack.valid_for_read and h.stack.count or 0
+    if not start then
+      local row=h.activity
+      local cause=statuses[h.arm.status] or "unclassified"
+      row.states[cause]=(row.states[cause] or 0)+1
+      if n>h.last then row.pickups=row.pickups+1 end
+      if sample then
+        local stock=0
+        for item in pairs(h.items) do stock=stock+r.out.get_item_count(item) end
+        row.stock_sum=row.stock_sum+stock
+        row.stock_max=math.max(row.stock_max,stock)
+        if stock>0 then row.backlog=row.backlog+1 end
+      end
+    end
+    if start then
+      h.activity={center=h.center,states={},pickups=0,stock_sum=0,stock_max=0,backlog=0}
+      assert(h.arm.pickup_target==r.machine, "recycler extraction source mismatch")
+      local kind=h.destination.type
+      if kind~="transport-belt" and kind~="underground-belt" then
+        assert(h.arm.drop_target==h.destination, "recycler extraction destination mismatch")
+      end
+      h.counts={}
+    elseif n>h.last then
+      local name=h.stack.name
+      assert(h.items[name],"unexpected recycler extraction "..name)
+      h.counts[name]=(h.counts[name] or 0)+n-h.last
+      r.produced[name]=(r.produced[name] or 0)+n-h.last
+    end
+    h.last=n
+  end
+end
+
+local function extractor_snapshot(r,start)
+  local stock={}
+  for name in pairs(r.taps.items) do
+    local n=r.out.get_item_count(name)
+    stock[name]=n
+    r.produced[name]=(r.produced[name] or 0)+(start and -n or n)
+  end
+  if start then
+    extractor_tick(r,true)
+    r.taps.opening=stock
+    return
+  end
+  local counts,activity={},{}
+  for i,h in ipairs(r.taps.hands) do
+    counts[i]=h.counts
+    activity[i]=h.activity
+  end
+  return {opening=r.taps.opening,closing=stock,counts=counts,activity=activity,
+          ticks=r.taps.ticks,samples=math.floor(r.taps.ticks/60)}
+end
+
 local function bind_recovery(c)
   if not c.spec.recovery then return end
   local function at(name,p)
     return assert(placed(c.surface,name,{p[1]+c.dx,p[2]+c.dy}),name)
   end
-  local refs={}
+  local refs,receivers={},{}
+  local observed={}
   for _,ref in ipairs(c.machines) do refs[ref.e.unit_number]=ref end
   for _,entry in ipairs(c.spec.recovery.machines) do
     local e=at("recycler",entry.center)
+    assert(e.mirroring == (entry.mirror or false), "recycler mirror mismatch")
     local r={fixed=entry.recipe,machine=e,out=e.get_output_inventory(),produced={},returned={}}
-    if r.fixed then
+    if entry.extractors then bind_extractors(r,entry.extractors,at) end
+    if entry.inventory then
+      local dest=entry.inventory
+      local machine=at(dest.name,dest.center)
+      local group=receivers[machine.unit_number]
+      if not group then
+        group={machine=machine,recipe=dest.recipe,limit=dest.limit,arms={},inputs={},sources={},inserted={},
+          inventory=machine.get_inventory(defines.inventory.crafter_input)}
+        receivers[machine.unit_number]=group
+        r.group=group
+        for _,a in ipairs(dest.inbound) do
+          group.arms[#group.arms+1]={stack=at(a.inserter,a.center).held_stack}
+        end
+      end
+      for name,qty in pairs(dest.inputs) do group.inputs[name]=qty end
+      group.sources[#group.sources+1]=r.out
+      r.to_machine=true
+    elseif r.taps then
+      r.by_hand=true
+    elseif r.fixed then
       local belt=at(entry.belt,entry.drop)
-      r.lines={belt.get_transport_line(1),belt.get_transport_line(2)}
+      r.line=belt.get_transport_line(entry.lane)
+      r.observed=observed
+      r.upstream={}
+      for _,input in pairs(belt.belt_neighbours.inputs) do
+        for n=1,input.get_max_transport_line_index() do
+          r.upstream[#r.upstream+1]=input.get_transport_line(n)
+        end
+      end
+    elseif entry.from_output then
+      r.arm=at(entry.inserter,entry.pickup)
+      r.destination=at("recycler",entry.destination)
+      r.stack=r.arm.held_stack
     else
       r.bin=at("steel-chest",entry.drop).get_inventory(defines.inventory.chest)
       r.stack=at(entry.inserter,entry.pickup).held_stack
@@ -22,32 +156,54 @@ local function bind_recovery(c)
 end
 
 local function recovery_lines(r)
-  local now={}
-  for _,line in ipairs(r.lines) do
-    for _,e in ipairs(line.get_detailed_contents()) do
-      local k,n=e.stack.name,e.stack.count
-      now[e.unique_id]=n
-      if r.prev then
-        local q=n-(r.prev[e.unique_id] or 0)
-        if q>0 then r.produced[k]=(r.produced[k] or 0)+q end
-      end
+  -- A stack retains its ID across line boundaries. Backpressure can
+  -- expose it at the same meter again or at a later discharge. The window
+  -- shares one ledger, with upstream samples for stock already in transit.
+  local now,previous={},r.previous
+  for _,e in ipairs(r.line.get_detailed_contents()) do
+    local id,k,n=e.unique_id,e.stack.name,e.stack.count
+    if previous then
+      local q=n-(r.observed[id] or previous[id] or 0)
+      if q>0 then r.produced[k]=(r.produced[k] or 0)+q end
     end
+    r.observed[id]=n
   end
-  r.prev=now
+  for _,line in ipairs(r.upstream) do
+    for _,e in ipairs(line.get_detailed_contents()) do now[e.unique_id]=e.stack.count end
+  end
+  r.previous=now
+end
+
+local function recovery_stock(r)
+  return r.out.get_item_count()+(r.bin and r.bin.get_item_count() or 0)
 end
 
 local function recovery_snapshot(r,start)
+  local pulls=r.taps and extractor_snapshot(r,start)
+  if r.to_machine or r.by_hand then
+    local g=r.group
+    if g and start then
+      other_inserts(g)
+      g.begin=chute_balance(g)
+    elseif g then
+      for name,n in pairs(chute_balance(g)) do r.produced[name]=n-g.begin[name] end
+    end
+    return {produced=r.produced,returned=r.returned,extraction=pulls}
+  end
   local function inventory(inv)
     for _,s in pairs(inv.get_contents()) do
       r.produced[s.name]=(r.produced[s.name] or 0)+(start and -s.count or s.count)
     end
   end
   inventory(r.out)
-  if r.bin then
-    inventory(r.bin)
+  if r.bin or r.arm then
+    if r.bin then inventory(r.bin) end
     if start then
+      if r.arm then
+        assert(r.arm.pickup_target==r.machine and r.arm.drop_target==r.destination, "recycler arm mismatch")
+      end
       r.held=r.stack.valid_for_read and r.stack.count or 0
-      r.initial=r.bin.get_item_count()+r.out.get_item_count()
+      r.initial=recovery_stock(r)
       r.last=r.initial
       r.taken=0
       local recipe=r.machine.get_recipe()
@@ -56,13 +212,19 @@ local function recovery_snapshot(r,start)
   elseif start then recovery_lines(r) end
   if start then return end
   return {produced=r.produced,returned=r.returned,
-    opening=r.initial,closing=r.bin and r.bin.get_item_count()+r.out.get_item_count()}
+    opening=r.initial,closing=(r.bin or r.arm) and recovery_stock(r),taken=r.arm and r.taken}
 end
 
 local function recovery_tick(c,ref,active,count)
   local r=ref.recovery
   if r.fixed then
     if active and active~=r.fixed then fail(c,"unexpected recipe "..detail(c,ref.e)) end
+    if r.taps then extractor_tick(r,false) end
+    if r.by_hand then return active end
+    if r.to_machine then
+      if r.group then other_inserts(r.group) end
+      return active
+    end
     recovery_lines(r)
     return active
   end
@@ -78,7 +240,7 @@ local function recovery_tick(c,ref,active,count)
   end
   r.held=held
   if count>0 then
-    local now=r.bin.get_item_count()+r.out.get_item_count()+r.taken
+    local now=recovery_stock(r)+r.taken
     -- Self-recycling survivors are omitted on both sides of the native
     -- production statistics. Only gains during that recipe are survivors.
     local k=c.spec.recovery.returns[completed]

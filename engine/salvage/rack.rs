@@ -12,13 +12,14 @@ use crate::{
     plan::Answer,
 };
 
-#[derive(Default)]
+#[derive(Clone,Default)]
 pub(super) struct Rack {
     pub board: Board,
     pub ports: Map<Vec<P>>,
     pub slots: Vec<i32>,
     pub width: i32,
     pub above: i32,
+    pub bypass: std::collections::BTreeSet<i32>,
 }
 
 struct Approach {
@@ -127,7 +128,8 @@ impl Rack {
         let mut free = 0;
         for (index, &id) in order.iter().enumerate() {
             let block = &blocks[id];
-            let extent = block.board.bounds().1 .0;
+            let (lo, hi) = block.board.bounds();
+            let extent = hi.0;
             let x = if index == 0 {
                 rack.board.append(&block.board, P(0, 0))?;
                 0
@@ -137,15 +139,22 @@ impl Rack {
                 let mut selected = None;
                 let mut best = (usize::MAX, i32::MAX, i64::MAX, usize::MAX);
                 let mut conflict = 0;
-                for next in free..=free + 2 {
+                // Towers and branch equipment can overhang the feed anchor.
+                // Price the interlocking positions through full separation.
+                for next in free..=free + 2 - lo.0.min(0) {
+                    let by = P(next, 0);
+                    let feeds = |b: &Board, p: P| {
+                        b.get(p).is_some_and(|e| {
+                            e.name.ends_with("belt") || e.name.ends_with("splitter")
+                        })
+                    };
+                    if rack.board.reserved.iter().any(|p| feeds(&block.board, *p - by))
+                        || block.board.reserved.iter().any(|p| feeds(&rack.board, *p + by))
+                    {
+                        continue;
+                    }
                     let mut trial = rack.board.clone();
-                    trial.append(&block.board, P(next, 0))?;
-                    if rack.board.reserved.iter().any(|p| {
-                        p.0 >= next
-                            && trial.get(*p).is_some_and(|e| {
-                                e.name.ends_with("belt") || e.name.ends_with("splitter")
-                            })
-                    }) {
+                    if trial.append(&block.board, by).is_err() {
                         continue;
                     }
                     let mut paths = Vec::with_capacity(last.len());
@@ -306,5 +315,20 @@ fn inlet_turns_fit_under_an_existing_overhang() -> Answer<()> {
     assert_eq!(rack.slots, [-1, 0]);
     assert!(!retry.contains(&rack.above));
     assert!(retry.contains(&0));
+    rack.board.check_belt_spans()
+}
+
+#[test]
+fn a_projecting_tower_moves_the_next_inlet_past_a_collision() -> Answer<()> {
+    let mut blocks = [Block::default(), Block::default()];
+    for block in &mut blocks {
+        block.board.belt(P(0, 0), E)?;
+    }
+    blocks[0].board.add("steel-chest", P(5, 3), N, serde_json::json!({}))?;
+    blocks[1].board.beacon(P(0, 3))?;
+    let rack = Rack::in_band(&blocks, &[0, 1], 1, 5, "scrap", 0)?;
+    assert_eq!(rack.board.get(P(5, 3)).unwrap().name, "steel-chest");
+    assert_eq!(rack.board.get(P(6, 3)).unwrap().name, "beacon");
+    assert_eq!(rack.width, 9);
     rack.board.check_belt_spans()
 }

@@ -1,0 +1,131 @@
+[
+  {
+    "name": "采矿与燃料",
+    "cases": [
+      "stone-smelting",
+      "stone-smelting-depth",
+      "iron-smelting",
+      "iron-smelting-depth",
+      "iron-smelting-stacked"
+    ],
+    "intermediates": [],
+    "imports": [],
+    "harvest": []
+  },
+  {
+    "name": "冶炼区出料",
+    "cases": [
+      "early-pair",
+      "early-pair-order",
+      "early-trio",
+      "green-circuits",
+      "green-circuits-depth",
+      "plates-six-45",
+      "rocket-90",
+      "science-pair"
+    ],
+    "intermediates": [
+      "iron-plate",
+      "copper-plate",
+      "steel-plate",
+      "stone-brick"
+    ],
+    "imports": [],
+    "harvest": []
+  },
+  {
+    "name": "星岩破碎后",
+    "cases": [
+      "platform-90",
+      "propellants-600"
+    ],
+    "intermediates": [],
+    "imports": [],
+    "harvest": [
+      "iron-ore",
+      "ice",
+      "carbon"
+    ]
+  },
+  {
+    "name": "废料与重油",
+    "cases": [
+      "fulgora-arrival",
+      "fulgora-scrap"
+    ],
+    "intermediates": [],
+    "imports": [],
+    "harvest": []
+  },
+  {
+    "name": "金属熔液总线",
+    "cases": [
+      "metallurgy",
+      "planet-vulcanus"
+    ],
+    "intermediates": [
+      "molten-copper",
+      "molten-iron"
+    ],
+    "imports": [],
+    "harvest": []
+  },
+  {
+    "name": "板材与石化产品",
+    "cases": [
+      "circuit-bus",
+      "circuit-bus-depth"
+    ],
+    "intermediates": [
+      "iron-plate",
+      "copper-plate",
+      "plastic-bar",
+      "sulfuric-acid"
+    ],
+    "imports": [],
+    "harvest": []
+  },
+  {
+    "name": "当地流体与钬板",
+    "cases": [
+      "aquilo-120",
+      "cryogenic"
+    ],
+    "intermediates": [],
+    "imports": [
+      "holmium-plate"
+    ],
+    "harvest": []
+  },
+  {
+    "name": "铸造区熔液与当地矿产",
+    "cases": [
+      "circuits-normal",
+      "circuits-normal-depth",
+      "rocket-supplies",
+      "science-61",
+      "science-75",
+      "science-75-legendary",
+      "science-compact",
+      "science-legendary",
+      "science-legendary-box",
+      "science-legendary-depth",
+      "science-legendary-width",
+      "science-lines",
+      "science-narrow",
+      "science-normal"
+    ],
+    "intermediates": [
+      "molten-iron",
+      "molten-copper"
+    ],
+    "imports": [],
+    "harvest": []
+  },
+  {
+    "name": "当地氨溶液与原油",
+    "cases": [
+      "ice-platform"
+    ]
+  }
+]

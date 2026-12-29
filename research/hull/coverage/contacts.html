@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>物料交接实测 · Factorithm</title>
+<style>
+:root{--text:#192e49;--dim:#586e87;--blue:#2459cc;--green:#037663;--line:#d9e3ed}
+*{box-sizing:border-box}body{margin:0;color:var(--text);background:#f3f6fa;font:14px/1.62 "Segoe UI","Microsoft YaHei UI",sans-serif;font-variant-numeric:tabular-nums}
+main,header>div{max-width:1190px;width:94%;margin:auto}header{background:white;border-bottom:1px solid var(--line)}
+header>div,.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header>div{padding:15px 0}header b{font-size:19px}a,button{color:var(--blue);text-decoration:none}a:hover,button:hover{text-decoration:underline}
+main{padding:21px 0 46px}h1,h2,p{margin:0}h1{font-size:24px}h2{font-size:17px}p,small,label,.tag{color:var(--dim)}small,label{font-size:13px}
+section{margin-top:15px;background:white;border:1px solid var(--line);padding:17px 20px;border-radius:12px}
+.fields{display:grid;grid-template-columns:1.35fr 1fr 1.35fr 1fr 1fr;gap:15px}
+select,button{font:inherit;cursor:pointer;background:white}select{display:block;width:100%;appearance:auto;border:1px solid #c6d4e6;border-radius:6px;padding:7px 6px;color:var(--text);margin-top:4px}button{border:none;padding:0}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:13px 0}
+article{border:1px solid var(--line);padding:15px;border-radius:9px;color:var(--blue)}article+article{color:var(--green)}
+.rate{font-weight:700;font-size:28px;line-height:1.2}.rate small{font-size:12px;font-weight:500}.bar{background:#edf2f8;height:7px;border-radius:4px;margin:12px 0}.bar span{display:block;background:currentColor;height:100%;border-radius:4px}
+svg{display:block;width:100%;max-height:155px;margin:auto}.flat svg{max-height:112px}
+#gain{padding:4px 12px;border-radius:7px;background:#e3f5ee;color:#075d50;font-weight:600}.note{padding-top:10px}
+.scroll{overflow:auto}table{width:100%;white-space:nowrap;border-collapse:collapse;font-size:13px;text-align:right;margin-top:10px}
+td,th{border-bottom:1px solid #e6ecf2;padding:7px 13px}th{color:var(--dim);background:#f5f8fc;font-weight:500}td:first-child,th:first-child{text-align:left}tr[aria-current=true]{background:#e9f1ff}
+tr:last-child td{border-bottom:none}footer{padding:18px 0;font-size:13px}footer button{margin-left:18px}
+@media(max-width:760px){.fields{grid-template-columns:1fr 1fr;gap:8px}label:first-child{grid-column:1/-1}header>div{gap:4px;padding:10px 0}header b{width:100%;font-size:16px}section{padding:12px;margin-top:10px}.cards{grid-template-columns:1fr;gap:8px}article{padding:12px}h1{font-size:21px}.rate{font-size:24px}td,th{padding:6px 10px}.row{gap:7px}footer button{margin-left:0;margin-right:14px}}
+</style></head>
+<body>
+<header><div><b>Factorithm · 物料交接实测</b><a href="../index.html#trio-baseline">蓝图对比</a><a href="index.html">求解空间检查 →</a></div></header>
+<main>
+<div class="row"><h1>两只机械臂，中间一格放什么？</h1><span class="tag" id="context"></span></div>
+<p>两端都是钢箱。固定臂型、品质与交接距离，只更换中间一格。按终点钢箱收到的铁板数计算吞吐。</p>
+<section class="fields">
+<label>机械臂<select id="arm"></select></label>
+<label>品质<select id="grade"></select></label>
+<label>中转带<select id="tier"></select></label>
+<label>路径<select id="bend"><option value="0">直行</option><option value="1">直角</option></select></label>
+<label>钢箱开放格数<select id="open"><option value="1">1 格</option><option value="2">2 格</option></select></label>
+</section>
+<section>
+<div class="row"><h2>单格中转</h2><span id="gain"></span></div>
+<div class="cards"><article id="belt"></article><article id="chest"></article></div>
+<p id="detail"></p>
+<div class="scroll"><table><thead><tr><th>机械臂</th><th>带向北</th><th>带向东</th><th>带向南</th><th>带向西</th><th>钢箱 1 格</th><th>钢箱 2 格</th></tr></thead><tbody id="comp"></tbody></table></div>
+<p class="note">上图采用四个带向中实测最快的一种。表内单位为件/秒。铁板持续补给，接收箱每秒清空。只有单格交接能力或总带宽不足时，求解器才考虑钢箱中转。下游停收时，库存上限仍会影响积压。</p>
+</section>
+<section>
+<div class="row"><h2>单臂从一条带搬到另一条带</h2><span class="tag" id="limit"></span></div>
+<p>只向拾取带的一侧供料。物品在带尾等待，机械臂从北面取料，向南面放料。下表比较接收带的三个朝向。</p>
+<div class="scroll"><table><thead><tr><th>拾取车道</th><th>向东放流</th><th>向南放流</th><th>向西放流</th></tr></thead><tbody id="single"></tbody></table></div>
+<p class="note">这项实验使用一层铁板和一只机械臂。估算取两条车道、三个放料方向中最低的实测速率，再按手持量和物品堆叠上限折算。</p>
+</section>
+<footer class="row"><small id="window"></small><div><button id="rawA">下载中转实验</button><button id="rawB">下载带间实验</button></div></footer>
+</main>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const $=id=>document.getElementById(id);
+const {relay,transfer,arms,grades,tiers,labels,slots}=JSON.parse($("data").textContent);
+const fmt=n=>n.toLocaleString("zh-CN",{maximumFractionDigits:2});
+const dir=["北","东","南","西"];
+const opts=(id,values,v)=>{$(id).replaceChildren(...values.map(k=>new Option(labels[k],k)));$(id).value=v};
+opts("arm",arms,"stack-inserter");opts("grade",grades,"legendary");opts("tier",tiers,tiers[3]);
+const rows=r=>r.cases.map((v,i)=>({...v,n:r.observations[i].received,rate:r.observations[i].received/r.seconds}));
+const two=rows(relay),one=rows(transfer);
+$("context").textContent="Factorio "+relay.version.base+" · "+fmt(two.length+one.length)+" 组实测";
+$("window").textContent="全科技 · 预热 "+relay.warmup+" 秒 · 计量 "+relay.seconds+" 秒 · 实际产线还受供需和拥堵影响";
+function diagram(r,inventory){
+ const reach=r.reach,unit=reach===1?61:39,left=2*unit*reach,top=32;
+ const offset=r.bend?[0,left]:[left,0];
+ const h=top*2+offset[1],w=left+offset[0]+64;
+ const x=32+left,y=top;
+ let s=`<svg role="img" aria-label="起点钢箱、两只机械臂、中间接点、终点钢箱" viewBox="0 0 ${w} ${h}">`;
+ function box(a,b,name,fill,ink,size=36){
+   s+=`<rect x="${a-size/2}" y="${b-size/2}" width="${size}" height="${size}" rx="5" fill="${fill}" stroke="${ink}"/><text x="${a}" y="${b+4}" font-size="11.5" fill="${ink}" text-anchor="middle">${name}</text>`;
+ }
+ function arm(cx,cy,d){
+   const len=left/2-19;
+   s+=`<g transform="translate(${cx},${cy}) rotate(${d})" fill="#c56722" stroke="#a34e16"><path d="M ${-len} -2 H ${len-8} V-6 L ${len} 0 L ${len-8} 6 V2 H ${-len} Z" stroke="none"/><circle r="9" fill="#ffce99"/><circle r="3"/></g>`;
+ }
+ box(32,y,"供料","#e8eff8","#415d7d");box(x+offset[0],y+offset[1],"接收","#e8eff8","#415d7d");
+ box(x,y,inventory?String(r.open)+" 格":["带 ↑","带 →","带 ↓","带 ←"][r.flow],inventory?"#e1f4ea":"#e5efff",inventory?"#087460":"#2454b7");
+ arm(x-left/2,y,0);arm(x+offset[0]/2,y+offset[1]/2,r.bend?90:0);
+ return s+"</svg>";
+}
+function update(){
+ const grade=$("grade").value,arm=$("arm").value,tier=$("tier").value,bend=$("bend").value==="1",n=Number($("open").value);
+ const options=two.filter(r=>r.quality===grade && r.bend===bend && (r.link===tier||r.open));
+ function values(a){
+   return [...options.filter(t=>t.arm===a&&!t.open).sort((a,b)=>a.flow-b.flow),...options.filter(t=>t.arm===a&&t.open).sort((a,b)=>a.open-b.open)];
+ }
+ const current=values(arm),a=current.slice(0,4).sort((a,b)=>b.rate-a.rate)[0],b=current[n+3];
+ const scale=Math.max(a.rate,b.rate);
+ for(const [key,v,k] of [["belt",a,labels[tier]+" · 向"+dir[a.flow]],["chest",b,"钢箱 · 开放 "+n+" / "+slots+" 格"]]){
+  $(key).classList.toggle("flat",!bend);
+  $(key).innerHTML=`<div class="row"><b>${k}</b><span class="rate">${fmt(v.rate)} <small>件/秒</small></span></div>${diagram(v,key==="chest")}<div class="bar"><span style="width:${v.rate*100/scale}%"></span></div><small>共收到 ${fmt(v.n)} 件</small>`;
+ }
+ const pct=100*(b.rate/a.rate-1);
+ $("gain").textContent=pct===0?"吞吐相同":"钢箱"+(pct>0?"快 ":"慢 ")+Math.abs(pct).toFixed(1)+"%";
+ $("detail").textContent=labels[grade]+" · "+labels[arm]+" · "+$("bend").selectedOptions[0].text+" · 钢箱开放 1 格和 2 格的实测差值为 "+fmt(current[5].rate-current[4].rate)+" 件/秒。";
+ $("comp").innerHTML=arms.map(k=>`<tr aria-current="${k===arm}"><td><button data-arm="${k}">${labels[k]}</button></td>${values(k).map(t=>"<td>"+fmt(t.rate)+"</td>").join("")}</tr>`).join("");
+ const rates=one.filter(r=>r.quality===grade && r.arm===arm && r.belt===tier);
+ $("limit").textContent="最低实测 "+fmt(Math.min(...rates.map(v=>v.rate)))+" 件/秒";
+ $("single").innerHTML=[1,2].map(i=>"<tr><td>车道 "+i+"</td>"+[1,2,3].map(d=>"<td>"+fmt(rates.find(r=>r.lane===i&&r.direction===d).rate)+"</td>").join("")+"</tr>").join("");
+}
+$("comp").onclick=e=>{if(e.target.dataset.arm){$("arm").value=e.target.dataset.arm;update();}};
+for(const e of document.querySelectorAll("select"))e.onchange=update;
+for(const [id,name,v]of [["rawA","relay",relay],["rawB","belt-transfer",transfer]]){
+ $(id).onclick=()=>{
+ const a=document.createElement("a");a.download=name+".json";a.href=URL.createObjectURL(new Blob([JSON.stringify(v)],{type:"application/json"}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+ };
+}
+update();
+</script>
+</body></html>

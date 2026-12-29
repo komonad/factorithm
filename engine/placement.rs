@@ -19,6 +19,7 @@ mod contour;
 mod crossings;
 pub(crate) mod density;
 mod estimate;
+pub(crate) mod envelope;
 pub(crate) mod explore;
 mod feeds;
 mod fluids;
@@ -30,6 +31,7 @@ pub(crate) mod orientation;
 mod pair;
 mod ports;
 mod redistribute;
+pub(crate) const LOAD_ALLOWANCE:f64=0.18;
 pub(crate) mod regions;
 pub(crate) mod sharing;
 mod strips;
@@ -202,7 +204,7 @@ pub(crate) fn place(job: &Job, plan: &Plan, g: &mut Graph, trial: usize) -> Answ
     if let Some(value) = job.floor.get("assignment") {
         if crate::synthesis::forms::selected(job)
             .iter()
-            .any(|&id| id < crate::synthesis::forms::RECOVERY)
+            .any(|&id| crate::synthesis::forms::local(id))
         {
             crate::synthesis::forms::shared(g, job, plan);
         }
@@ -303,6 +305,10 @@ pub(crate) struct Outline {
 }
 
 impl Outline {
+    pub(crate) fn order(&self) -> &[usize] {
+        &self.order
+    }
+
     fn positions(&self, t: &Topology, job: &Job, plan: &Plan, f: &Settings) -> Answer<(P, Vec<P>)> {
         let (mut size, mut offsets) =
             strips::finish(t, f, self.size, self.offsets.clone(), self.minimum)?;
@@ -482,7 +488,9 @@ fn mount_cells(
     if !(0.0..=1.0).contains(&rebalance) {
         return Err("floor.rebalance 需要 0 到 1 之间的负荷调节比例".into());
     }
-    let residual = setting(job, "residual", String::from("off"))?;
+    let pickup_routes = setting(job, "pickup_routes", 0usize)?;
+    let paired_feeds=setting(job,"paired_feeds",false)?;
+    let residual = setting(job, "residual", String::from(if pickup_routes>0{"optimize_all"}else{"off"}))?;
     let collect = setting(job, "collect", false)?;
     let mut inlets = setting(job, "inlets", BTreeMap::<String, usize>::new())?;
     if job
@@ -493,7 +501,7 @@ fn mount_cells(
         for (k, &rate) in &plan.inputs_s {
             if !data().is_fluid(k) && rate > EPS {
                 inlets.entry(k.clone()).or_insert_with(|| {
-                    ((rate / data().belt_rate(k) - 1e-12).ceil() as usize).max(1)
+                    ((rate / plan.belts.input.rate(data(), k) - EPS).ceil() as usize).max(1)
                 });
             }
         }
@@ -547,7 +555,7 @@ fn mount_cells(
     if let Some(value) = job.floor.get("assignment") {
         if crate::synthesis::forms::selected(job)
             .iter()
-            .any(|&id| id < crate::synthesis::forms::RECOVERY)
+            .any(|&id| crate::synthesis::forms::local(id))
         {
             crate::synthesis::forms::shared(g, job, plan);
         }
@@ -561,22 +569,29 @@ fn mount_cells(
     for &id in &t.shelves {
         append(&mut b, &g.blocks[id].cell.board, offsets[id])?;
     }
-    if (f.crop != [0; 4]
+    if job.floor.get("assignment").is_some_and(|a|a["free"]==true) {
+        clip_stops(&mut b,size);
+    }
+    if f.crop != [0; 4]
         || job.floor.contains_key("refit")
         || job.floor.contains_key("tighten")
-        || job.floor.contains_key("assignment"))
-        && b.occ
-            .keys()
-            .chain(&b.reserved)
-            .any(|p| !p.inside(size) || p.0 == 0 || p.0 >= size.0 - 1)
+        || job.floor.contains_key("assignment")
     {
-        return Err("裁边后有生产单元穿过接口".into());
+        if let Some(p)=b.occ.keys().find(|p|!p.inside(size)||p.0==0||p.0>=size.0-1) {
+            return Err(format!("裁边后有生产单元穿过接口 {p:?}"));
+        }
+        if let Some(p)=b.reserved.iter().find(|p|!p.inside(size)){
+            return Err(format!("设备预留位置越界 {p:?}"));
+        }
     }
     ports::assign_slots(&t, &f, &b, size, &mut offsets)?;
     if f.rematch {
         ports::match_pins(g, &offsets, hand_use)?;
     }
     let rebalanced = rebalance > 0. && redistribute::reassign(g, &offsets, plan, job, rebalance)?;
+    if pickup_routes!=0 || paired_feeds{
+        feeds::consumers(g,&mut offsets,&inlets);
+    }
     if f.pivot && through != false {
         feeds::cascade(g, &mut b, size, &mut offsets, false, &BTreeMap::new())?;
     }
@@ -585,6 +600,9 @@ fn mount_cells(
     }
     if bundle > 0. {
         feeds::bundle(g, &mut offsets, bundle)?;
+    }
+    if paired_feeds {
+        feeds::pair_rows(g,&mut b,size,&offsets,&inlets)?;
     }
     if residual != "off" {
         feeds::apply(
@@ -595,6 +613,7 @@ fn mount_cells(
             inlet_policy,
             matches!(&*residual, "tight" | "optimize").then_some(&tight),
             collect,
+            pickup_routes,
         )?;
     }
     if capacity > 0. {
@@ -628,7 +647,7 @@ fn mount_cells(
             continue;
         }
         if f.compact_sinks {
-            ports::fold(g, id, size.0, &mut offsets)?;
+            ports::fold(g, id, &b, size, &mut offsets)?;
         }
         b.append(&g.blocks[id].cell.board, offsets[id])?;
     }
@@ -662,8 +681,9 @@ fn mount_cells(
             }
         }
     }
+    let inlet_run=job.allocation.get("inlet_run").and_then(|n|n.as_u64()).map(|n|n as usize);
     let mut links = if edge_inputs {
-        banks::connect(g, plan, &mut b, size, &offsets, inlet_policy)?
+        banks::connect(g, plan, &mut b, size, &offsets, inlet_policy,inlet_run)?
     } else {
         banks::internal(g, &offsets)
     };
@@ -684,6 +704,12 @@ fn mount_cells(
     if job.floor.contains_key("refit") {
         crate::fabric::check_fluids(&b, size)?;
     }
+    if edge_inputs && inlet_run.is_some() && crate::belts::outside_row(&b,false) {
+        let draft=crate::floor::Draft{b,size,links,offsets:vec![]};
+        let staged=crate::fabric::lanes::straight(&draft).ok_or("入口缺少换速直段")?;
+        b=staged.b;
+        links=staged.links;
+    }
     Ok(Placement {
         b,
         size,
@@ -691,6 +717,15 @@ fn mount_cells(
         links,
         rebalanced,
     })
+}
+
+/// A reserved empty tile outside the routing grid is already clear. A
+/// discharge channel can later receive real belts, so its entire footprint
+/// remains mandatory. Link endpoints are checked with their final headings.
+fn clip_stops(b: &mut Board, size: P) {
+    b.reserved.retain(|p| p.inside(size)
+        || b.heat_clearance.contains(p)
+        || b.tails.iter().any(|t| t.channel().chain([t.drop.step(t.forward,-2).step(t.toward,1)]).any(|q|q==*p)));
 }
 
 fn append(b: &mut Board, cell: &Board, by: P) -> Answer<()> {
@@ -706,21 +741,13 @@ fn append(b: &mut Board, cell: &Board, by: P) -> Answer<()> {
         let Some(hand) = cell.get(first) else {
             continue;
         };
-        let contact = |p: P| {
-            [-1, 1].into_iter().find_map(|side| {
-                let e = cell.get(p.step(hand.d, side))?;
-                e.name
-                    .ends_with("belt")
-                    .then_some((side, e.d, e.name.split('-').next()))
-            })
-        };
-        let Some(original) = contact(first) else {
+        let Some(station) = crate::contacts::Station::at(cell, hand) else {
             continue;
         };
         let legal = slots
             .iter()
             .copied()
-            .filter(|&p| contact(p) == Some(original))
+            .filter(|&p| station.permits(cell, p))
             .collect::<Vec<_>>();
         if legal.len() > anchors.len() && anchors.iter().all(|p| legal.contains(p)) {
             b.hands.push((

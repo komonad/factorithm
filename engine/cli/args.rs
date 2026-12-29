@@ -86,6 +86,7 @@ pub const HELP: &str = r#"Factorithm · 异星工厂蓝图生成器
   factorithm prototypes -o DIR [--fresh]
   factorithm recipes [QUERY|FILE] [--game GAME] [--surface SITE] [--produces ITEM] [--uses ITEM] [--all]
   factorithm plan [FILE] [--target ITEM=RATE ...] [--planner fixed|auto|milp] [--objective NAME]
+  factorithm sweep [FILE] [--threads N] [-o DIR]
   factorithm generate [FILE] [--effort LEVEL] [--attempts N] [--threads N] [--solver-worker FILE] [--progress] [--verify [--candidates N] [--sample N] [--no-repair]] [-o DIR]
   factorithm network FILE [--generate] [--verify] [-o DIR]
   factorithm inspect BLUEPRINT                 Production footprint and layout geometry
@@ -101,6 +102,8 @@ pub const HELP: &str = r#"Factorithm · 异星工厂蓝图生成器
   factorithm coverage-csv DIR [-o FILE.csv]
   factorithm microbenchmark [FILE] [--method NAME ...] [--side N] [--ticks N]
   factorithm probe [FILE] [--warmup N] [--seconds N] [-o DIR|FILE.csv]
+  factorithm belt-transfer [FILE] [--warmup N] [--seconds N] [-o DIR|FILE.csv]
+  factorithm relay [FILE] [--warmup N] [--seconds N] [-o DIR|FILE.csv]
   factorithm phase [FILE] [--warmup N] [--seconds N] [-o DIR]
 
 Use - for standard input. Unless -o is given, output goes to standard output.
@@ -178,15 +181,17 @@ unless --offline is set. A .txt output has a matching .json inventory report.
   factorithm book a b --label Factory -o factory.txt
   factorithm book a b --offline -o imports"#
         }
-        Some("phase" | "probe") => {
-            r#"factorithm probe|phase [FILE] [--job NAME] [--fresh] [--warmup N] [--seconds N] [-o DIR]
+        Some("phase" | "probe" | "relay" | "belt-transfer") => {
+            r#"factorithm probe|relay|belt-transfer|phase [FILE] [--job NAME] [--fresh] [--warmup N] [--seconds N] [-o DIR]
 
 Probe records inserter throughput by quality, payload and transfer geometry.
 Phase compares different discharge arrangements against one full output belt.
-Both experiments run Factorio and report every configuration, including shortfalls.
-Measurement defaults to 120 seconds after a 10-second probe or 100-second phase warmup.
+Belt-transfer measures one inserter between a single loaded lane and a free belt.
+Relay measures two inserters separated by one steel chest or one belt tile.
+Measurement defaults to 120 seconds with a 100-second warmup for phase and 10 seconds otherwise.
 
   factorithm probe --seconds 120 -o arms
+  factorithm relay --seconds 60 -o relays.csv
   factorithm phase --job phase-test -o phase.json"#
         }
         _ => HELP,
@@ -257,7 +262,7 @@ fn accepts(op: &str, key: &str) -> bool {
         "coverage" => MATRIX.contains(&key) || MEASUREMENT.contains(&key),
         "benchmark" => ARRAY.contains(&key) || MEASUREMENT.contains(&key),
         "microbenchmark" => FIXTURE.contains(&key),
-        "probe" | "phase" => ARMS.contains(&key),
+        "probe" | "relay" | "belt-transfer" | "phase" => ARMS.contains(&key),
         "regularize" => key == "radius" || MEASUREMENT.contains(&key),
         "rank" => {
             RANK_INPUT.contains(&key) || matches!(key, "objective" | "area_slack" | "catalog")
@@ -334,7 +339,7 @@ impl Args {
                     single(&mut out.worker, PathBuf::from(next()?), flag)?;
                     continue;
                 }
-                "--threads" if out.op == "generate" => {
+                "--threads" if matches!(out.op.as_str(), "generate" | "sweep") => {
                     let n = next()?
                         .parse::<usize>()
                         .ok()
@@ -390,7 +395,7 @@ impl Args {
                 || FEEDBACK.contains(&key.as_str())
                 || matches!(
                     out.op.as_str(),
-                    "benchmark" | "microbenchmark" | "coverage" | "probe" | "phase" | "book"
+                    "benchmark" | "microbenchmark" | "coverage" | "probe" | "relay" | "belt-transfer" | "phase" | "book"
                 ) {
                 &mut out.runtime
             } else {
@@ -437,7 +442,7 @@ impl Args {
                 match key.as_str() {
                     "stall" => json!([number(&v, flag)?, number(&next()?, flag)?]),
                     "warmup" | "period"
-                        if v == "auto" && !matches!(out.op.as_str(), "probe" | "phase") =>
+                        if v == "auto" && !matches!(out.op.as_str(), "probe" | "relay" | "belt-transfer" | "phase") =>
                     {
                         json!(v)
                     }
@@ -526,7 +531,7 @@ impl Args {
             let allowed = match self.op.as_str() {
                 "generate" => common || self.verify && FEEDBACK.contains(&key),
                 "microbenchmark" => FIXTURE.contains(&key),
-                "probe" | "phase" => ARMS.contains(&key),
+                "probe" | "relay" | "belt-transfer" | "phase" => ARMS.contains(&key),
                 "book" => accepts("book", key),
                 "benchmark" => common || ARRAY.contains(&key),
                 "coverage" => {

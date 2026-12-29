@@ -67,6 +67,7 @@ impl Field {
 impl Region<'_> {
     pub(super) fn free(&self, p: P) -> bool {
         let t = self.field.read(p);
+        if t.excluded { return false; }
         t.stamp == self.field.stamp
             || (!t.occupied
                 && !t.keep

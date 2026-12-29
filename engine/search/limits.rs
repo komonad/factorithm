@@ -112,7 +112,6 @@ pub(super) fn fallback(
     free.constraints
         .retain(|k, v| Some(k.as_str()) == keep || (!v.is_number() && k != "minimum_input_belts"));
     let mut v = attempt(&free, plan, round)?;
-    v.admit(job, plan)?;
     v.replay = json!({"unrestricted_trial":round});
     if let Some(key) = keep {
         v.replay["retained_bound"] = json!(key);

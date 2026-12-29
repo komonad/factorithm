@@ -447,7 +447,9 @@ impl Lab {
                 "--benchmark-runs",
                 "1",
             ],
-            600,
+            // The simulated window scales with tick count. Large factories
+            // can run below ten times real time on a shared CPU.
+            600.max(ticks.div_ceil(120)),
         )?;
         self.read("results.json")
     }

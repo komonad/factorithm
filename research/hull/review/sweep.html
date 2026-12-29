@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>场地限制实验 · Factorithm</title>
+<link rel="icon" href="data:image/svg+xml;base64,__ICON__">
+<style>
+:root{font:14px system-ui,"Microsoft YaHei",sans-serif;color:#102c47;background:#f2f6fa;--ink:#102c47;--line:#d6e1ed;--blue:#2457dd;--muted:#526d88;--good:#00765f;--bad:#b0440b;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}body{margin:0}header{border-bottom:1px solid var(--line);background:#fff}
+nav,main{max-width:1560px;margin:auto;padding:0 3vw}nav,.line,.tools,.chips,.switch,label,.slider,.fields,.actions{display:flex;align-items:center;gap:12px}
+nav{height:52px}nav img{width:27px}nav b{font-size:18px}nav span{border-left:1px solid var(--line);padding-left:15px;color:var(--muted)}
+main{padding-block:16px}.line{justify-content:space-between;flex-wrap:wrap;margin-bottom:14px}h1{font-size:21px;margin:0}button,select{font:inherit;border:1px solid #ccdaea;border-radius:7px;padding:6px 12px;background:white;color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--blue);color:white;border-color:var(--blue)}button:hover,select:hover{border-color:var(--blue)}button:disabled{opacity:.35;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #79b6ff;outline-offset:2px}
+.chips{color:var(--muted);font-size:13px;gap:16px;flex-wrap:wrap}.chips span::before{content:"";display:inline-block;width:9px;height:9px;background:var(--c);border-radius:2px;margin:0 6px 1px 0}
+section,article{background:white;border:1px solid var(--line);border-radius:12px}section{padding:14px 20px 12px}
+.switch{gap:4px;background:#edf3fa;border-radius:9px;padding:3px}.switch button{font-size:13px;border-color:transparent;background:transparent;padding:6px 10px}.switch button[aria-pressed=true]{color:#fff;background:var(--blue)}
+.slider{gap:16px}.slider>strong{font-size:26px;min-width:65px;white-space:nowrap;color:var(--blue);line-height:1.1}.slider small{font-size:13px;font-weight:500}
+.rail{position:relative;flex:1;min-width:110px;margin:0 8px 20px}.rail input{vertical-align:middle;margin:0;cursor:ew-resize;width:100%;accent-color:var(--blue)}
+#ticks{position:absolute;inset:21px 8px 0;color:var(--muted);font-size:12px}#ticks span{position:absolute;transform:translateX(-50%)}.actions{gap:5px}.actions button{padding:3px 11px;font-size:18px}
+#verdict{font-size:13px;font-weight:600;border-radius:6px;padding:5px 9px;background:#ebfaf5;color:var(--good)}#verdict.over{color:var(--bad);background:#fff2e7}
+.fields{gap:0;margin-top:13px;padding-top:10px;border-top:1px solid #e6edf6}
+.fields span{flex:1;display:flex;gap:10px;justify-content:center;align-items:center;color:var(--muted);font-size:13px;white-space:nowrap}
+.fields span:first-child{justify-content:start}.fields span+span{border-left:1px solid var(--line)}.fields b{font-size:18px;color:var(--ink)}
+.tools{margin:10px 0;gap:14px;flex-wrap:wrap}.tools>*{font-size:13px}.tools label{gap:5px;cursor:pointer}.tools input{accent-color:var(--blue);margin:0}.spacer{flex:1}
+article{overflow:hidden}#views{display:grid;grid-template-columns:1fr}#views.dual{grid-template-columns:1fr 1fr}.tile{min-width:0;position:relative}.tile+.tile{border-left:1px solid var(--line)}
+canvas{width:100%;height:clamp(365px,calc(100dvh - 353px),780px);display:block;cursor:grab;touch-action:none}canvas:active{cursor:grabbing}
+.title{position:absolute;left:16px;top:11px;font-weight:650;color:#26466a;font-size:13px;pointer-events:none;padding:3px 7px;background:#fffffff0;border-radius:5px}
+.caption{padding:10px 15px;color:var(--muted);font-size:13px;display:flex;justify-content:space-between;gap:9px;flex-wrap:wrap;border-top:1px solid var(--line)}
+#detail{color:#153b64}footer{font-size:12px;line-height:1.8;color:var(--muted);padding:10px 1px}#hover{position:fixed;z-index:5;pointer-events:none;background:#102c47ed;color:white;font-size:13px;border-radius:6px;padding:7px 11px}
+[hidden]{display:none!important}
+@media(max-width:1020px){.slider{flex-wrap:wrap;gap:10px}.rail{flex-basis:65%;order:4}.actions{order:5}.fields{flex-wrap:wrap;gap:9px}.fields span{flex-basis:30%;justify-content:flex-start;border:0!important}.tools{gap:8px}.spacer{display:none}.fields b{font-size:16px}}
+@media(max-width:680px){main{padding-block:10px}section{padding:10px}.line,.chips{gap:7px}.chips{font-size:12px}.fields span{flex-basis:45%;gap:5px}.slider .switch{margin-right:auto}#views.dual{grid-template-columns:1fr}.tile+.tile{border:0;border-top:1px solid var(--line)}canvas{height:420px}.dual canvas{height:330px}.rail{flex-basis:54%}.tools button{padding-inline:8px}.slider>strong{font-size:22px}#verdict{font-size:12px;white-space:nowrap}.actions button{padding-inline:8px}h1{font-size:19px}.caption{font-size:12px}nav{height:44px}}
+</style>
+</head><body>
+<header><nav><img alt="" src="data:image/svg+xml;base64,__ICON__"><b>Factorithm</b><span>场地限制实验</span></nav></header>
+<main>
+<div class="line"><h1><span id="title"></span>　<small id="measured" style="font-size:13px"></small></h1><div class="chips" id="targets"></div></div>
+<section>
+<div class="slider">
+<div class="switch" id="axis"><button data-axis="d">进深上限</button><button data-axis="w">接口宽度上限</button></div>
+<strong><output id="limit"></output><small> 格</small></strong>
+<div class="rail"><input id="range" type="range" min="0" step="1"><div id="ticks"></div></div>
+<div class="actions"><button id="prev" aria-label="上一档">‹</button><button id="next" aria-label="下一档">›</button></div>
+<span id="verdict" aria-live="polite"></span>
+</div>
+<div class="fields" id="stats"></div>
+</section>
+<div class="tools">
+<label id="compare-toggle" hidden><input id="compare" type="checkbox">对照改进前</label>
+<label id="reuse-toggle"><input id="reuse" type="checkbox">复用其他档的可行图</label>
+<span id="goal" hidden style="color:var(--blue);font-weight:600"></span>
+<label><input id="scale" type="checkbox">固定比例</label>
+<label><input id="buried" type="checkbox">地下段</label>
+<select id="layer" aria-label="图层"><option value="all">全图</option><option value="machines">机器</option><option value="belts">传送带</option><option value="pipes">管道</option><option value="power">电网</option></select>
+<span class="spacer"></span>
+<button id="fit">全景</button><button id="pin" aria-pressed="false">固定当前图对照</button><button id="copy">复制施工图</button>
+</div>
+<article>
+<div id="views"><div class="tile" id="reference" hidden><div class="title"></div><canvas aria-label="固定参考图"></canvas></div>
+<div class="tile" id="live"><div class="title"></div><canvas aria-label="当前限制下的蓝图"></canvas></div></div>
+<div class="caption"><span id="detail"></span><span>虚线表示上限 · 滚轮缩放 · 拖动平移 · 双击复位</span></div>
+</article>
+<footer id="notes"></footer>
+</main><div id="hover" hidden></div>
+<script id="data" type="application/json">__DATA__</script>
+<script type="module">
+import {scene,drawScene} from "__PREVIEW__";
+const $=s=>document.getElementById(s);
+const {samples,solutions,task,labels,reference,reference_attempts,frontier}=JSON.parse($("data").textContent);
+const label=x=>labels[x]||x;
+const colors={"electronic-circuit":"#009555","advanced-circuit":"#d04335","processing-unit":"#2055cf"};
+const names={"electronic-circuit":"绿板","advanced-circuit":"红板","processing-unit":"蓝板"};
+const outputs=Object.entries(task.per_min||{});
+$("title").textContent=outputs.length===3&&outputs.every(([k])=>names[k])?"红绿蓝板联产":"场地适配";
+for(const [k,v] of outputs){
+ const tag=document.createElement("span");tag.style.setProperty("--c",colors[k]||"#3c70bb");
+ tag.textContent=(names[k]||label(k))+" "+v.toLocaleString("zh-CN")+" / 分";$("targets").append(tag);
+}
+const params=new URLSearchParams(location.search);
+let axis=params.get("axis")==="w"?"w":"d",cap=Number(params.get("cap"))||56,current=null,pinned=null;
+for(const b of $("axis").children)b.hidden=!samples[b.dataset.axis].length;
+if(!samples[axis].length)axis=axis==="d"?"w":"d";
+$("reuse").checked=!frontier&&params.get("reuse")==="1";
+if(frontier){
+ $("reuse-toggle").hidden=true;
+ $("goal").hidden=false;
+ $("compare-toggle").lastChild.textContent="对照原逐档面积优先结果";
+}
+const keys={d:"depth",w:"interface_width"},titles={d:"进深",w:"接口宽度"};
+const dim=m=>m.depth+" × "+m.interface_width;
+const ids=new Set(Object.values(samples).flat().map(row=>row[1]));
+const entries=Object.entries(solutions).filter(([id])=>ids.has(id)),cache=new Map();
+$("compare-toggle").hidden=!reference;
+$("compare").checked=!!reference&&params.get("compare")==="1";
+function best(key,limit){
+ const fits=entries.filter(([,v])=>v.verified!=="failed"&&v.metrics[key]<=limit&&v.metrics.input_belts<=v.metrics.input_belt_minimum);
+ if(!fits.length)return null;
+ const area=Math.min(...fits.map(([,v])=>v.metrics.area));
+ const tolerance=task.optimize?.[0]?.area??0;
+ const order=(task.optimize||[]).filter(v=>typeof v==="string");
+ return fits.filter(([,v])=>v.metrics.area<=area*(1+tolerance)).sort((a,b)=>{
+  const x=a[1].metrics,y=b[1].metrics;
+  for(const k of order){const d=x[k]-y[k];if(d)return (k.startsWith("pattern_")?-1:1)*d;}
+  return x.area-y.area||x.routing_tiles-y.routing_tiles;
+ })[0][0];
+}
+function reset(){for(const p of panes){p.zoom=1;p.dx=p.dy=0;}paint();}
+function paint(){
+ const dual=!!pinned,frames=[pinned,current],active=frames.filter(Boolean);
+ const ref=$("scale").checked?Object.values(solutions).map(v=>v.layout):active.map(s=>solutions[s.id].layout);
+ const mw=Math.max(...ref.map(e=>e.width)),mh=Math.max(...ref.map(e=>e.height));
+ for(let i=0;i<2;i++){
+  const sel=frames[i];if(!sel)continue;
+  const pane=panes[i],box=pane.canvas,ctx=box.getContext("2d");
+  const w=box.clientWidth,h=box.clientHeight,r=window.devicePixelRatio||1;
+  if(w<1||h<1)continue;
+  if(box.width!==Math.round(w*r)||box.height!==Math.round(h*r)){box.width=Math.round(w*r);box.height=Math.round(h*r);}
+  const data=solutions[sel.id];
+  if(!cache.has(sel.id))cache.set(sel.id,scene(data,label));
+  const plan=cache.get(sel.id),m=data.metrics;
+  pane.plan=plan;
+  const z=Math.min((w-54)/mw,(h-60)/mh)*pane.zoom;
+  const x=(w-z*plan.width)/2+pane.dx,y=(h+26-z*plan.height)/2+pane.dy;
+  const frame=pane.frame={width:w,height:h,z,x,y,margin:0};
+  ctx.setTransform(r,0,0,r,0,0);
+  drawScene(ctx,frame,plan,{layer:$("layer").value,grid:true,pipeLinks:$("buried").checked,beltLinks:$("buried").checked,wires:$("layer").value==="power"});
+  const horizontal=sel.axis==="w",ex=m[keys[sel.axis]]-sel.cap;
+  const u=x+(1+sel.cap)*z,v=y+sel.cap*z;
+  ctx.save();ctx.fillStyle="#e7482217";
+  if(ex>0){if(horizontal)ctx.fillRect(x+z,v,z*m.depth,z*ex);else ctx.fillRect(u,y,z*ex,z*m.interface_width);}
+  ctx.strokeStyle=ex>0?"#c9461b":"#2668e0";ctx.lineWidth=1.7;ctx.setLineDash([5,4]);ctx.beginPath();
+  if(horizontal){ctx.moveTo(x-7,v);ctx.lineTo(x+plan.width*z+7,v);}else{ctx.moveTo(u,y-7);ctx.lineTo(u,y+plan.height*z+7);}
+  ctx.stroke();ctx.restore();
+  pane.title.textContent=(dual?(i?"当前 · ":$("compare").checked?(frontier?"面积优先 · ":"改进前 · "):"固定 · "):"")+titles[sel.axis]+" ≤ "+sel.cap+" 格　"+dim(m);
+ }
+}
+function update(){
+ const rows=samples[axis],i=Number($("range").value),row=rows[i];
+ cap=row[0];
+ const key=keys[axis],pool=frontier?null:best(key,cap),id=($("reuse").checked&&pool)||row[1];
+ const raw=solutions[row[1]].metrics,m=solutions[id].metrics;
+ current={axis,cap,id};
+ if($("compare").checked){
+  const prior=reference[axis][cap];
+  pinned=prior?{axis,cap,id:prior}:null;
+  $("reference").hidden=!pinned;$("views").classList.toggle("dual",!!pinned);
+ }
+ $("pin").disabled=$("compare").checked;
+ const excess=m[key]-cap;
+ const test=solutions[id].verified;
+ $("measured").textContent=({passed:"实测 · 两种接口均按时交付",delay:"实测 · 交齐但有延迟",failed:"实测 · 未通过"})[test]||"布局预览 · 未实测";
+ $("measured").style.color=test==="passed"?"var(--good)":test?"var(--bad)":"var(--muted)";
+ $("limit").textContent=cap;
+ if(frontier)$("goal").textContent=axis==="d"?"满足进深上限后，接口宽度最小":"满足接口宽度上限后，进深最小";
+ $("range").setAttribute("aria-valuetext",titles[axis]+cap+" 格");
+ $("prev").disabled=i===0;$("next").disabled=i===rows.length-1;
+ $("verdict").textContent=excess>0?"超出 "+excess+" 格":excess===0?"恰好达标":"余 "+(-excess)+" 格";
+ $("verdict").className=excess>0?"over":"";
+ const fields=[["实际尺寸",dim(m)],["面积",m.area.toLocaleString("zh-CN")],["管带",m.routing_tiles+" 格"],["非走线占比",(m.non_routing_occupancy*100).toFixed(1)+"%"],["规律度",m.pattern_score.toFixed(1)]];
+ $("stats").replaceChildren(...fields.map(([k,v])=>{const el=document.createElement("span"),n=document.createElement("b");el.textContent=k;n.textContent=v;el.append(n);return el;}));
+ let detail="本档独立求解 "+dim(raw);
+ if(id!==row[1])detail+="，复用候选 "+dim(m);
+ else if(pool&&raw[key]>cap)detail+="，其他档已有 "+dim(solutions[pool].metrics)+" 的可行图";
+ else if(!pool&&raw[key]>cap)detail+="，本批尚无达标图";
+ if(m.input_belts>m.input_belt_minimum)detail+=" · 原料入口超出理论下限 "+(m.input_belts-m.input_belt_minimum)+" 条";
+ if($("compare").checked&&!pinned)detail+=" · 本档无历史样本";
+ if($("compare").checked&&pinned){
+  const old=solutions[pinned.id].metrics;
+  detail="改进前 "+dim(old)+" → 当前 "+dim(m)+"　"+(old[key]>cap?"原先超 "+(old[key]-cap)+" 格":"原先达标");
+  if(row[1]!==id)detail+=" · 已复用其他档的图";
+ }
+ $("detail").textContent=detail;
+ $("copy").disabled=!solutions[id].construction;
+ $("notes").textContent="同一组设备与产量，种子 "+task.seed+"，每档独立搜索 "+task.attempts+" 轮。"+(reference_attempts&&reference_attempts!==task.attempts?"对照组每档独立搜索 "+reference_attempts+" 轮。":"")+"进深为左右方向，接口宽度为上下方向。"+samples.d.length+" 档进深、"+samples.w.length+" 档接口宽度，共 "+entries.length+" 张不同的候选。复用模式从全部已求出的合规候选中按原任务的面积容差、塔阵和转弯排序。实测状态按同一蓝图串、科技和测量窗口匹配。";
+ if(frontier){
+  const [source,limit,attempts]=frontier.sources[id];
+  const chosen=rows.filter(v=>v[1]===id),low=chosen[0][0],high=chosen.at(-1)[0];
+  const hint=low===high?low:low+"～"+high;
+  detail=(pinned&&$("compare").checked?"原逐档 "+dim(solutions[pinned.id].metrics)+" → ":"")
+   +"当前 "+dim(m)+"　"+hint+" 格共用此图　来源为"+titles[source]+"上限 "+limit+" 格的 "+attempts+" 轮搜索";
+  $("detail").textContent=detail;
+  if(frontier.probes){
+   $("notes").textContent="在 "+frontier.probes+" 档上限搜索出 "+frontier.candidates+" 种候选，按实际尺寸为 "+rows.length+" 档选择 "+frontier.pool.length+" 张图。"+(frontier.unavailable.length?"严格限制下无解的档位为 "+frontier.unavailable.join("、")+" 格。":"");
+  }else $("notes").textContent="场地适配 · 先满足限制，再压缩垂直于限制方向的尺寸。同尺寸优先规律度与布线。共用 "+frontier.pool.length+" 张通过静态筛选的候选，排除已知欠交和原料口超标的图，显示当前候选中的最优尺寸。对照为各档独立 "+task.attempts+" 轮的面积优先结果，未独立运行过的档位只展示当前图。";
+ }
+ const url=new URL(location.href);url.searchParams.set("axis",axis);url.searchParams.set("cap",cap);
+ if($("reuse").checked)url.searchParams.set("reuse","1");else url.searchParams.delete("reuse");
+ if($("compare").checked)url.searchParams.set("compare","1");else url.searchParams.delete("compare");
+ if(url.protocol.startsWith("http"))history.replaceState(null,"",url);
+ $("hover").hidden=true;reset();
+}
+function ticks(){
+ const rows=samples[axis],n=rows.length-1,marks=Math.min(n,Math.max(2,Math.floor($("range").clientWidth/48)));
+ $("ticks").replaceChildren();
+ if(n===0)return;
+ for(let i=0;i<=marks;i++){const at=Math.round(i*n/marks),s=document.createElement("span");s.textContent=rows[at][0];s.style.left=100*at/n+"%";$("ticks").append(s);}
+}
+function change(next,at){
+ axis=next;
+ for(const b of $("axis").children)b.setAttribute("aria-pressed",b.dataset.axis===axis);
+ const rows=samples[axis];$("range").max=rows.length-1;
+ $("range").setAttribute("aria-label",titles[axis]+"上限");
+ $("range").value=rows.reduce((k,r,i)=>Math.abs(at-r[0])<Math.abs(at-rows[k][0])?i:k,0);
+ ticks();update();
+}
+const panes=["reference","live"].map(k=>{
+ const el=$(k),canvas=el.querySelector("canvas"),p={canvas,title:el.querySelector(".title"),zoom:1,dx:0,dy:0};
+ let drag;
+ canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,p.dx,p.dy];};
+ canvas.onlostpointercapture=()=>drag=null;
+ canvas.onpointerleave=()=>$("hover").hidden=true;
+ canvas.onpointermove=e=>{
+  if(drag){p.dx=drag[2]+e.clientX-drag[0];p.dy=drag[3]+e.clientY-drag[1];paint();$("hover").hidden=true;return;}
+  const f=p.frame;if(!f)return;
+  const unit=p.plan.get((e.offsetX-f.x)/f.z,(e.offsetY-f.y)/f.z);
+  const hint=$("hover");hint.hidden=!unit;
+  if(unit){hint.textContent=unit.recipe||unit.title||unit.name;hint.style.left=Math.max(4,Math.min(innerWidth-hint.offsetWidth-10,e.clientX+12))+"px";hint.style.top=Math.min(innerHeight-50,e.clientY+12)+"px";}
+ };
+ canvas.onwheel=e=>{
+  e.preventDefault();const old=p.zoom;p.zoom=Math.max(.45,Math.min(8,p.zoom*Math.exp(-e.deltaY*.0012)));
+  const k=p.zoom/old,x=e.offsetX-canvas.clientWidth/2,y=e.offsetY-(canvas.clientHeight+26)/2;
+  p.dx=x-(x-p.dx)*k;p.dy=y-(y-p.dy)*k;paint();
+ };
+ canvas.ondblclick=reset;return p;
+});
+for(const b of $("axis").children)b.onclick=()=>change(b.dataset.axis,b.dataset.axis==="w"?22:56);
+$("range").oninput=update;
+$("prev").onclick=()=>{$("range").stepDown();update();};$("next").onclick=()=>{$("range").stepUp();update();};
+$("compare").onchange=()=>{
+ pinned=null;$("reference").hidden=true;$("views").classList.remove("dual");
+ $("pin").setAttribute("aria-pressed","false");$("pin").textContent="固定当前图对照";update();
+};
+$("reuse").onchange=update;$("scale").onchange=reset;$("layer").onchange=paint;$("buried").onchange=paint;
+$("fit").onclick=reset;
+$("pin").onclick=()=>{
+ pinned=pinned?null:current;$("reference").hidden=!pinned;$("views").classList.toggle("dual",!!pinned);
+ $("pin").setAttribute("aria-pressed",!!pinned);$("pin").textContent=pinned?"取消对照":"固定当前图对照";reset();
+};
+$("copy").onclick=async()=>{
+ try{await navigator.clipboard.writeText(solutions[current.id].construction);$("copy").textContent="已复制";}catch{$("copy").textContent="复制失败";}
+ setTimeout(()=>$("copy").textContent="复制施工图",1600);
+};
+change(axis,cap);window.addEventListener("resize",()=>{ticks();paint();});
+</script>
+</body>
+</html>

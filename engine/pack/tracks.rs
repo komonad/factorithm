@@ -10,6 +10,7 @@ use crate::report::Candidate;
 use serde_json::json;
 
 pub(crate) mod contacts;
+pub(crate) mod columns;
 mod inlet;
 mod serial;
 pub(crate) mod streams;
@@ -842,7 +843,25 @@ fn explore_groups(
     if cells.is_empty() || cells.len() > 2 {
         return None;
     }
-    explore_shape(job, plan, panel, cells, trial, n)
+    let tighter = if eligible(job, plan) && cells.len() > 1 {
+        panel.processes[0]
+            .fueled_population(job.utilization, cells.len())
+            .filter(|&count| cells.iter().all(|row| row.count > count))
+            .and_then(|count| {
+                // An odd last furnace may use an unpaired hand. Test the actual
+                // contacts and pass the exact population through replay.
+                let mut other = job.clone();
+                other.floor.insert("row_counts".into(), json!(vec![count; cells.len()]));
+                explore_shape(&other, plan, panel, cells.clone(), trial, n)
+            })
+    } else {
+        None
+    };
+    let ordinary = explore_shape(job, plan, panel, cells, trial, n);
+    match (ordinary, tighter) {
+        (Some(a), Some(b)) => crate::search::choose(job, plan, Ok(a), Ok(b)).ok(),
+        (a, b) => a.or(b),
+    }
 }
 
 /// k full-rate rows of equal size: build one 1/k panel cell, then put k copies

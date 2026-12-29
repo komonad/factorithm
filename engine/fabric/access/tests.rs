@@ -370,3 +370,79 @@ fn a_manhattan_path_can_still_lose_two_turns() {
     }
     assert!(b.get(P(4, 4)).is_none());
 }
+
+#[test]
+fn a_power_footprint_can_bury_a_surface_run_without_changing_lanes(){
+    for tier in BeltTier::ALL {
+        let mut b=Board::default();
+        for x in 1..=12{
+            b.add(tier.ground,P(x,3),E,json!({})).unwrap();
+            for item in ["copper-plate","iron-plate"]{b.tag(P(x,3),item);}
+        }
+        b.add(BULK,P(1,2),N,json!({})).unwrap();
+        b.add(BULK,P(12,4),N,json!({})).unwrap();
+        let index=Corridors::new(&b).unwrap();
+        let center=P(7,3);
+        let cuts=square(center,2).collect::<BTreeSet<_>>();
+        assert!(cuts.iter().filter(|p|p.1==3).all(|&p|index.allows(p)));
+        let mut next=index.avoid(&cuts).unwrap();
+        assert!(cuts.iter().all(|&p|next.get(p).is_none()));
+        next.add(POLE,center,N,json!({})).unwrap();
+        next.check_belt_spans().unwrap();
+        let path=Segment::trace(&next,&Contacts::new(&next),Pin::new(P(1,3),E)).unwrap();
+        assert_eq!(path.end,Pin::new(P(12,3),E));
+        assert_eq!(path.kind,tier.ground);
+        assert_eq!(path.cargo.len(),2);
+        assert!(next.tunnels.iter().any(|t|t.layer==tier.layer && t.inside().any(|p|cuts.contains(&p))));
+    }
+}
+
+#[test]
+fn whole_belt_observers_lock_their_entire_run_against_pad_clearance(){
+    let mut b=Board::default();
+    loopback(&mut b,2,TURBO,false);
+    b.entities[b.occ[&P(5,4)]].attrs=json!({"control_behavior":{"read_contents":true}});
+    assert!(Corridors::new(&b).is_none());
+}
+
+#[test]
+fn rerouting_a_turn_retains_its_arrival_at_the_downstream_contact(){
+    let mut b=Board::default();
+    loopback(&mut b,2,TURBO,false);
+    let pins=Contacts::new(&b);
+    let before=Segment::trace(&b,&pins,Pin::new(P(2,2),E)).unwrap();
+    let index=Corridors::new(&b).unwrap();
+    let removed=P(3,4);
+    assert!(index.allows(removed));
+    let next=index.avoid(&BTreeSet::from([removed])).unwrap();
+    assert!(next.get(removed).is_none());
+    let after=Segment::trace(&next,&Contacts::new(&next),before.start).unwrap();
+    assert_eq!(after.end,before.end);
+}
+
+#[test]
+fn the_output_and_power_cut_share_one_boundary(){
+    let job=crate::plan::Job::parse(r#"{"spm":60,"power":{"pole":"medium-electric-pole"}}"#).unwrap();
+    let mut b=Board::default();
+    b.port(P(0,1),"iron-plate",false).unwrap();
+    for x in 1..=12 {
+        let p=P(x,1);
+        b.belt(p,E).unwrap();b.tag(p,"iron-plate");
+    }
+    b.port(P(13,1),"iron-plate",true).unwrap();
+    for x in [5,8]{
+        b.add(BULK,P(x,2),N,json!({})).unwrap();
+        b.add("steel-chest",P(x,3),N,json!({})).unwrap();
+    }
+    let first=b.add("medium-electric-pole",P(4,2),N,json!({})).unwrap();
+    let last=b.add("medium-electric-pole",P(12,2),N,json!({})).unwrap();
+    b.wire(first,last,5);
+    assert!(contract(&b).is_none());
+    let next=contract_grid(&b,&job,"nauvis").unwrap();
+    assert!(next.bounds().1.0<14);
+    assert_eq!(next.ports[1].0,P(10,0));
+    assert!(next.entities.iter().any(Entity::is_pole));
+    assert!(crate::import::check_edges(&next).is_ok());
+    b.wire(first,last,1);
+    assert!(contract_grid(&b,&job,"nauvis").is_none());
+}

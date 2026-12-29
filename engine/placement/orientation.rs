@@ -26,6 +26,15 @@ pub(crate) fn reflect(block: &Block, top: bool, bottom: bool) -> Option<(Block, 
         if selected(e.pos) && (e.name.ends_with("belt") || e.name.ends_with("inserter")) {
             e.pos = mirror(e.pos);
             e.d = flip(e.d);
+            // On an axial discharge the mirror bit breaks the centerline tie.
+            if e.stroke().is_some_and(|s| {
+                c.board.get(mirror(s.drop.tile)).is_some_and(|target| {
+                    crate::board::BeltTier::by_name(&target.name).is_some()
+                        && target.d % 2 == e.d % 2
+                })
+            }) && crate::catalog::data().inserters[&e.name].use_mirroring {
+                e.set_mirror(e.attrs["mirror"] != true);
+            }
         }
         for p in e.tiles() {
             if b.occ.insert(p, id).is_some() {
@@ -82,7 +91,13 @@ pub(crate) fn reflect(block: &Block, top: bool, bottom: bool) -> Option<(Block, 
 
 pub(super) fn can_reflect(b: &Block, top: bool, bottom: bool) -> bool {
     let d = &b.details;
-    !(b.kind != "row"
+    let continuous = b.kind == "duplex" && top && !bottom
+        && d["centers"].as_array().is_some_and(|centers| {
+            let pitch = centers.windows(2).next().map(|p| p[1].as_i64().zip(p[0].as_i64()));
+            let Some(Some((end,start))) = pitch else {return false;};
+            centers.windows(2).all(|p| p[1].as_i64().zip(p[0].as_i64()).is_some_and(|(x,y)|x-y==end-start))
+        });
+    !((b.kind != "row" && !continuous)
         || b.quarter_turns != 0
         || d["centers"].as_array().is_none_or(|v| v.is_empty())
         || d["switch"] == true

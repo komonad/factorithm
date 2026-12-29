@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn line(stacked: bool) -> Value {
     let mut cfg: Value =
-        serde_json::from_str(include_str!("../examples/iron-smelting.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/iron-turbo.json")).unwrap();
     cfg["belts"]["input"]["stacked"] = json!(stacked);
     cfg["attempts"] = json!(16);
     cfg
@@ -67,7 +67,7 @@ fn facing_hands_share_tracks_and_leave_space_for_poles() {
                         if stacked && item == "iron-ore" { 2 } else { 1 }
                     );
                 }
-                "turbo-transport-belt" | "turbo-underground-belt" => {
+                name if name.ends_with("transport-belt") || name.ends_with("underground-belt") => {
                     belts.insert((x, y));
                 }
                 name if name.ends_with("inserter") => {
@@ -166,7 +166,11 @@ fn three_tile_machines_use_the_same_reach_constraints() {
 }
 
 fn depth_case() -> Value {
-    serde_json::from_str(include_str!("../examples/iron-smelting-depth.json")).unwrap()
+    let mut job = line(false);
+    job["constraints"]["max_depth"] = json!(44);
+    job["attempts"] = json!(12);
+    job["warmup"] = json!(1800);
+    job
 }
 
 fn assert_paired_interface(config: &Value, result: &Value) {

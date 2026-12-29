@@ -5,6 +5,8 @@ use super::floor::{wire, Floor, Footprint, Placement, Port, Prices, Proposal, Sh
 use crate::{board::P, plan::Job};
 use std::collections::BTreeSet;
 
+mod revisit;
+
 struct Connection {
     port: Port,
     peer: Target,
@@ -331,9 +333,8 @@ impl<'a> Plane<'a> {
         cost + i64::from(edge)
     }
 
-    fn beam(&self, size: P, seed: usize, width: usize) -> Vec<Partial> {
-        let order = self.order(seed);
-        let mut beam = vec![Partial {
+    fn empty(&self,size:P)->Partial{
+        Partial {
             placements: vec![None; self.cells.len()],
             protected: Vec::new(),
             beacons: Vec::new(),
@@ -345,7 +346,12 @@ impl<'a> Plane<'a> {
                 .collect(),
             occupied: vec![0; size.area() as usize],
             cost: 0,
-        }];
+        }
+    }
+
+    fn beam(&self, size: P, seed: usize, width: usize) -> Vec<Partial> {
+        let order = self.order(seed);
+        let mut beam = vec![self.empty(size)];
         for i in order {
             let mut choices = Vec::new();
             for (k, state) in beam.iter().enumerate() {

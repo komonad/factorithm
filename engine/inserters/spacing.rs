@@ -1,6 +1,7 @@
 //! Ordered assignment of inserters to an exposed belt. Extending a run
 //! of n hands adds 2n + 1 points and forms a pair when n is odd.
 use super::LONG;
+mod paired;
 use crate::board::{rect, BeltTier, Board, Entity, P};
 use crate::catalog::data;
 use std::cmp::Reverse;
@@ -117,6 +118,15 @@ fn assign(row: &[(usize, Vec<Pad>)]) -> Vec<Pad> {
     result
 }
 
+/// Rows supplied along their short edge have independent pivot domains
+/// even before the feed belt and its power network are materialized.
+pub(crate) fn adjacent(domains: &[Vec<P>]) -> Vec<P> {
+    let pads = domains.iter().enumerate()
+        .map(|(i, faces)| (i, faces.iter().copied().map(Pad::stay).collect()))
+        .collect::<Vec<_>>();
+    assign(&pads).into_iter().map(|pad| pad.at).collect()
+}
+
 fn reach(e: &Entity) -> i32 {
     if e.name == LONG {
         2
@@ -125,12 +135,15 @@ fn reach(e: &Entity) -> i32 {
     }
 }
 
+#[derive(Clone)]
 struct Limits {
     protected: BTreeSet<P>,
     contacts: BTreeMap<P, usize>,
     power: BTreeSet<P>,
     platform: bool,
     observed: BTreeSet<String>,
+    streams: BTreeMap<P,usize>,
+    products: BTreeMap<P,String>,
 }
 
 impl Limits {
@@ -162,6 +175,9 @@ impl Limits {
             }
         }
         for e in &b.entities {
+            if let Some(point) = e.ejection() {
+                *contacts.entry(point.tile).or_default() += 1;
+            }
             if e.name.ends_with("inserter") {
                 for n in [-reach(e), reach(e)] {
                     *contacts.entry(e.pos.step(e.d, n)).or_default() += 1;
@@ -180,6 +196,8 @@ impl Limits {
             power,
             platform,
             observed,
+            streams:BTreeMap::new(),
+            products:BTreeMap::new(),
         }
     }
 }
@@ -207,6 +225,10 @@ fn ends_at(b: &Board, p: P, d: u8, pickup: bool) -> bool {
 }
 
 fn options(b: &Board, limits: &Limits, arm: &Entity) -> Vec<Pad> {
+    domain(b, limits, arm, None)
+}
+
+fn domain(b:&Board, limits:&Limits, arm:&Entity, face:Option<&BTreeSet<P>>)->Vec<Pad>{
     let p = arm.pos;
     let mut choices = vec![Pad::stay(p)];
     if limits.protected.contains(&p) || arm.attrs.get("control_behavior").is_some() {
@@ -228,11 +250,13 @@ fn options(b: &Board, limits: &Limits, arm: &Entity) -> Vec<Pad> {
     // ordering of chosen pads still fixes the sequence of services.
     let neighbor = |q| {
         b.get(q)
-            .is_some_and(|e| e.d == arm.d && e.name.ends_with("inserter") && reach(e) == r)
+            .is_some_and(|e|e.name.ends_with("inserter") && reach(e)==r
+                && (e.d==arm.d || face.is_some_and(|sites|sites.contains(&q)) && e.d==arm.d^2))
     };
     let free = |q: P| {
-        (!b.occ.contains_key(&q) || neighbor(q))
+        (!b.occ.contains_key(&q) || face.map_or_else(||neighbor(q),|sites|sites.contains(&q)))
             && !b.reserved.contains(&q)
+            && !limits.protected.contains(&q)
             && !limits.contacts.contains_key(&q)
             && (limits.platform || limits.power.contains(&q))
     };
@@ -266,15 +290,35 @@ fn options(b: &Board, limits: &Limits, arm: &Entity) -> Vec<Pad> {
     };
     let d = belt.d;
     let mouth = belt.name == tier.underground;
+    // Opposed pickups serve the same recipe. Opposed discharges occupy
+    // different lanes. Their positions can be ordered separately on a
+    // straight line with a known material stream.
+    let contacts = |q: P| {
+        let count = limits.contacts.get(&q).copied().unwrap_or_default();
+        if count == 0 || face.is_none() || !limits.streams.contains_key(&q) {
+            return count;
+        }
+        let opposite = [1, 2].iter().any(|&n| {
+            let at = q.step(arm.d, -toward.signum() * n);
+            let Some(other) = b.get(at) else { return false; };
+            if other.d != arm.d ^ 2 || other.hand_reach() != Some(n)
+                || other.attrs.get("control_behavior").is_some()
+                || other.attrs["filters"] != arm.attrs["filters"]
+                || limits.protected.contains(&at) { return false; }
+            b.get(q.step(arm.d, -toward.signum() * 2 * n))
+                .is_some_and(|peer| peer.recipe == machine.recipe && peer.name == machine.name)
+        });
+        count - usize::from(opposite)
+    };
     // Moving a discharge off a mouth changes when competing stacks enter the lane.
     if mouth && !pickup
         || d % 2 == arm.d % 2
-        || belt.cargo.is_empty()
+        || belt.cargo.is_empty() && !limits.streams.contains_key(&start)
         || belt
             .cargo
             .iter()
             .any(|k| limits.observed.contains(k) || data().spoil_ticks.contains_key(k))
-        || limits.contacts.get(&start) != Some(&1)
+        || contacts(start) != 1
     {
         return choices;
     }
@@ -285,6 +329,9 @@ fn options(b: &Board, limits: &Limits, arm: &Entity) -> Vec<Pad> {
                 (e.name == tier.ground || q == start && e.name == tier.underground)
                     && e.d == d
                     && e.cargo == belt.cargo
+                    && (limits.streams.get(&start)==limits.streams.get(&q)
+                        || !pickup && limits.products.contains_key(&start)
+                            && limits.products.get(&q)==limits.products.get(&start))
                     && e.attrs.get("control_behavior").is_none()
             })
             && !incoming(b, q, (d + 1) % 4)
@@ -307,12 +354,8 @@ fn options(b: &Board, limits: &Limits, arm: &Entity) -> Vec<Pad> {
                 break;
             }
             let q = at.step(arm.d, -toward);
-            if !accessible(q)
-                || limits
-                    .contacts
-                    .get(&q)
-                    .is_some_and(|&count| count != 1 || !neighbor(at))
-            {
+            let count = contacts(q);
+            if !accessible(q) || count > 1 || count == 1 && !neighbor(at) {
                 break;
             }
             if !free(at) {
@@ -324,6 +367,52 @@ fn options(b: &Board, limits: &Limits, arm: &Entity) -> Vec<Pad> {
         }
     }
     choices
+}
+
+/// Parallel banks can omit cargo annotations while the tracks are being
+/// constructed. Equivalent contact sites must carry the same two lane sets.
+pub(crate) fn parallel(b:&Board,unrestricted:bool,size:P,job:&crate::plan::Job)->Option<Board>{
+    let mut limits=Limits::new(b,unrestricted);
+    let mut classes=BTreeMap::new();
+    let mut paths=crate::contacts::paths::Paths::new(b);
+    let streams=paths.streams();
+    for &[a,_,z,_] in &b.wires{
+        for id in [a-1,z-1]{
+            if BeltTier::component(&b.entities[id].name).is_some(){
+                limits.observed.extend(streams[id].iter().flatten().map(|s|s.to_string()));
+            }
+        }
+    }
+    for (e,lanes) in b.entities.iter().zip(streams){
+        if BeltTier::by_name(&e.name).is_none() || lanes.iter().all(Vec::is_empty)
+            || lanes.iter().flatten().any(|s|limits.observed.contains(*s) || data().spoil_ticks.contains_key(*s)) {continue;}
+        if let Some(&item)=lanes.iter().flatten().next(){
+            if lanes.iter().flatten().all(|&s|s==item){
+                limits.products.insert(e.pos,item.to_owned());
+            }
+        }
+        let index=classes.len();
+        let class=*classes.entry(lanes).or_insert(index);
+        limits.streams.insert(e.pos,class);
+    }
+    loop {
+        let mut proposal=b.clone();
+        if paired::arrange(&mut proposal,&limits).is_empty(){return None;}
+        if !unrestricted || job.platform(){return Some(proposal);}
+        let conflicts=crate::power::displaced_sites(b,&proposal,size,job).ok()?;
+        if conflicts.is_empty(){return Some(proposal);}
+        let mut cover=BTreeMap::new();
+        for clause in &conflicts{
+            for &p in clause{*cover.entry(p).or_insert(0usize)+=1;}
+        }
+        let mut added=false;
+        for clause in &conflicts{
+            if clause.iter().any(|p|limits.protected.contains(p)){continue;}
+            let p=*clause.iter().max_by_key(|p|cover[p])?;
+            added |= limits.protected.insert(p);
+        }
+        if !added {return None;}
+    }
 }
 
 /// Keep reach, machine, belt tier, insertion side and contact order invariant.
@@ -346,7 +435,13 @@ fn arrange(b: &mut Board, unrestricted: bool) {
         }
     }
     let mut limits = Limits::new(b, unrestricted);
+    let paired=paired::arrange(b,&limits);
+    if !paired.is_empty(){
+        limits=Limits::new(b,unrestricted);
+        limits.protected.extend(paired);
+    }
     let mut removed = BTreeSet::new();
+    let mut moves=BTreeMap::new();
     for ids in rows.values_mut() {
         ids.sort_by_key(|&id| b.entities[id].pos);
         let row = ids
@@ -368,6 +463,7 @@ fn arrange(b: &mut Board, unrestricted: bool) {
             if e.pos == pad.at {
                 continue;
             }
+            moves.insert(e.pos,pad.at);
             e.pos = pad.at;
             let prior = b.occ.insert(e.pos, id);
             debug_assert!(prior.is_none());
@@ -383,6 +479,7 @@ fn arrange(b: &mut Board, unrestricted: bool) {
             }
         }
     }
+    b.move_anchors(&moves);
     b.remove_unwired(&removed);
 }
 #[cfg(test)]

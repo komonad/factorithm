@@ -5,6 +5,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 
 // A perpendicular tunnel can cross a run. A collinear pair of the same
 // tier must keep both mouths as well as the whole interval between them.
+#[derive(Clone)]
 pub(super) struct Bores {
     slots: BTreeMap<(P, u8, usize), P>,
     loose: BTreeSet<usize>,
@@ -40,6 +41,10 @@ impl Bores {
         }
     }
 
+    pub(super) fn exclude(&mut self, cuts:&BTreeSet<P>){
+        self.placed.extend(cuts);
+    }
+
     pub(super) fn reserve(&mut self, edit: &Edit) {
         self.placed.extend(&edit.used);
         for t in &edit.bores {
@@ -55,6 +60,7 @@ enum Goal {
     Shorter,
     FewerTurns,
     Surface,
+    Clearance,
 }
 
 impl Segment {
@@ -74,6 +80,10 @@ impl Segment {
         bores: &Bores,
     ) -> Option<Edit> {
         self.search(b, set, size, bores, Goal::Surface)
+    }
+
+    pub(super) fn avoid(&self,b:&Board,set:&Contacts,size:P,bores:&Bores)->Option<Edit>{
+        self.search(b,set,size,bores,Goal::Clearance)
     }
 
     fn search(
@@ -112,10 +122,15 @@ impl Segment {
         if bores.loose.contains(&layer) {
             return None;
         }
+        let rerouting=policy==Goal::Clearance;
+        let extension=if rerouting {reach*2} else {0};
+        let pairs=pairs+if rerouting {2}else{0};
+        let bounds=if rerouting{Some(b.production_bounds()?)}else{None};
         let clear = |p: P| {
             p.0 > 0
                 && p.0 < size.0 - 1
                 && p.inside(size)
+                && bounds.is_none_or(|(lo,hi)|(p-lo).inside(hi-lo))
                 && !set.fixed.contains(&p)
                 && !bores.placed.contains(&p)
                 && (self.freed.contains(&p) || !b.occ.contains_key(&p))
@@ -194,12 +209,12 @@ impl Segment {
                     } else {
                         q.distance(self.end.before()) + 1
                     };
-                if estimate > self.length
-                    || estimate == self.length && !smooth
-                    || next_score.1 > self.turns
+                if estimate > self.length + extension
+                    || estimate == self.length && !smooth && !rerouting
+                    || next_score.1 > self.turns + if rerouting { 6 } else { 0 }
                     || smooth && next_score.1 == self.turns
                     || next_score.2 > pairs
-                    || !surface && next_score.3 > self.freed.len() as i32
+                    || !surface && next_score.3 > self.freed.len() as i32 + extension
                 {
                     return;
                 }

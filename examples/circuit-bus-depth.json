@@ -32,10 +32,17 @@
     "quality": "normal"
   },
   "belts": {
+    "allowed": [
+      "basic",
+      "fast",
+      "express"
+    ],
     "input": {
+      "tier": "express",
       "stacked": true
     },
     "output": {
+      "tier": "express",
       "stacked": true
     }
   },
@@ -63,5 +70,8 @@
   "period": 1,
   "warmup": 600,
   "seconds": 600,
-  "placement": "adaptive"
+  "placement": "adaptive",
+  "belt_stack_size": 4,
+  "inserter_capacity_level": 7,
+  "utilization": 0.95
 }

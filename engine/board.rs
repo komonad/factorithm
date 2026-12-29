@@ -158,7 +158,7 @@ pub fn square(p: P, side: i32) -> impl Iterator<Item = P> {
     tiles(p, P(side, side))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pin {
     pub p: P,
     pub d: u8,
@@ -207,13 +207,6 @@ impl Flow {
 }
 
 pub fn dimensions(name: &str, d: u8) -> P {
-    if name == "recycler" {
-        return if d.is_multiple_of(2) {
-            P(2, 4)
-        } else {
-            P(4, 2)
-        };
-    }
     if matches!(
         name,
         "pump" | "arithmetic-combinator" | "decider-combinator" | "selector-combinator"
@@ -231,12 +224,18 @@ pub fn dimensions(name: &str, d: u8) -> P {
         POWER | POLE | "big-electric-pole" => 2,
         BEACON | TOWER | "storage-tank" => 3,
         "roboport" => 4,
-        _ => data().machines.get(name).map_or(1, |m| m.size),
+        _ => {
+            let db = data();
+            if let Some(m) = db.machines.get(name) {
+                return m.size_at(d);
+            }
+            return db.drills.get(name).map_or(P(1, 1), |m| m.size_at(d));
+        },
     };
     P(side, side)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Entity {
     pub pos: P,
     pub size: P,
@@ -293,6 +292,7 @@ impl Entity {
                 | "arithmetic-combinator"
                 | "selector-combinator"
         ) || (self.name.ends_with("inserter") && self.name != "burner-inserter")
+            || data().drills.get(&self.name).is_some_and(|m| !m.burner)
             || data()
                 .machines
                 .get(&self.name)
@@ -375,7 +375,7 @@ pub(crate) fn modules(prod: usize, total: usize, inventory: i32) -> Vec<Value> {
     .collect()
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tunnel {
     pub a: P,
     pub b: P,
@@ -388,7 +388,7 @@ impl Tunnel {
     }
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 pub struct Board {
     pub entities: Vec<Entity>,
     pub occ: BTreeMap<P, usize>,
@@ -505,6 +505,18 @@ impl Board {
     pub fn get(&self, p: P) -> Option<&Entity> {
         self.occ.get(&p).map(|&i| &self.entities[i])
     }
+    pub(crate) fn move_anchors(&mut self, moves: &BTreeMap<P, P>) {
+        if !moves.is_empty() {
+            for (used, _) in &mut self.hands {
+                for p in used {
+                    if let Some(&q) = moves.get(p) {
+                        *p = q;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn tag(&mut self, p: P, item: &str) {
         let contents = &mut self.entities[self.occ[&p]].cargo;
         if !contents.iter().any(|k| k == item) {
@@ -561,7 +573,7 @@ impl Board {
     }
     fn tunnel(&mut self, a: P, b: P, d: u8, layer: usize, on_port: bool) -> Answer<()> {
         let (reach, belt) = if layer == 3 {
-            (10, None)
+            (data().pipe_reach, None)
         } else {
             let tier =
                 BeltTier::by_layer(layer).ok_or_else(|| format!("未知的地下线路层 {layer}"))?;
@@ -801,17 +813,17 @@ impl Board {
         }
         [N, E, S, W].iter().all(|&d| {
             self.get(pin.p.step(d, 2))
-                .is_none_or(|e| e.name != "long-handed-inserter" || e.d % 2 != d % 2)
+                .is_none_or(|e| e.hand_reach()!=Some(2) || e.d % 2 != d % 2)
         })
     }
     /// Check each planned crossing against the first same-tier mouth in
     /// travel order. Perpendicular lines and parallel tiers pair independently.
-    pub(crate) fn check_belt_spans(&self) -> Answer<()> {
+    pub(crate) fn check_belt_pairs(&self) -> Answer<()> {
         let mut paired = vec![false; self.entities.len()];
         for t in self.tunnels.iter().filter(|t| t.layer != 3) {
             let belt = BeltTier::by_layer(t.layer).ok_or("未知地下带等级")?;
             let span = t.a.distance(t.b);
-            if !(2..=belt.reach()).contains(&span) || t.a.step(t.d, span) != t.b {
+            if !(1..=belt.reach()).contains(&span) || t.a.step(t.d, span) != t.b {
                 return Err(format!("地下带方向或间距无效 {:?}", t.a));
             }
             for (p, kind) in [(t.a, "input"), (t.b, "output")] {
@@ -825,17 +837,12 @@ impl Board {
                 }
                 paired[i] = true;
             }
-            let mut blocked = false;
             for p in t.inside() {
                 if let Some(e) = self.get(p) {
                     if e.name == belt.underground && e.d % 2 == t.d % 2 {
                         return Err(format!("地下带被同级端点截断 {p:?}"));
                     }
-                    blocked = true;
                 }
-            }
-            if !blocked {
-                return Err(format!("地下带跨越空地 {:?}", t.a));
             }
         }
         for (e, paired) in self.entities.iter().zip(paired) {
@@ -846,7 +853,60 @@ impl Board {
         Ok(())
     }
 
+    /// A lateral feeder sees only one lane of an underground mouth.
+    /// Opening the span can turn the same approach into a two-lane bend.
+    pub(crate) fn filters_lanes(&self,t:&Tunnel)->bool {
+        t.layer != 3 && self.isolates_lanes(t.a, t.b, t.d)
+    }
+
+    fn side_loaded_mouths(&self, a: P, z: P, d: u8) -> bool {
+        [a, z].into_iter().any(|p| {
+            [(d + 1) % 4, (d + 3) % 4].into_iter()
+                .any(|s| self.feeds_belt(p.step(s, -1), s))
+        })
+    }
+
+    /// A belt between two mouths also has to stay isolated from any
+    /// perpendicular feed that cannot turn or terminate one tile earlier.
+    pub(crate) fn isolates_lanes(&self, a: P, z: P, d: u8) -> bool {
+        let sides = [(d + 1) % 4, (d + 3) % 4];
+        if self.side_loaded_mouths(a, z, d) {
+            return true;
+        }
+        (1..a.distance(z)).any(|i| {
+            let p = a.step(d, i);
+            !self.occ.contains_key(&p) && sides.into_iter().any(|s| {
+                let pin = Pin::new(p.step(s, -1), s);
+                self.feeds_belt(pin.p, s)
+                    && !self.unused_terminal(pin)
+                    && crate::fabric::pickup_turn(self, pin).is_none()
+            })
+        })
+    }
+
+    /// Normalized spans must clear an obstacle or select a lane.
+    pub(crate) fn check_belt_spans(&self)->Answer<()> {
+        self.check_belt_pairs()?;
+        for t in self.tunnels.iter().filter(|t|t.layer!=3) {
+            if !self.filters_lanes(t) && !t.inside().any(|p| self.occ.contains_key(&p)) {
+                return Err(format!("地下带跨越空地 {:?}",t.a));
+            }
+        }
+        Ok(())
+    }
+
+    /// A local edit that clears a crossing must be able to open it safely.
     pub fn open_spans(&mut self) -> Answer<()> {
+        self.expand_spans(false)
+    }
+
+    /// A routed floor may use an underground section to separate two
+    /// flows even when the intermediate tiles are empty.
+    pub(crate) fn finish_spans(&mut self) -> Answer<()> {
+        self.expand_spans(true)
+    }
+
+    fn expand_spans(&mut self, preserve_feeds: bool) -> Answer<()> {
         // Expand short crossings first. Each new surface belt can be a
         // physical obstruction for a longer crossing in the other direction.
         let mut tunnels = self.tunnels.clone();
@@ -857,7 +917,8 @@ impl Board {
         let mut unused = BTreeSet::new();
         let mut clear = Vec::new();
         for t in tunnels {
-            if t.layer == 3
+            if t.layer == 3 || self.side_loaded_mouths(t.a, t.b, t.d)
+                || preserve_feeds && self.isolates_lanes(t.a, t.b, t.d)
                 || t.inside()
                     .any(|p| self.occ.contains_key(&p) || occupied.contains(&p))
             {
@@ -949,6 +1010,41 @@ mod tests {
         for (e, old) in b.entities.iter().zip(initial.entities) {
             assert_eq!((e.pos, e.d, e.size), (old.pos, old.d, old.size));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn side_feeding_either_mouth_retains_its_lane_filter()->Answer<()>{
+        for p in [P(1,1),P(4,1)]{
+            let mut b=Board::default();
+            b.underground(P(1,1),P(4,1),E,1)?;
+            b.belt(p.step(N,1),S)?;
+            for _ in 0..4{
+                b.open_spans()?;
+                assert_eq!(b.tunnels.len(),1);
+                b.check_belt_spans()?;
+                b.clockwise();
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn opening_a_span_cannot_join_an_independent_feeder() -> Answer<()> {
+        let mut b = Board::default();
+        b.underground(P(0, 1), P(4, 1), E, 1)?;
+        b.belt(P(2, 0), S)?;
+        for _ in 0..4 {
+            assert!(b.open_spans().is_err());
+            b.finish_spans()?;
+            assert_eq!(b.tunnels.len(), 1);
+            b.check_belt_spans()?;
+            b.clockwise();
+        }
+        b.belt(P(2, -1), S)?;
+        b.open_spans()?;
+        assert!(b.tunnels.is_empty());
+        assert!(b.get(P(2, 0)).is_none());
         Ok(())
     }
 

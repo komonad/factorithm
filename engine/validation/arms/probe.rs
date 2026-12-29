@@ -12,7 +12,7 @@ const ARMS: [&str; 6] = [
     "bulk-inserter",
     "stack-inserter",
 ];
-const GRADES: [&str; 5] = ["normal", "uncommon", "rare", "epic", "legendary"];
+pub(super) const GRADES: [&str; 5] = ["normal", "uncommon", "rare", "epic", "legendary"];
 const MODES: [&str; 13] = [
     "direct",
     "extract",

@@ -30,17 +30,17 @@
 
 ### 六色科技
 
-[![六色科技包联产，254 × 59 格](docs/examples/science-legendary.png)](docs/examples/science-legendary.png)
+[![六色科技包联产，260 × 56 格](docs/examples/science-legendary.png)](docs/examples/science-legendary.png)
 
-**254 × 59**　煤、石矿、原油、水、熔融铁和熔融铜进厂，经过 38 道工序，六种科技包各产出 14,400 个/分。游戏内预热 1,800 秒后连续取货 600 秒，六个出口各交付 144,000 个。
+**260 × 56**　煤、石矿、原油、水、熔融铁和熔融铜进厂，经过 38 道工序，六种科技包各产出 14,400 个/分。游戏内预热 1,800 秒后连续取货 600 秒，六个出口各交付 144,000 个。
 
-[在线查看](https://factorithm.pages.dev/?example=science-legendary) · [蓝图串](docs/examples/science-legendary.txt) · [配置](examples/science-legendary.json) · [进深限制为 222 格](https://factorithm.pages.dev/?example=science-75-legendary) · [普通变电站方案 216 × 74](https://factorithm.pages.dev/?example=science-75)
+[在线查看](https://factorithm.pages.dev/?example=science-legendary) · [蓝图串](docs/examples/science-legendary.txt) · [配置](examples/science-legendary.json) · [进深限制为 222 格](https://factorithm.pages.dev/?example=science-75-legendary) · [普通变电站方案 216 × 73](https://factorithm.pages.dev/?example=science-75)
 
 ### 板材六色 · 45 SPM
 
-[![二级组装机与黄带接口，105 × 74 格](docs/examples/plates-six-45.png)](docs/examples/plates-six-45.png)
+[![二级组装机与黄带接口，104 × 74 格](docs/examples/plates-six-45.png)](docs/examples/plates-six-45.png)
 
-**105 × 74**　输入铁板、铜板、钢材、石矿、石砖、煤、原油和水。使用二级组装机、运量加成 2 级和单层传送带，黄带进出。预热 30 分钟后，每 4 秒各取 3 瓶，一小时六种科技包各交付 2,700 瓶。
+**104 × 74**　输入铁板、铜板、钢材、石矿、石砖、煤、原油和水。使用二级组装机、运量加成 2 级和单层传送带，黄带进出。预热 30 分钟后，每 4 秒各取 3 瓶，一小时六种科技包各交付 2,700 瓶。
 
 [在线查看](https://factorithm.pages.dev/?example=plates-six-45) · [蓝图串](docs/examples/plates-six-45.txt) · [配置](examples/plates-six-45.json) · [红绿灰瓶 90 SPM](https://factorithm.pages.dev/?example=early-trio)
 
@@ -50,7 +50,7 @@
 
 **简化布局 · 62 × 21**　两条黄带送铁板，一条黄带送铜板。齿轮和铜板共用一条带，供上排生产红瓶。中排直插生产黄带和机械臂，从两端供应下排的绿瓶组装机。两种成品各走一条直带。全厂只有一对地下带，位于铜板入口。
 
-**最小面积 · 64 × 19**　绿瓶组装机从近侧车道取机械臂，向远侧车道放绿瓶。出口用分流器筛出绿瓶。共带节省 49 格传送带，沿线多用 6 对地下带。两张图均每 4 秒各取 10 瓶，10 分钟内各交付 1,500 瓶。
+**面积优先 · 64 × 19**　绿瓶组装机从近侧车道取机械臂，向远侧车道放绿瓶。出口用分流器筛出绿瓶。共带节省 56 格传送带，沿线多用 6 对地下带。两张图均每 4 秒各取 10 瓶，10 分钟内各交付 1,500 瓶。
 
 [简化布局](https://factorithm.pages.dev/?example=early-pair-order) · [蓝图串](docs/examples/early-pair-order.txt) · [配置](examples/early-pair-order.json)　｜　[共带进出](https://factorithm.pages.dev/?example=early-pair) · [蓝图串](docs/examples/early-pair.txt) · [配置](examples/early-pair.json)
 
@@ -58,7 +58,7 @@
 
 [![28 台蓝瓶组装机共用一条双车道成品带](docs/examples/science-lines.png)](docs/examples/science-lines.png)
 
-同样的 222 × 71 格场地，选择设备成排后，28 台蓝瓶组装机连成一排。原料从两端进入，前 14 台在中点把产品侧装到另一条车道，后 14 台继续向同一条带出料。与[面积优先的方案](https://factorithm.pages.dev/?example=science-75-legendary)相比，最长塔排从 16 座增至 24 座，传送带多用 71 格，管道多用 253 格。
+在 222 × 71 格的布局中，28 台蓝瓶组装机连成一排。原料从两端进入，前 14 台在中点把产品侧装到另一条车道，后 14 台继续向同一条带出料。与[面积优先的方案](https://factorithm.pages.dev/?example=science-75-legendary)相比，最长塔排从 24 座增至 26 座，传送带多用 37 格，管道少用 133 格。
 
 [在线查看](https://factorithm.pages.dev/?example=science-lines) · [蓝图串](docs/examples/science-lines.txt) · [配置](examples/science-lines.json)
 
@@ -68,37 +68,43 @@
 
 三张图使用同一套原料、设备和增产科技，种子都是 49。从左到右分别对应三种场地。
 
-- [132 × 125](https://factorithm.pages.dev/?example=science-legendary-depth)　进深最多 150 格。只需 5 台分流器，管带总长 10,523 格。[蓝图串](docs/examples/science-legendary-depth.txt) · [配置](examples/science-legendary-depth.json)
-- [156 × 102](https://factorithm.pages.dev/?example=science-legendary-width)　接口最多 122 格。34 台蓝瓶组装机连排。三张图中占地最小，管带总长 8,732 格。[蓝图串](docs/examples/science-legendary-width.txt) · [配置](examples/science-legendary-width.json)
-- [147 × 114](https://factorithm.pages.dev/?example=science-legendary-box)　前两张都放不进 150 × 122 的地块。两边一起限制时，蓝瓶分成两排，每排 17 台。管带总长 8,733 格。[蓝图串](docs/examples/science-legendary-box.txt) · [配置](examples/science-legendary-box.json)
+- [132 × 125](https://factorithm.pages.dev/?example=science-legendary-depth)　进深最多 150 格。只需 5 台分流器，管带总长 10,515 格。[蓝图串](docs/examples/science-legendary-depth.txt) · [配置](examples/science-legendary-depth.json)
+- [155 × 102](https://factorithm.pages.dev/?example=science-legendary-width)　接口最多 122 格。34 台蓝瓶组装机连排。管带总长 8,423 格。[蓝图串](docs/examples/science-legendary-width.txt) · [配置](examples/science-legendary-width.json)
+- [147 × 114](https://factorithm.pages.dev/?example=science-legendary-box)　前两张都放不进 150 × 122 的地块。两边一起限制时，蓝瓶分成两排，每排 17 台。管带总长 8,551 格。[蓝图串](docs/examples/science-legendary-box.txt) · [配置](examples/science-legendary-box.json)
 
 预热 30 分钟后，三座工厂在 10 分钟内都交足了每种 144,000 个科技包。[实测条件和版本记录](docs/measurement.md#混带取料与场地限制)
 
 ### 三色电路
 
-[![绿板、红板和蓝板联产，85 × 25 格](docs/examples/circuit-bus.png)](docs/examples/circuit-bus.png)
+[![绿板、红板和蓝板联产，90 × 23 格](docs/examples/circuit-bus.png)](docs/examples/circuit-bus.png)
 
-**85 × 25**　输入铁板、铜板、塑料和硫酸。绿板和红板同时供应厂内下游和外部出口，每分钟可取走 4,800 块绿板、1,200 块红板和 600 块蓝板。
+**90 × 23**　输入铁板、铜板、塑料和硫酸。绿板和红板同时供应厂内下游和外部出口，每分钟可取走 4,800 块绿板、1,200 块红板和 600 块蓝板。
 
-进深只给 38 格时，[36 × 68 的方案](https://factorithm.pages.dev/?example=circuit-bus-depth)把铜线、绿板和红板改成纵排，处理器保留横排。占地从 2,125 格增加到 2,448 格，厂内传送带从 964 格缩短到 765 格。
+进深只给 38 格时，[25 × 85 的方案](https://factorithm.pages.dev/?example=circuit-bus-depth)将产线沿接口一侧展开。主体占地从 2,070 格增加到 2,125 格，厂内传送带从 645 格增加到 791 格。
 
 [在线查看](https://factorithm.pages.dev/?example=circuit-bus) · [蓝图串](docs/examples/circuit-bus.txt) · [横排配置](examples/circuit-bus.json) · [横纵混排配置](examples/circuit-bus-depth.json)
 
 ### 集成电路与处理器
 
-[![铸造、炼油与电路联产，68 × 46 格](docs/examples/circuits-normal.png)](docs/examples/circuits-normal.png)
+[![铸造、炼油与电路联产，81 × 42 格](docs/examples/circuits-normal.png)](docs/examples/circuits-normal.png)
 
-**68 × 46**　左下角的铜缆向左出货。右下角的处理器沿同一排传送带进出料，两种地下带交错铺设，集成电路向左，处理器向右。预热 16 分钟后，每秒取 24 块集成电路和 12 块处理器，一小时分别交付 86,400 和 43,200 块。
+**81 × 42**　从原油、熔融铁和熔融铜起步，塑料、硫与硫酸在厂内生产。预热 16 分钟后，每秒取 24 块集成电路和 12 块处理器，一小时分别交付 86,400 和 43,200 块。
 
 [在线查看](https://factorithm.pages.dev/?example=circuits-normal) · [蓝图串](docs/examples/circuits-normal.txt) · [配置](examples/circuits-normal.json) · [限进深方案](https://factorithm.pages.dev/?example=circuits-normal-depth)
 
-### 雷神星电磁科技
+### 雷神星电磁科技 · 120 SPM
 
-[![废料和重油制电磁科技包，67 × 24 格](docs/examples/fulgora-arrival.png)](docs/examples/fulgora-arrival.png)
+[![电磁科技包四带进料，60 × 45 格](docs/examples/fulgora-recovery-1.png)](docs/examples/fulgora-recovery-1.png)
 
-**67 × 24**　废料和重油进厂，蓝带单层运输，使用普通品质、二级插件和 5 级机械臂运量加成。废料回收增产为 0 级。工厂运行半小时后开始按每秒一瓶取货，一小时取足 3,600 瓶。
+废料和重油进厂，黄带输出科技包。三种方案都使用普通品质设备、二级插件和 5 级机械臂运量加成。预热 30 分钟后，每秒取 2 瓶，一小时交付 7,200 瓶。
 
-[在线查看](https://factorithm.pages.dev/?example=fulgora-arrival) · [蓝图串](docs/examples/fulgora-arrival.txt) · [配置](examples/fulgora-arrival.json) · [传说设备与余料再制造](https://factorithm.pages.dev/?example=fulgora-scrap)
+| 回收增产 | 方案 | 废料入口 | 主体尺寸 | 文件 |
+| --- | --- | --- | --- | --- |
+| 0 级 | [登陆后启动](https://factorithm.pages.dev/?example=fulgora-arrival) | 5 条红带 | 57 × 49 | [布局](docs/examples/fulgora-arrival.png) · [蓝图串](docs/examples/fulgora-arrival.txt) · [配置](examples/fulgora-arrival.json) |
+| 1 级 | [面积优先](https://factorithm.pages.dev/?example=fulgora-recovery-1) | 4 条红带 | 60 × 45 | [布局](docs/examples/fulgora-recovery-1.png) · [蓝图串](docs/examples/fulgora-recovery-1.txt) · [配置](examples/fulgora-recovery-1.json) |
+| 1 级 | [机内分料](https://factorithm.pages.dev/?example=fulgora-sorting) | 4 条红带 | 63 × 51 | [布局](docs/examples/fulgora-sorting.png) · [蓝图串](docs/examples/fulgora-sorting.txt) · [配置](examples/fulgora-sorting.json) |
+
+[传说设备与余料再制造](https://factorithm.pages.dev/?example=fulgora-scrap) · [回收机的出料与取货记录](docs/measurement.md#电磁科技包的出料与取货)
 
 ### 玄冥星低温科技
 

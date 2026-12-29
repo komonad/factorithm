@@ -22,8 +22,8 @@ pub(crate) fn defaults(db: &Catalog) -> Value {
         "standard_levels":job::standard_levels(),
         "research":research,"poles":poles,"beacon_slots":db.beacon.slots,
         "furnace_fuel":"coal","furnace_fuels":db.furnace_fuels,
-        "beacons":true, "machine_modules":true,
-        "power":{"pole":"substation","quality":"normal","alignment":"adaptive"}
+        "beacons":true, "machine_modules":true, "fill_machine_slots":true,
+        "power":{"pole":"substation","quality":"normal","alignment":"free"}
     })
 }
 
@@ -83,7 +83,7 @@ pub(crate) fn equipment(job: &Job) -> Answer<Value> {
         .collect::<Vec<_>>();
     Ok(
         json!({"surface":plan.surface,"options":options,"quality":plan.quality,"modules":plan.modules,
-        "beacons":job.beacons, "machine_modules":job.machine_modules,
+        "beacons":job.beacons, "machine_modules":job.machine_modules, "fill_machine_slots":job.fill_machine_slots,
         "inputs_s":plan.inputs_s, "layout_limitations":plan.layout_limitations}),
     )
 }

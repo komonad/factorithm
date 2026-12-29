@@ -172,7 +172,7 @@ fn dependent() -> Outcome {
         result: Err("area exceeded".into()),
         next: Some(Pending {
             refit: None,
-            area: 140,
+            footprint: 140,
             replay: json!({"design":{},"floor":{"gap":5,"seed":9007199254740993_u64},"allocation":{}}),
             movement: Refinement::Contract {
                 gap: 4,
@@ -504,7 +504,7 @@ fn a_resumed_worker_replays_the_same_equipment_enumeration() {
 #[cfg_attr(debug_assertions, ignore = "two orientated production banks")]
 fn verification_can_consume_both_rotations_of_one_trial() {
     let mut spec: Value =
-        serde_json::from_str(include_str!("../../../examples/science-pair.json")).unwrap();
+        serde_json::from_str(include_str!("../../../tests/fixtures/stacked-science-pair.json")).unwrap();
     spec["best_effort"] = json!(false);
     spec["placement"] = json!("adaptive");
     spec["constraints"]["max_depth"] = json!(20);

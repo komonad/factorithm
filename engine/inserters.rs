@@ -7,9 +7,11 @@ use std::sync::OnceLock;
 
 mod allowed;
 mod commission;
+mod grades;
+pub(crate) use grades::size_short;
 mod long;
 mod spacing;
-pub(crate) use spacing::{before_power, space};
+pub(crate) use spacing::{adjacent, before_power, parallel, space};
 mod supply;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use allowed::capacities;
@@ -22,21 +24,21 @@ pub(crate) use supply::{belt, dispatch, output, pickup, speed, stacked, supply, 
 pub(crate) const LONG: &str = "long-handed-inserter";
 
 pub(crate) fn accepts(arm: &crate::board::Entity, item: &str) -> bool {
+    permits(arm, item) && (arm.cargo.is_empty()
+        || arm.cargo.iter().flat_map(|v| v.split('|')).any(|name| name == item))
+}
+
+pub(crate) fn permits(arm: &crate::board::Entity, item: &str) -> bool {
     let attrs = &arm.attrs;
     if attrs["use_filters"] == true {
-        if let Some(rules) = attrs["filters"].as_array() {
-            let found = rules.iter().any(|rule| rule["name"] == item);
-            if found == (attrs["filter_mode"] == "blacklist") {
-                return false;
-            }
-        }
+        let Some(proto)=crate::catalog::data().inserters.get(&arm.name) else {return false};
+        let found=attrs["filters"].as_array().into_iter().flatten().any(|rule| {
+            let slot=rule["index"].as_u64().unwrap_or(1) as usize;
+            (1..=proto.filters).contains(&slot) && rule["name"] == item
+        });
+        if found == (attrs["filter_mode"] == "blacklist") { return false; }
     }
-    arm.cargo.is_empty()
-        || arm
-            .cargo
-            .iter()
-            .flat_map(|v| v.split('|'))
-            .any(|name| name == item)
+    true
 }
 
 /// Reserve the same fraction of pickup time as for bulk arms, including on
@@ -64,20 +66,22 @@ pub(crate) fn long_feed(rate: f64, stack: usize) -> bool {
 pub(crate) fn throughput(arm: &str, mode: &str) -> f64 {
     static RATES: OnceLock<BTreeMap<(&'static str, &'static str), Rates>> = OnceLock::new();
     let rates = RATES.get_or_init(|| {
-        let mut rows = include_str!("../resources/inserters.csv").lines();
-        let keys = rows.next().unwrap().split(',').skip(2).collect::<Vec<_>>();
-        rows.filter_map(|line| {
-            let mut v = line.split(',');
-            let grade = v.next()?;
-            let name = v.next()?;
-            let table = keys
-                .iter()
-                .zip(v)
-                .filter_map(|(k, v)| Some((k.to_string(), v.parse().ok()?)))
-                .collect();
-            Some(((grade, name), table))
-        })
-        .collect()
+        let mut rates=BTreeMap::<_,Rates>::new();
+        for csv in [
+            include_str!("../resources/inserters.csv"),
+            include_str!("../resources/relays.csv"),
+            include_str!("../resources/belt-transfers.csv"),
+        ] {
+            let mut rows=csv.lines();
+            let keys=rows.next().unwrap().split(',').skip(2).collect::<Vec<_>>();
+            for line in rows {
+                let mut fields=line.split(',');
+                let key=(fields.next().unwrap(),fields.next().unwrap());
+                let values=keys.iter().zip(fields).filter_map(|(k,v)|Some((k.to_string(),v.parse::<f64>().ok()?)));
+                rates.entry(key).or_default().extend(values);
+            }
+        }
+        rates
     });
     let calibrated = match arm {
         STACK => 16,
@@ -93,6 +97,33 @@ pub(crate) fn throughput(arm: &str, mode: &str) -> f64 {
             .and_then(|m| m.get(mode))
             .copied()
             .unwrap_or(0.)
+}
+
+/// The transfer experiment ends one loaded lane at the pickup. Each speed
+/// uses the lowest observed rate across both lanes and three drop headings.
+pub(crate) fn transfer(arm:&str, item:&str, tier:crate::board::BeltTier) -> f64 {
+    let mode=match tier.key {
+        "basic"=>"transfer-basic",
+        "fast"=>"transfer-fast",
+        "express"=>"transfer-express",
+        "turbo"=>"transfer-turbo",
+        _=>return 0.,
+    };
+    let db=crate::catalog::data();
+    let hand=hand_capacity(arm);
+    let rate=throughput(arm,mode)*db.stack(item).min(hand) as f64 / hand as f64;
+    rate.min(db.belts[tier.key].speed*240.)
+}
+
+/// A straight discharge from one side supplies one lane. Only a stack
+/// inserter can create a multilayer belt stack. Hand size alone is unrelated
+/// to the number of belt positions occupied by a swing.
+pub(crate) fn discharge_lane(name:&str, item:&str)->f64 {
+    let db=crate::catalog::data();
+    let side=belt(item);
+    let limit=side.layers(db,item);
+    let layers=if name==STACK {limit.min(stack_height()).min(hand_capacity(name))}else{1};
+    db.belt_rate(item)*0.5 * layers as f64 / limit as f64
 }
 
 /// Service rate of a hand at a belt. Stack inserter discharges have their
@@ -138,7 +169,7 @@ pub(crate) fn drop_limit(item: &str) -> f64 {
 /// A partial belt stack occupies a whole slot even when the next inserter
 /// can drop more. Keep complete stacks on every shared discharge lane.
 pub(crate) fn extract_capacity(count: usize) -> f64 {
-    let layers = allowed::stack_height();
+    let layers = allowed::stack_height().min(crate::catalog::data().inserters.get(STACK).map_or(1,|p|p.belt_layers));
     let cap = count.min(hand_capacity(STACK));
     let stacks = (cap / layers).min(4);
     let calibrated = if layers == 4 { cap } else { 4 * stacks.max(1) };

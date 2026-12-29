@@ -14,7 +14,11 @@ const arms = [
   "long-handed-inserter",
   "burner-inserter",
 ];
-const switches = { beacons: "allow-beacons", machine_modules: "machine-modules" };
+const switches = {
+  beacons: "allow-beacons",
+  machine_modules: "machine-modules",
+  fill_machine_slots: "fill-machine-slots",
+};
 const poleFields = { pole: "pole", quality: "power-quality", alignment: "alignment" };
 const stackingArm = "stack-inserter";
 const availableArms = (config) =>
@@ -171,7 +175,9 @@ function bound(config, name) {
 }
 
 export function slotOptions(config, recipe, machine) {
-  const speed = config.machine_modules === false ? 0 : config.speed_modules?.[recipe];
+  const speed = config.machine_modules === false
+    ? 0
+    : config.speed_modules?.[recipe] ?? (config.fill_machine_slots === false ? 0 : undefined);
   const room = machine.slots - (speed ?? 0);
   const max = config.machine_modules === false ? 0 : Math.min(machine.max_prod, room);
   return { max, speed };
@@ -194,7 +200,10 @@ export function readDomain(config, { recipe, machines, chosen }) {
     if (!pinned && !domain && chosen && machine !== chosen.machine) continue;
     const choices = domain?.[machine];
     const all = Array.from({ length: max + 1 }, (_, i) => i);
-    const values = Array.isArray(choices) ? choices : domain ? all : [chosen?.prod ?? max];
+    const values = Array.isArray(choices) ? choices
+      : choices === "all" ? all
+      : config.fill_machine_slots === false ? [0]
+      : domain ? all : [chosen?.prod ?? max];
     const counts = count == null ? values : [count];
     const allowed = counts.filter((n) => all.includes(n));
     if (allowed.length) selected[machine] = [...new Set(allowed)].sort((a, b) => a - b);
@@ -259,7 +268,7 @@ export function machineLabel(config, { recipe, machines, chosen }, label) {
       ? 0
       : (chosen.speed ??
         config.speed_modules?.[recipe] ??
-        (machine ? machine.slots - chosen.prod : 0));
+        (machine && config.fill_machine_slots !== false ? machine.slots - chosen.prod : 0));
   const empty = machine ? machine.slots - chosen.prod - speed : 0;
   return name + " · 产能 " + chosen.prod + " / 速度 " + speed + (empty ? " / 空 " + empty : "");
 }
@@ -328,7 +337,7 @@ function recipeControl(config, row, label, changed) {
       changed();
     };
     pick.input.onchange = () => {
-      if (pick.input.checked) selected[machine] = [max];
+      if (pick.input.checked) selected[machine] = [config.fill_machine_slots === false ? 0 : max];
       else delete selected[machine];
       draw();
     };
@@ -374,7 +383,7 @@ function recipeControl(config, row, label, changed) {
     const caption = element("label", "", "速度插件");
     const speed = element("select");
     speed.setAttribute("aria-label", label(recipe) + "的速度插件数量");
-    speed.add(new Option("填满余槽", ""));
+    speed.add(new Option(config.fill_machine_slots === false ? "默认留空" : "填满余槽", ""));
     const limit = Math.max(...machines.map((m) => m.slots));
     for (let n = 0; n <= limit; n++) {
       const entry = new Option(n + " 个", String(n));
@@ -476,6 +485,8 @@ export function configureEquipment({ settings, engine, label, read, layout, appl
   };
   function syncModules() {
     $("grade-beacons").disabled = draft.beacons === false;
+    $("fill-machine-slots").disabled = draft.machine_modules === false;
+    $("fill-machine-slots").checked = draft.machine_modules !== false && draft.fill_machine_slots !== false;
     for (const role of Object.keys(moduleNames)) {
       const enabled = role === "beacon" ? draft.beacons !== false : draft.machine_modules !== false;
       for (const part of ["quality", "tier"]) $("module-" + role + "-" + part).disabled = !enabled;
@@ -489,6 +500,7 @@ export function configureEquipment({ settings, engine, label, read, layout, appl
         list.replaceChildren();
       } else if (enabled) delete draft[key];
       else draft[key] = false;
+      if (key === "fill_machine_slots") list.replaceChildren();
       syncModules();
       syncResearch();
       refresh();

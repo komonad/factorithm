@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>电磁工厂 · 双向管口实测</title><link rel="icon" href="data:image/svg+xml;base64,__ICON__">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#132f48;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1380px;padding:0 32px 50px;margin:auto}nav,.line,.tabs,.legend,.actions{display:flex;align-items:center;gap:18px;flex-wrap:wrap}nav{min-height:64px;border-bottom:1px solid #d7e0ec;font-size:14px}
+nav b{display:flex;align-items:center;gap:8px;font-size:18px;margin-right:auto}a{color:#1156af;text-decoration:none}a:hover{text-decoration:underline}
+h1,h2,h3,p{margin:0}h1{font-size:29px;line-height:1.35;margin-top:24px}h2{font-size:19px}h3{font-size:15px}.line{justify-content:space-between;gap:10px}p,.dim,small{color:#506781}.intro{margin:9px 0 18px;max-width:1120px}
+.tabs{gap:7px;margin:8px 0 16px}button{font:inherit;font-size:14px;font-weight:500;cursor:pointer;border-radius:7px;border:1px solid #c6d4e4;color:#244465;background:white;padding:6px 14px}
+button:hover{border-color:#3274bc}button[aria-pressed=true]{color:white;background:#1659ab;border-color:#1659ab}#cut[aria-pressed=true]{background:#b03a26;border-color:#b03a26}
+.box{background:white;border:1px solid #d7e1ec;border-radius:14px;margin-bottom:18px;padding:20px 22px}#detail{font-size:14px;margin-top:2px}
+.actions{gap:7px}.pairs{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+article{min-width:0;border:1px solid #d7e1ec;background:#f8fafc;border-radius:10px;overflow:hidden}article .line{padding:10px 14px;font-size:13px}
+article b{font-size:17px;color:#17395c}article:last-child b,.gain{color:#00705e}article small{font-size:13px}
+.tag{padding:2px 7px;margin-right:7px;background:#e1e8f4;border-radius:5px;font-weight:bold}article:last-child .tag{background:#cbefe7;color:#10675e}
+canvas{width:100%;height:clamp(205px,18vw,285px);display:block;background:white;border-block:1px solid #e4eaf2}
+.legend{font-size:13px;gap:16px;padding-top:12px;color:#4a6075}.legend a{margin-left:auto}
+.legend i{display:inline-block;width:18px;border-top:3px solid #3468c6;vertical-align:middle;margin-right:6px}.legend .inside{border-top-style:dashed}.legend .loss{border-color:#be3921}
+#impact{font-size:14px;padding:12px 14px;border-radius:6px;background:#edf5fd;margin-top:14px;color:#2a5071}#impact.warn{background:#fff2ea;color:#954019}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;margin:10px 0 8px;font-size:14px;text-align:right}
+th,td{padding:10px 13px;border-bottom:1px solid #e8eef5}th{font-size:13px;color:#536c84;background:#f1f5f9}th:first-child,td:first-child{text-align:left}td small{margin-left:10px}tr:hover td{background:#f9fbff}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:16px 0 10px}.grid div{border-left:3px solid #99bed7;padding-left:12px}.grid b{font-size:20px;display:block}.grid span{color:#4d6681;font-size:13px}
+@media(max-width:800px){main{padding:0 12px 28px}nav{padding:10px 0;gap:12px}nav b{width:100%}h1{font-size:23px}.box{padding:13px}.pairs{grid-template-columns:1fr}.grid{grid-template-columns:1fr 1fr}.legend a{margin:0}.tabs button{padding:6px 9px}canvas{height:185px}article .line{gap:6px}td small{display:none}}
+</style></head>
+<body><main>
+<nav><b><img src="data:image/svg+xml;base64,__ICON__" width="26" alt="">Factorithm</b><a href="banks.html?view=acid#supply-relay">硫酸接管对照</a><a href="nesting.html">排布搜索</a><a href="transfer/summary.html">同参测试</a><a href="current/summary.html">当前样例</a><a href="thermal/summary.html#startup">施工图冷启动</a></nav>
+<h1>电磁工厂的双向管口</h1>
+<p class="intro" id="intro"></p>
+<div class="tabs" id="views"></div>
+<section class="box">
+<div class="line"><div><h2 id="heading"></h2><p id="detail"></p></div><div class="actions">
+<button id="focus" aria-pressed="true">流体管线</button><button id="full" aria-pressed="false">完整蓝图</button><button id="cut" aria-pressed="false">模拟断开机内通路</button>
+</div></div>
+<div class="pairs">
+<article><div class="line"><h3><span class="tag">A</span><span></span></h3><b></b></div><canvas aria-label="基准蓝图"></canvas><div class="line stats"></div></article>
+<article><div class="line"><h3><span class="tag">B</span><span></span></h3><b></b></div><canvas aria-label="改进蓝图"></canvas><div class="line stats"></div></article>
+</div>
+<div class="legend"><span><i></i>选中流体</span><span><i class="inside"></i>地下段或机内通路</span><span><i class="loss"></i>失去连接的机器</span><a id="link">放大并查看实测记录 ↗</a></div>
+<p id="impact"></p>
+</section>
+<section class="box"><div class="line"><h2>搜索覆盖了多少排布</h2><a href="nesting.html">查看组合、位置与布线结果 ↗</a></div>
+<div id="trace" class="grid"></div>
+<p>按每分钟各 14,400 件的火箭三件套计。位置按生产组件的原点组合去重。同一位置可以试多种供液方向、塔位和带道。数字只覆盖本轮构建的候选。</p></section>
+<section class="box"><div class="line"><h2>哪些场景有收益</h2><a href="current/summary.html#verified">查看静态首选与验收选中图 ↗</a></div>
+<div class="scroll"><table><thead><tr><th>实测组</th><th>工况</th><th>面积缩小</th><th>管带缩短</th><th>按需交付</th><th>施工图长测</th></tr></thead><tbody id="groups"></tbody></table></div>
+<small>每组单独统计。数量按静态首选的测试供料结果计算，长测列记录有普通接口长测的首选数量。相同产线的不同产量档单独计数，组间不求和。点击组名可核查未通过的工况、自动换选记录与原始参数。</small>
+<p id="imports" class="intro"></p>
+</section>
+<section class="box" id="limits"><div class="line"><h2>量子处理器的接管与供热</h2><a href="thermal/summary.html#startup">比较冷启动与长测 ↗</a></div>
+<p class="intro">每台电磁工厂有两个冷液口和两个回液口。每个流体盒可选单口或双口接管，机器四面还要分配机械臂。表中两侧输入相同。可行轮数只代表静态检查，计时取自同机运行日志，会受并发负载影响。</p>
+<div class="scroll"><table><thead><tr><th>处理器 / 分</th><th>搜索轮数</th><th>基准可行轮数</th><th>当前可行轮数</th><th>基准用时</th><th>当前用时</th><th>当前最常见失败记录</th></tr></thead><tbody id="experiments"></tbody></table></div>
+<small>每轮只记录一个主要原因。未找到方案的工况不计入实机通过率，也不代表已经证明无解。</small></section>
+</main>
+<script id="model" type="application/json">__MODEL__</script>
+<script type="module">
+import {scene,drawScene} from "./preview.js";
+const el=id=>document.getElementById(id),m=JSON.parse(el("model").textContent),fmt=x=>Number(x).toLocaleString("zh-CN"),arrow=a=>a.map(fmt).join(" → ");
+const add=(p,tag,value,cls="")=>{const e=document.createElement(tag);e.textContent=value;e.className=cls;p.append(e);return e};
+const profile=m.groups[0].probe;
+el("intro").textContent="配方规定机器消耗或产出什么，每个管口的连接方向决定流体能否穿过机器。Factorio "+profile.version+" 实测 "+fmt(profile.tested)+" 组互不相邻的管口，"+fmt(profile.joined)+" 组连接到同一管网。";
+const cards=[...document.querySelectorAll("article")];
+const cache=new Map();let active=null,plans=[],full=false,cut=new URLSearchParams(location.search).get("cut")==="1";
+for(const [k,label] of [["attempts","尝试构建"],["positions","不同排布位置"],["connected","可行位置"],["routing","入选图管带总长"]]){
+ const node=add(el("trace"),"div","");add(node,"span",label);add(node,"b",arrow(m.trace.map(r=>r[k])));
+}
+for(const g of m.groups){
+ const row=el("groups").insertRow(),cell=row.insertCell();
+ add(cell,"a",g.name+" ↗").href=g.site+"/summary.html";add(cell,"small",g.scope);
+ for(const text of [g.count,g.smaller,g.shorter,arrow(g.passed),g.long_run||"—"])row.insertCell().textContent=text;
+}
+if(m.imports)el("imports").textContent="关闭编辑器扩展后，以上 "+fmt(m.imports.count)+" 张入选施工图全部导入并放置成功，共 "+fmt(m.imports.entities)+" 个实体。此项只验证建造。";
+if(!m.search)el("limits").hidden=true;
+for(const {target,before:a,after:b} of m.search||[]){
+ const row=el("experiments").insertRow(),failure=b.failures[0];
+ const reason=failure?failure.reason.split(" P(")[0]+" · "+failure.count+" 轮":"—";
+ for(const cell of [fmt(target),b.rounds,a.solved,b.solved,fmt(a.seconds)+" 秒",fmt(b.seconds)+" 秒",reason])row.insertCell().textContent=cell;
+ row.cells[3].style.color=b.solved?"#076956":"#b23b24";
+}
+async function decode(raw){
+ const data=Uint8Array.from(atob(raw),c=>c.charCodeAt(0));
+ const stream=new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate"));
+ return scene(await new Response(stream).json(),k=>m.labels[k]||k);
+}
+function paint(){
+ if(!active||plans.length!==2)return;
+ const rects=plans.map((p,i)=>full?[0,0,p.width,p.height]:active.sides[i].flow.bounds);
+ const frames=cards.map(c=>c.querySelector("canvas").getBoundingClientRect());
+ const z=Math.min(...rects.map(([l,t,r,b],i)=>Math.min((frames[i].width-28)/(r-l+5),(frames[i].height-18)/(b-t+5))));
+ for(const [i,p] of plans.entries()){
+  const canvas=cards[i].querySelector("canvas"),{width,height}=frames[i],ratio=window.devicePixelRatio||1;
+  canvas.width=Math.round(width*ratio);canvas.height=Math.round(height*ratio);
+  const [l,t,r,b]=rects[i],x=(width-(l+r)*z)/2,y=(height-(t+b)*z)/2;
+  const g=canvas.getContext("2d");g.setTransform(ratio,0,0,ratio,0,0);
+  const view=cut?{...p,boxes:p.boxes.filter(box=>box[0].item!==active.fluid)}:p;
+  drawScene(g,{width,height,z,x,y,margin:0},view,{mode:"detail",layer:full?"all":"pipes",trace:full?"":active.fluid,grid:true,pipeLinks:true,beltLinks:false,wires:false});
+  if(cut){
+   g.translate(x,y);g.scale(z,z);g.lineWidth=Math.max(.12,1.6/z);g.fillStyle="#fe411a29";g.strokeStyle="#bf402a";
+   for(const k of active.sides[i].flow.lost){
+    const [a,b,d]=p.fluid_ports[k],[u,v]=[[0,-1],[1,0],[0,1],[-1,0]][d/4],host=p.get(a-u,b-v);
+    if(!host)continue;
+    const [cx,cy,w,h]=host.mark,rect=[cx-w/2+.1,cy-h/2+.1,w-.2,h-.2];
+    g.fillRect(...rect);g.strokeRect(...rect);
+   }
+  }
+ }
+}
+function update(){
+ if(!active)return;
+ const [a,b]=active.sides;
+ for(const [key,on] of [["focus",!full],["full",full],["cut",cut]])el(key).setAttribute("aria-pressed",String(on));
+ el("cut").textContent=cut?"恢复机内通路":"模拟断开机内通路";
+ el("heading").textContent=active.name+" · "+active.fluid_name;
+ el("detail").textContent=(active.caption||active.rate)+"　·　同一比例尺，管长含地下跨度";
+ el("link").href=active.gallery.replace("#",cut?"&cut=1#":"#");
+ for(const [i,c]of cards.entries()){
+  const s=active.sides[i],v=s.flow;
+  c.querySelector("h3 span:last-child").textContent=s.title;
+  c.querySelector("b").textContent=active.fluid_name+"管 "+fmt(v.length)+" 格";
+  const info=c.querySelector(".stats");info.replaceChildren();
+  for(const txt of [s.width+" × "+s.height+" 格","地下管 "+v.bores+" 对","双端接管 "+v.active+" / "+v.boxes,(cut?"失去连接 ":"依赖贯通 ")+v.dependent+" / "+v.boxes])add(info,"small",txt);
+ }
+ const status=el("impact"), lost=active.direction==="input"?"失去供液":"失去排液通路";
+ const describe=(diff,unit)=>diff===0?"持平":(diff>0?"增加 ":"减少 ")+fmt(Math.abs(diff))+unit;
+ const delta=active.fluid_name+"管"+describe(b.flow.length-a.flow.length," 格")+"，整图管带"+describe(b.routing_tiles-a.routing_tiles," 格")+"，转弯"+describe(b.turns-a.turns," 处")+"。";
+ const measured="测试供料下，"+(a.ok&&b.ok?"两图均按需交付。":!a.ok&&!b.ok?"两张首选图都未通过，详见实机验收。":"两图按需交付结果不同。");
+ status.className=cut||!b.ok?"warn":"";
+ status.textContent=cut?"保持外管不动，取消同一流体盒的内部连接。A 有 "+a.flow.dependent+" 台，B 有 "+b.flow.dependent+" 台"+lost+"。红框是静态连通检查结果。":delta+measured;
+ paint();
+}
+async function select(p){
+ active=p;plans=[];
+ for(const button of el("views").children)button.setAttribute("aria-pressed",String(button.dataset.id===p.id));
+ if(!cache.has(p.id))cache.set(p.id,Promise.all(p.sides.map(s=>decode(s.plan))));
+ const result=await cache.get(p.id);if(active!==p)return;
+ plans=result;update();
+}
+for(const p of m.panels){
+ const b=add(el("views"),"button",p.name);b.dataset.id=p.id;
+ b.onclick=()=>{location.hash=p.id};
+}
+function load(){select(m.panels.find(p=>p.id===location.hash.slice(1))||m.panels[0])}
+el("full").onclick=()=>{full=true;cut=false;update()};
+el("focus").onclick=()=>{full=false;update()};
+el("cut").onclick=()=>{cut=!cut;full=false;update()};
+new ResizeObserver(paint).observe(cards[0]);window.addEventListener("hashchange",load);load();
+</script></body></html>

@@ -34,6 +34,7 @@ fn slices(n: i32, coords: &[i32]) -> Vec<Vec<u64>> {
 }
 
 struct Pads {
+    size: P,
     points: Vec<P>,
     costs: Vec<i32>,
     hits: Vec<Vec<usize>>,
@@ -87,6 +88,7 @@ impl Pads {
             }
         }
         Some(Self {
+            size,
             points,
             costs,
             hits,
@@ -193,6 +195,20 @@ impl Pads {
     }
 
     fn solve(&self) -> Option<Vec<P>> {
+        // A single pad with full reach can be lost when nearby start sites
+        // are grouped. Among equal-cost pads, maximize edge clearance.
+        if self.size.0.max(self.size.1)<=2*BUILD {
+            let best=self.points.iter().enumerate()
+                .filter(|(i,_)|self.hits[*i].len()==self.demands.len())
+                .min_by_key(|&(i,p)|{
+                    let dx=(2*p.0-self.size.0).abs();
+                    let dy=(2*p.1-self.size.1).abs();
+                    (self.costs[i],(self.size.0+dx).max(self.size.1+dy),dx+dy)
+                });
+            if let Some((i,&p))=best {
+                if self.costs[i]<=2*self.costs.iter().min()? {return Some(vec![p]);}
+            }
+        }
         let mut starts = self.demands.first()?.clone();
         starts.sort_unstable_by_key(|&i| {
             (

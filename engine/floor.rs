@@ -8,7 +8,7 @@ use crate::flow::{self, Bus};
 use crate::plan::{Answer, Job, Plan, EPS};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Draft {
     pub b: Board,
     pub size: P,
@@ -226,6 +226,18 @@ pub(crate) fn banks(
     out: bool,
     individual: bool,
 ) -> Answer<()> {
+    allocate_banks(plan, b, size, bus, out, individual, false)
+}
+
+fn allocate_banks(
+    plan: &Plan,
+    b: &mut Board,
+    size: P,
+    bus: &mut Bus,
+    out: bool,
+    individual: bool,
+    heated: bool,
+) -> Answer<()> {
     let rates = if out { &plan.outputs_s } else { &plan.inputs_s };
     let db = data();
     let x = if out { size.0 - 1 } else { 0 };
@@ -268,6 +280,16 @@ pub(crate) fn banks(
             if let Some(targets) = bus.sinks.get(k) {
                 rows = targets.iter().map(|v| (v.pin.p.1, v.rate)).collect();
                 rows.sort_by_key(|v| v.0);
+                // Each contiguous inlet occupies its approach tile. Only the
+                // two ends of a solid bank can touch an internal heat pipe.
+                if heated && n <= 2 && rows.len() > 2 {
+                    let loads = rows.iter().map(|v| v.1).collect::<Vec<_>>();
+                    if (loads.iter().sum::<f64>() - rate).abs() < EPS {
+                        if let Some(split) = crate::allocation::loads(&loads, 2, capacity) {
+                            rows = split.into_iter().map(|rate| (0, rate)).collect();
+                        }
+                    }
+                }
                 if rows.len() >= n as usize && rows.iter().all(|v| v.1 <= capacity + EPS) {
                     n = rows.len() as i32;
                 } else {
@@ -297,6 +319,9 @@ pub(crate) fn banks(
         }
         let first = (margin..h - margin - (n - 1) * stride)
             .filter(|&row| {
+                if heated && !crate::heat::bank_access(b, size, &occupied, P(x, row), n, stride) {
+                    return false;
+                }
                 (0..n).all(|i| {
                     let y = row + i * stride;
                     let q = rows.get(i as usize).map_or(part, |v| v.1);
@@ -377,22 +402,26 @@ pub(crate) fn banks(
     Ok(())
 }
 
-fn input_banks(plan: &Plan, b: &mut Board, size: P, bus: &mut Bus, individual: bool) -> Answer<()> {
+fn input_banks(plan: &Plan, b: &mut Board, size: P, bus: &mut Bus, individual: bool, heated: bool) -> Answer<()> {
     if individual {
         // Searching for a block of consecutive inlets can fail after earlier
         // materials have claimed ports. Retry from the original reservations.
         let mut candidate = b.clone();
         let mut dedicated = bus.clone();
-        if banks(plan, &mut candidate, size, &mut dedicated, false, true).is_ok() {
+        if allocate_banks(plan, &mut candidate, size, &mut dedicated, false, true, heated).is_ok() {
             *b = candidate;
             *bus = dedicated;
             return Ok(());
         }
     }
-    banks(plan, b, size, bus, false, false)
+    allocate_banks(plan, b, size, bus, false, false, heated)
 }
 
 pub fn place(job: &Job, plan: &Plan, cells: &[Cell], trial: usize) -> Answer<Draft> {
+    with_frontage(job, plan, cells, trial, false)
+}
+
+pub(crate) fn with_frontage(job: &Job, plan: &Plan, cells: &[Cell], trial: usize, heated: bool) -> Answer<Draft> {
     let mut b = Board::default();
     let mut bus = Bus {
         margin: crate::cell::branch_margin(job, plan, trial),
@@ -454,8 +483,8 @@ pub fn place(job: &Job, plan: &Plan, cells: &[Cell], trial: usize) -> Answer<Dra
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false)
         && data().heating.contains(&plan.surface);
-    input_banks(plan, &mut b, size, &mut bus, individual)?;
-    banks(plan, &mut b, size, &mut bus, true, false)?;
+    input_banks(plan, &mut b, size, &mut bus, individual, heated)?;
+    allocate_banks(plan, &mut b, size, &mut bus, true, false, heated)?;
     if joint && trial.is_multiple_of(2) {
         crate::towers::assign(&mut b, size, &[], plan, cells, &offsets, trial)?;
     }
@@ -479,6 +508,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn several_consumers_can_share_a_heated_pair_of_inlets() {
+        let job = Job::parse(r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"]}"#).unwrap();
+        let plan = crate::plan::for_layout(&job).unwrap();
+        let mut b = Board::default();
+        let mut bus = Bus::default();
+        let demand = plan.inputs_s["iron-plate"];
+        for y in [2, 3, 7, 8] {
+            bus.add(Flow::new("iron-plate", demand / 4., P(8, y), E), P(0, 0), false);
+        }
+        input_banks(&plan, &mut b, P(12, 12), &mut bus, true, true).unwrap();
+        let sources = &bus.sources["iron-plate"];
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[1].pin.p, sources[0].pin.p.step(S, 1));
+        assert!(sources.iter().all(|v| (v.rate - demand / 2.).abs() < EPS));
+    }
+
+    #[test]
     fn crowded_edge_reuses_feeds_without_duplicating_previous_ports() {
         let job =
             Job::parse(r#"{"per_min":{"iron-gear-wheel":180},"raw":["iron-plate"]}"#).unwrap();
@@ -494,7 +540,7 @@ mod tests {
                 false,
             );
         }
-        input_banks(&plan, &mut b, P(8, 3), &mut bus, true).unwrap();
+        input_banks(&plan, &mut b, P(8, 3), &mut bus, true, false).unwrap();
         assert_eq!(b.ports.len(), 2);
         assert_eq!(bus.sources["iron-plate"].len(), 1);
         assert_eq!(bus.sources["iron-plate"][0].rate, demand);

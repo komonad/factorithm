@@ -76,6 +76,33 @@ impl Sinks {
             .ok_or("缺少余料处理单元")?;
         b.append(module, start)
     }
+    pub fn matrix(&self, mixes: &[&Blend], board: &mut Board, ends: &[P], job: &Job) -> Option<()> {
+        let lines = mixes.iter().map(|mix| {
+            let key = (Self::key(&mix.peak), Self::key(&mix.available));
+            let schedule = self.programs.get(&key)?.as_ref().ok()?;
+            Some((schedule, &mix.peak))
+        }).collect::<Option<Vec<_>>>()?;
+        overflow::matrix(&lines, board, ends, job)
+    }
+
+    pub fn upstream(&self, mix: &Blend, job: &Job, b: &mut Board, end: P) -> Option<(Board, Vec<Board>)> {
+        let key = (Self::key(&mix.peak), Self::key(&mix.available));
+        let schedule = self.programs.get(&key)?.as_ref().ok()?;
+        schedule.upstream(mix, job, b, end)
+    }
+
+    pub fn flanks(&self, flow: &Blend, job: &Job) -> Answer<Vec<Board>> {
+        let key = (Self::key(&flow.peak), Self::key(&flow.available));
+        let schedule = self.programs.get(&key).ok_or("缺少余料处理单元")?
+            .as_ref().map_err(Clone::clone)?;
+        Ok(schedule.flanks(&flow.peak, job))
+    }
+
+    pub fn alternate(&self,flow:&Blend,job:&Job,mode:&str)->Answer<Board>{
+        let key=(Self::key(&flow.peak),Self::key(&flow.available));
+        let schedule=self.programs.get(&key).ok_or("缺少余料处理单元")?.as_ref().map_err(Clone::clone)?;
+        schedule.alternate(&flow.peak,job,mode)
+    }
 }
 
 /// Peak flow sizes the terminal bank. Manufacturing may draw only material

@@ -87,7 +87,7 @@ impl Cover {
             }
         }
         for t in &b.tunnels {
-            if t.layer != 3 && !t.inside().any(|p| b.occ.contains_key(&p)) {
+            if t.layer != 3 && !b.filters_lanes(t) && !t.inside().any(|p| b.occ.contains_key(&p)) {
                 add(t.inside().collect());
             }
         }

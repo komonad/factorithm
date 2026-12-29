@@ -557,11 +557,11 @@ impl Row<'_> {
         })
     }
 
-    fn choose(&self, job: &Job, separate: bool) -> Answer<Cell> {
+    fn choose(&self, job: &Job, separate: bool, access: usize) -> Answer<Cell> {
         let op = self.op;
         let m = &data().machines[&op.machine];
         if self.perimeter {
-            return perimeter::build(*self);
+            return perimeter::build(*self, access);
         }
         let mut seen = BTreeSet::new();
         let mut best = None;
@@ -704,6 +704,7 @@ fn lower(
     trial: usize,
     cells: &mut Vec<Cell>,
     reserve: Option<f64>,
+    access: usize,
 ) -> Answer<()> {
     let db = data();
     let cold = db.heating.contains(&plan.surface);
@@ -712,7 +713,7 @@ fn lower(
     let solids = op.inputs.keys().filter(|k| !db.is_fluid(k)).count();
     let limit = material_limit(plan, op, solids, reserve);
     let mut rows = ((runs / limit - EPS).ceil() as usize).max(1);
-    let perimeter = solids >= 3 && phase % 2 == 1 || orient(op, solids > 0).is_err();
+    let perimeter = perimeter::preferred(op, solids, phase);
     let best = (0..=5).map(|t| op.capacity(t)).fold(0., f64::max);
     let margin = reserve.unwrap_or([1.10, 1.06, 1.14, 1.08][trial % 4]);
     // A separate row gives a small load direct access to a belt. For a
@@ -769,10 +770,10 @@ fn lower(
                 phase,
                 margin,
             };
-            let mut candidate = row.choose(job, separate);
+            let mut candidate = row.choose(job, separate, access);
             if candidate.is_err() && !cold && !perimeter_only {
                 row.perimeter = !row.perimeter;
-                candidate = row.choose(job, separate);
+                candidate = row.choose(job, separate, access);
             }
             match candidate {
                 Ok(cell) => {
@@ -827,6 +828,22 @@ pub(crate) fn resize(plan: &Plan, cell: &Cell, count: usize) -> Answer<Cell> {
 }
 
 pub fn build(job: &Job, plan: &Plan, trial: usize) -> Answer<Vec<Cell>> {
+    with_taps(job, plan, trial, None)
+}
+
+pub(crate) fn tap_choices(plan: &Plan, phase: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+    plan.processes.iter().enumerate().flat_map(move |(i, op)| {
+        let n = perimeter::combinations(op, phase).unwrap_or(1);
+        (1..n).map(move |k| (i, k))
+    })
+}
+
+pub(crate) fn with_taps(
+    job: &Job,
+    plan: &Plan,
+    trial: usize,
+    access: Option<(usize, usize)>,
+) -> Answer<Vec<Cell>> {
     let mut cells = Vec::new();
     let mut order: Vec<_> = (0..plan.processes.len()).collect();
     let cold = data().heating.contains(&plan.surface);
@@ -837,7 +854,8 @@ pub fn build(job: &Job, plan: &Plan, trial: usize) -> Answer<Vec<Cell>> {
     let reserve = branch_margin(job, plan, trial);
     for index in order {
         let runs = plan.processes[index].runs_s;
-        lower(job, plan, index, runs, trial, &mut cells, reserve)?;
+        let taps = access.filter(|&(i, _)| i == index).map_or(0, |(_, code)| code);
+        lower(job, plan, index, runs, trial, &mut cells, reserve, taps)?;
     }
     cells.sort_by_key(|c| c.step);
     Ok(cells)

@@ -27,12 +27,12 @@ pub(super) fn control(script: String) -> String {
 pub(super) fn with_return_chests(source: String) -> String {
     super::supply::apply(source, [
         ("local function bind_recovery(c)", format!("{}\nlocal function bind_recovery(c)",include_str!("lua/recovery_chests.lua"))),
-        ("    if r.fixed then\n      local belt=at(entry.belt,entry.drop)",
-         "    if entry.arms then bind_recovery_arms(r,entry,at)\n    elseif r.fixed then\n      local belt=at(entry.belt,entry.drop)".into()),
+        ("    elseif r.fixed then\n      local belt=at(entry.belt,entry.drop)",
+         "    elseif entry.arms then bind_recovery_arms(r,entry,at)\n    elseif r.fixed then\n      local belt=at(entry.belt,entry.drop)".into()),
         ("      r.held=r.stack.valid_for_read and r.stack.count or 0",
          "      if r.arms then sample_recovery_arms(r,true)\n      else r.held=r.stack.valid_for_read and r.stack.count or 0 end".into()),
-        ("  return {produced=r.produced,returned=r.returned,",
-         "  return {produced=r.produced,returned=r.returned,arm_counts=r.counts,".into()),
+        ("    opening=r.initial,closing=",
+         "    arm_counts=r.counts,opening=r.initial,closing=".into()),
         ("    recovery_lines(r)\n    return active",
          "    if r.arms then sample_recovery_arms(r,false) else recovery_lines(r) end\n    return active".into()),
     ])
@@ -75,20 +75,42 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
     if !fixed.values().any(|&k| k == source) {
         return Err("回收原料缺少固定进料设备".into());
     }
+    let mut receiving = BTreeMap::new();
+    if let Some(list) = recovery.get("receivers") {
+        for row in rows(list)? {
+            let (x, y, k): (i32, i32, String) =
+                serde_json::from_value(row.clone()).map_err(|_| "回收接收设备记录无效")?;
+            let at = P(x, y);
+            let m = b
+                .get(at)
+                .filter(|m| m.pos == at)
+                .ok_or("回收接收设备位置无效")?;
+            let recipe = db.recipes.get(&k).ok_or("回收接收配方不存在")?;
+            if !(m.recipe == k
+                || m.recipe.is_empty() && db.machines.get(&m.name).is_some_and(|m| m.automatic))
+                || !db.options(recipe, None).contains(&m.name.as_str())
+                || receiving.insert(at, k).is_some()
+            {
+                return Err(format!("自动出料接收配方与设备不符 · {at:?}"));
+            }
+        }
+    }
+    let mut consumers = BTreeSet::new();
     let mut destinations = BTreeSet::new();
     let mut transfers = BTreeSet::new();
     let mut pickups = BTreeMap::<P, Vec<_>>::new();
     let mut inbound = BTreeMap::<P, Vec<Value>>::new();
     for e in b.entities.iter().filter(|e| e.name.ends_with("inserter")) {
-        let distance = if e.name == crate::inserters::LONG {
-            2
-        } else {
-            1
-        };
-        let from = e.pos.step(e.d, distance);
-        let to = e.pos.step(e.d, -distance);
+        let stroke = e
+            .stroke()
+            .ok_or_else(|| format!("机械臂缺少取放坐标 · {}", e.name))?;
+        let from = stroke.pickup.tile;
+        let to = stroke.drop.tile;
         destinations.insert(to);
-        if let Some(m) = b.get(to).filter(|m| m.name == "recycler") {
+        if let Some(m) = b
+            .get(to)
+            .filter(|m| m.name == "recycler" || receiving.contains_key(&m.pos))
+        {
             inbound
                 .entry(m.pos)
                 .or_default()
@@ -105,15 +127,74 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
     let mut return_graph = BTreeMap::new();
     for e in b.entities.iter().filter(|e| e.name == "recycler") {
         let p = e.pos;
-        let drop = crate::recovery::ejection(p, e.d);
+        let drop = e.recycler_drop();
         let target = b
             .get(drop)
             .ok_or_else(|| format!("回收机缺少出料落点 · {drop:?}"))?;
-        if !meters.insert(drop) {
-            return Err(format!("回收机出料测点重复 · {drop:?}"));
+        let lane = e.ejection().and_then(|p| p.landing(b, target)).map(|side| {
+            if side == crate::contacts::Lane::Left {
+                1
+            } else {
+                2
+            }
+        });
+        if !meters.insert((drop, lane)) {
+            return Err(format!("回收机出料测点重复 · {drop:?} {lane:?}"));
         }
         let fixed_recipe = fixed.get(&p).copied();
-        let record = if target.name == "recycler" {
+        let mut extractors = Vec::new();
+        if let Some(key) = fixed_recipe {
+            let recipe = &db.recipes[key];
+            let sink = receiving.get(&target.pos).map(|k| &db.recipes[k]);
+            if sink.is_some() || crate::contacts::recycling::covers_chute(target) {
+                let chosen = crate::contacts::recycling::extractions(b, e, recipe, sink)
+                    .ok_or_else(|| format!("回收机出料分配不完整或重复 · {p:?}"))?;
+                for tap in chosen {
+                    extractors.push(json!({"center":tap.arm.center(),"inserter":tap.arm.name,
+                        "destination":tap.destination.name,"target":tap.destination.center(),
+                        "items":tap.products}));
+                }
+            } else if e.tiles().any(|tile| pickups.contains_key(&tile)) {
+                return Err(format!("自动出料与侧臂没有独立的取料集合 · {p:?}"));
+            }
+        }
+        let mut record = if fixed_recipe.is_some()
+            && crate::contacts::recycling::covers_chute(target)
+        {
+            json!({"center":e.center(),"recipe":fixed_recipe})
+        } else if let Some((arm, receiver)) = crate::recovery::pickup_receiver(b, e) {
+            if fixed_recipe.is_some()
+                || fixed.contains_key(&receiver.pos)
+                || !transfers.contains(&(p, receiver.pos))
+                || direct_receivers.insert(receiver.pos, p).is_some()
+            {
+                return Err(format!("回收机直取测点不唯一或连接固定配方 · {p:?}"));
+            }
+            return_graph.insert(p, receiver.pos);
+            json!({"center":e.center(),"pickup":arm.center(),"inserter":arm.name,
+                   "from_output":true, "destination":receiver.center()})
+        } else if let Some(name) = receiving.get(&target.pos) {
+            let recipe = fixed_recipe.ok_or("非固定回收机不能使用固定配方出料计量")?;
+            let source = &db.recipes[recipe];
+            let sink = &db.recipes[name];
+            let items = crate::contacts::accepted_products(source, sink)
+                .map(|k| {
+                    let amount = sink.inputs.iter().find(|(input, _)| input == k).unwrap().1;
+                    (k, amount)
+                })
+                .collect::<BTreeMap<_, _>>();
+            if items.is_empty() || target.attrs["control_behavior"]["set_recipe"] == true {
+                return Err(format!("回收产物与接收配方不符 · {p:?}"));
+            }
+            let arms = inbound
+                .get(&target.pos)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            consumers.insert(target.pos);
+            json!({"center":e.center(),"recipe":recipe,
+                "inventory":{"center":target.center(),"name":target.name,"recipe":name,
+                    "limit":sink.limit,"inputs":items,"inbound":arms}})
+        } else if target.name == "recycler" {
             if fixed_recipe.is_some()
                 || fixed.contains_key(&target.pos)
                 || p == target.pos
@@ -127,12 +208,17 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             json!({"center":e.center(),"receiver":target.center(),"inbound":arms})
-        } else if crate::recovery::belt_drop(target, e.d) {
+        } else if let Some(lane) = lane {
             let recipe = fixed_recipe.ok_or_else(|| format!("回收带缺少固定配方 · {p:?}"))?;
-            json!({"center":e.center(),"recipe":recipe,"belt":target.name,"drop":target.center()})
+            json!({"center":e.center(),"recipe":recipe,"belt":target.name,
+                   "drop":target.center(),"lane":lane})
         } else {
             let arms = pickups.get(&drop).map(Vec::as_slice).unwrap_or_default();
-            if target.name != "steel-chest" || arms.is_empty() || destinations.contains(&drop) {
+            if target.name != "steel-chest"
+                || target.open_slots().is_none_or(|n| n == 0)
+                || arms.is_empty()
+                || destinations.contains(&drop)
+            {
                 return Err(format!("回收需要独立出料箱和取料臂 · {p:?}"));
             }
             let mut outbound = Vec::new();
@@ -156,11 +242,16 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
                             .outputs
                             .iter()
                             .all(|(item, _)| forward.inputs.iter().any(|(k, _)| k == item));
-                        if arms.len() != 1 || !product || !reclaim {
-                            return Err(format!("回流臂与回收配方不符 · {:?}", arm.pos));
-                        }
-                        if !transfers.contains(&(dest.pos, p)) {
-                            return Err(format!("回收机缺少配对进料臂 · {p:?}"));
+                        let returns = transfers.contains(&(dest.pos, p));
+                        if !reclaim
+                            || (returns != product)
+                            || (returns && arms.len() != 1)
+                            || dest.attrs["control_behavior"]["set_recipe"] == true
+                            || r.outputs
+                                .iter()
+                                .any(|(k, _)| !crate::inserters::accepts(arm, k))
+                        {
+                            return Err(format!("回收出料箱与取料配方不符 · {:?}", arm.pos));
                         }
                     }
                 } else if dest.name != "recycler" || arms.len() != 1 {
@@ -176,7 +267,16 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
                 json!({"center":e.center(),"drop":target.center(),"pickup":arm.center(),"inserter":arm.name})
             }
         };
+        if !extractors.is_empty() {
+            record["extractors"] = json!(extractors);
+        }
+        if e.attrs["mirror"] == true {
+            record["mirror"] = json!(true);
+        }
         machines.push(record);
+    }
+    if consumers.len() != receiving.len() {
+        return Err("回收接收设备没有对应的出料口".into());
     }
     for (p, source) in direct_receivers {
         if return_graph.get(&p) != Some(&source) {
@@ -202,6 +302,12 @@ pub(super) struct Meter<'a> {
     feed: &'a str,
     machines: BTreeMap<P, &'a Value>,
     direct: usize,
+    delivered: BTreeMap<(P, String), (u64, u64, u64)>,
+    outlets: usize,
+    extracted: usize,
+    extracted_items: u64,
+    outlet_arms: usize,
+    outlet_picks: Map<u64>,
     received: u64,
     buffered: usize,
     arms: usize,
@@ -308,6 +414,99 @@ impl<'a> Meter<'a> {
             }
         }
         let observed = record["produced"].as_object().ok_or("回收机出料计数缺失")?;
+        if let Some(arms) = entry["extractors"].as_array() {
+            let ledger = &record["extraction"];
+            let counts = rows(&ledger["counts"])?;
+            if counts.len() != arms.len()
+                || !record["returned"].as_object().is_some_and(|m| m.is_empty())
+            {
+                return Err(format!("回收机直取臂计数与配置不符 · {p:?}"));
+            }
+            if let Some(data) = ledger.get("activity") {
+                let activity = rows(data)?;
+                let ticks = integer(&ledger["ticks"])?;
+                let span = integer(&ledger["samples"])?;
+                if activity.len() != arms.len() || ticks == 0 || span != ticks / 60 {
+                    return Err(format!("回收机直取臂采样长度不符 · {p:?}"));
+                }
+                if let Some(states) = m["states"].as_object() {
+                    if ticks != super::sum_counts(states.values())? {
+                        return Err(format!("回收机与出料臂观测时段不符 · {p:?}"));
+                    }
+                }
+                for (sample, arm) in activity.iter().zip(arms) {
+                    if sample.get("center").is_some_and(|p| p != &arm["center"]) {
+                        return Err(format!("回收机直取臂采样位置不符 · {p:?}"));
+                    }
+                    let states = sample["states"]
+                        .as_object()
+                        .ok_or("缺少回收机直取臂工作记录")?;
+                    let peak = integer(&sample["stock_max"])?;
+                    let total = integer(&sample["stock_sum"])?;
+                    let occupied = integer(&sample["backlog"])?;
+                    if super::sum_counts(states.values())? != ticks
+                        || integer(&sample["pickups"])? > ticks
+                        || occupied > span
+                        || peak > total
+                        || total < occupied
+                        || u128::from(peak) * u128::from(occupied) < u128::from(total)
+                    {
+                        return Err(format!("回收机直取臂状态或积压量异常 · {p:?}"));
+                    }
+                }
+            }
+            let mut keys = BTreeSet::new();
+            self.outlet_arms += arms.len();
+            for (arm, tally) in arms.iter().zip(counts) {
+                let names = rows(&arm["items"])?;
+                let actual = tally.as_object().ok_or("缺少回收机直取明细")?;
+                if actual.keys().any(|k| !names.iter().any(|n| n == k)) {
+                    return Err(format!("回收机直取物品超出取料范围 · {p:?}"));
+                }
+                for name in names {
+                    let k = text(name)?;
+                    if !keys.insert(k) {
+                        return Err(format!("回收机直取物品重复 · {p:?} {k}"));
+                    }
+                    let open = integer(&ledger["opening"][k])?;
+                    let close = integer(&ledger["closing"][k])?;
+                    let taken = actual.get(k).map(integer).transpose()?.unwrap_or_default();
+                    let made = observed
+                        .get(k)
+                        .map(integer)
+                        .transpose()?
+                        .unwrap_or_default();
+                    if u128::from(open) + u128::from(made) != u128::from(close) + u128::from(taken)
+                    {
+                        return Err(format!("回收机直取与输出库存不符 · {p:?} {k}"));
+                    }
+                    let picked = self.outlet_picks.entry(k.to_owned()).or_default();
+                    *picked = picked.checked_add(taken).ok_or("直取计数超出范围")?;
+                }
+            }
+            for field in ["opening", "closing"] {
+                let stock = ledger[field].as_object().ok_or("缺少回收机待取库存")?;
+                if stock.len() != keys.len() || stock.keys().any(|k| !keys.contains(k.as_str())) {
+                    return Err(format!("回收机待取库存物品与配置不符 · {p:?}"));
+                }
+            }
+        } else if record["extraction"].is_object() {
+            return Err(format!("回收机缺少直取臂配置 · {p:?}"));
+        }
+        if entry["from_output"] == true {
+            let taken = integer(&record["taken"])?;
+            let begin = integer(&record["opening"])?;
+            let end = integer(&record["closing"])?;
+            let made = super::sum_counts(observed.values())?;
+            if u128::from(begin) + u128::from(made) != u128::from(end) + u128::from(taken) {
+                return Err(format!("回收机直取与输出库存不符 · {p:?}"));
+            }
+            self.extracted += 1;
+            self.extracted_items = self
+                .extracted_items
+                .checked_add(taken)
+                .ok_or("直取计数超出范围")?;
+        }
         if entry["receiver"].is_array() {
             let taken = integer(&record["received"])?;
             let provided = integer(&record["inserted"])?;
@@ -346,6 +545,60 @@ impl<'a> Meter<'a> {
                 .ok_or("期末库存超出范围")?;
         }
         let survivors = record["returned"].as_object().ok_or("回收机返回计数缺失")?;
+        if let Some(sink) = entry.get("inventory") {
+            let xy = &sink["center"];
+            let dest = P(num(&xy[0])? as i32, num(&xy[1])? as i32);
+            self.outlets += 1;
+            if !survivors.is_empty() {
+                return Err("生产设备接收的回收物不能重复记作自回流".into());
+            }
+            for (item, count) in observed {
+                if sink["inputs"].get(item).is_none()
+                    && !permitted.contains_key(item)
+                    && integer(count)? != 0
+                {
+                    return Err(format!("侧臂记录的产物缺少对应回收次数 · {p:?} {item}"));
+                }
+            }
+            // A shared input inventory only identifies aggregate transfers.
+            // Accumulate the recipe bounds before checking that inventory.
+            for (item, (lo, hi)) in permitted {
+                if sink["inputs"].get(&item).is_none() {
+                    let count = observed
+                        .get(&item)
+                        .map(integer)
+                        .transpose()?
+                        .unwrap_or_default();
+                    if !(lo..=hi).contains(&count) {
+                        return Err(format!("回收机侧臂出料不符合配方数量 · {p:?} {item}"));
+                    }
+                    *reported.entry(item).or_default() += count as f64;
+                    continue;
+                }
+                let sum = self.delivered.entry((dest, item.clone())).or_default();
+                sum.0 = sum.0.checked_add(lo).ok_or("回收产量下界超出范围")?;
+                sum.1 = sum.1.checked_add(hi).ok_or("回收产量上界超出范围")?;
+            }
+            for (item, v) in observed {
+                if sink["inputs"].get(item).is_none() {
+                    if !entry["extractors"].as_array().is_some_and(|arms| {
+                        arms.iter().any(|a| {
+                            a["items"]
+                                .as_array()
+                                .is_some_and(|ks| ks.iter().any(|k| k == item))
+                        })
+                    }) {
+                        return Err(format!("回收机出料缺少去向 · {p:?} {item}"));
+                    }
+                    continue;
+                }
+                let n = integer(v)?;
+                let sum = self.delivered.entry((dest, item.clone())).or_default();
+                sum.2 = sum.2.checked_add(n).ok_or("回收交付量超出范围")?;
+                *reported.entry(item.clone()).or_default() += n as f64;
+            }
+            return Ok(());
+        }
         for (item, v) in observed {
             let n = integer(v)?;
             let (lo, hi) = permitted.remove(item).unwrap_or_default();
@@ -406,8 +659,25 @@ impl<'a> Meter<'a> {
         let mut stats = json!({"feed":self.feed,"consumed":consumed,"feed_s":consumed as f64/seconds as f64,
             "fixed":self.fixed,"mixed":self.mixed,"mixed_active":self.active,"changes":self.changes,
             "opening":self.opening,"closing":self.closing,"fixed_crafts":self.sorted,"mixed_crafts":self.recipes});
+        if self.outlets > 0 {
+            let mut items = Map::<u64>::new();
+            for ((pos, k), (lo, hi, n)) in self.delivered {
+                if !(lo..=hi).contains(&n) {
+                    return Err(format!("回收直送量与配方不符 · {pos:?} {k} {n}"));
+                }
+                let v = items.entry(k).or_default();
+                *v = v.checked_add(n).ok_or("回收交付总量超出范围")?;
+            }
+            stats["machine_outputs"] = json!({"chutes":self.outlets,"produced":items});
+        }
         if self.direct > 0 {
             stats["direct_returns"] = json!({"links":self.direct,"receiver_crafts":self.received});
+        }
+        if self.outlet_arms > 0 {
+            stats["output_pickups"] = json!({"arms":self.outlet_arms,"picked":self.outlet_picks});
+        }
+        if self.extracted > 0 {
+            stats["pickup_returns"] = json!({"arms":self.extracted,"picked":self.extracted_items});
         }
         if self.buffered > 0 {
             stats["fixed_buffers"] = json!({"count":self.buffered,"arms":self.arms,"picked":self.picked,
@@ -436,6 +706,111 @@ mod tests {
             b,
             json!({"feed":"scrap","fixed":[{"x":0,"y":0,"recipe":"scrap-recycling"}]}),
         ))
+    }
+
+    #[test]
+    fn a_shared_drop_tile_requires_distinct_lanes() -> Result<()> {
+        let mut b = Board::default();
+        b.add("recycler", P(0, 0), E, json!({"mirror":true}))?;
+        b.add("recycler", P(5, 0), W, json!({}))?;
+        let belt = b.belt(P(2, 0), S)?;
+        let plan = json!({"feed":"scrap","fixed":[
+            {"x":0,"y":0,"recipe":"scrap-recycling"},
+            {"x":5,"y":0,"recipe":"scrap-recycling"}]});
+        let spec = bind(&b, &plan)?;
+        assert_eq!(spec["machines"][0]["lane"], 2);
+        assert_eq!(spec["machines"][1]["lane"], 1);
+        assert_eq!(spec["machines"][0]["drop"], spec["machines"][1]["drop"]);
+        b.entities[belt].d = E;
+        assert!(bind(&b, &plan).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn an_occupied_chute_needs_a_complete_partition_of_the_output() -> Result<()> {
+        let mut b = Board::default();
+        b.add("recycler", P(0, 0), E, json!({}))?;
+        let spec = json!({"feed":"processing-unit","fixed":[
+            {"x":0,"y":0,"recipe":"processing-unit-recycling"}]});
+        let filter = |k: &str| json!({"use_filters":true,"filters":[{"name":k,"index":1}]});
+        let x = b.add(BULK, P(2, -1), W, filter("advanced-circuit"))?;
+        b.belt(P(3, -1), E)?;
+        assert!(bind(&b, &spec).is_err());
+        let y = b.add(BULK, P(0, 1), N, filter("electronic-circuit"))?;
+        b.belt(P(0, 2), S)?;
+        let valid = bind(&b, &spec)?;
+        assert_eq!(
+            valid["machines"][0]["extractors"].as_array().unwrap().len(),
+            2
+        );
+        b.entities[y].attrs = json!({});
+        assert!(bind(&b, &spec).is_err());
+        b.entities[y].attrs = filter("electronic-circuit");
+        b.entities[x].d = N;
+        assert!(bind(&b, &spec).is_err());
+        let mut sample = json!({"position":{"x":0,"y":0},"changes":0,"recovery":{
+            "returned":{},"produced":{"electronic-circuit":15,"advanced-circuit":1},
+            "extraction":{"opening":{"electronic-circuit":0,"advanced-circuit":1},
+                "closing":{"electronic-circuit":3,"advanced-circuit":0},
+                "counts":[{"advanced-circuit":2},{"electronic-circuit":12}]}}});
+        let observe = |m: &Value| -> Result<Value> {
+            let mut meter = Meter::new(&valid)?;
+            meter.record(
+                m,
+                &Map::from([("processing-unit-recycling".into(), 3)]),
+                &mut Rates::new(),
+                &mut Map::new(),
+            )?;
+            meter.summary(&json!({"processing-unit":{"used":3}}), &json!({}), 1)
+        };
+        assert_eq!(
+            observe(&sample)?["output_pickups"]["picked"]["electronic-circuit"],
+            12
+        );
+        sample["recovery"]["extraction"]["counts"][0]["advanced-circuit"] = json!(1);
+        assert!(observe(&sample).is_err());
+        sample["recovery"]["extraction"]["counts"] =
+            json!([{"electronic-circuit":12},{"advanced-circuit":2}]);
+        assert!(observe(&sample).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_partial_inventory_receiver_requires_an_independent_drain() -> Result<()> {
+        let mut b = Board::default();
+        b.add("recycler", P(0, 0), E, json!({}))?;
+        let receiver = b.add("electromagnetic-plant", P(4, 0), N, json!({}))?;
+        b.entities[receiver].recipe = "supercapacitor".into();
+        let spec = json!({"feed":"processing-unit","fixed":[
+            {"x":0,"y":0,"recipe":"processing-unit-recycling"}],
+            "receivers":[[4,0,"supercapacitor"]]});
+        assert!(bind(&b, &spec).is_err());
+        let arm = b.add(
+            BULK,
+            P(0, 1),
+            N,
+            json!({"use_filters":true,
+            "filters":[{"name":"advanced-circuit","index":1}]}),
+        )?;
+        b.belt(P(0, 2), S)?;
+        let bound = bind(&b, &spec)?;
+        let entry = &bound["machines"][0];
+        assert_eq!(entry["inventory"]["inputs"]["electronic-circuit"], 4.);
+        assert_eq!(entry["extractors"][0]["items"], json!(["advanced-circuit"]));
+        let mut sample = json!({"position":{"x":0,"y":0},"changes":0,"recovery":{
+            "returned":{},"produced":{"advanced-circuit":0},
+            "extraction":{"opening":{"advanced-circuit":1},"closing":{"advanced-circuit":0},
+                "counts":[{"advanced-circuit":1}]}}});
+        let idle = |s: &Value| {
+            Meter::new(&bound)?.record(s, &Map::new(), &mut Rates::new(), &mut Map::new())
+        };
+        idle(&sample)?;
+        sample["recovery"]["produced"]["advanced-circuit"] = json!(1);
+        sample["recovery"]["extraction"]["counts"][0]["advanced-circuit"] = json!(2);
+        assert!(idle(&sample).is_err());
+        b.entities[arm].attrs = json!({});
+        assert!(bind(&b, &spec).is_err());
+        Ok(())
     }
 
     #[test]

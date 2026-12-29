@@ -5,6 +5,7 @@ use super::{
     attempt, resolve, selection, Answer, Candidate, Job, Pending, Plan, Refinement, Score,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Outcome {
@@ -42,12 +43,16 @@ pub(super) fn evaluate(
     job: &Job,
     plans: &[Plan],
     trial: usize,
-    parent: Option<&Pending>,
+    branch: Option<&super::Branch>,
 ) -> (Outcome, Option<Candidate>) {
+    let _routes=crate::router::batch();
+    let mut timer=super::telemetry::Timer::start(trial);
     let plan = &plans[trial % plans.len()];
+    let parent=branch.and_then(|p|p.step.as_ref());
     let mut next = None;
     let mut near_miss = None;
-    let mut validate = |v: Candidate| {
+    let mut validate = |mut v: Candidate| {
+        super::services(&mut v, job, plan);
         if let Err(reason) = v.admit(job, plan) {
             if let Some(miss) = super::telemetry::NearMiss::from_candidate(&v, job, plan, trial) {
                 miss.retain(&mut near_miss);
@@ -56,6 +61,20 @@ pub(super) fn evaluate(
         }
         Ok(v)
     };
+    // Replaying a resolved floor reconstructs one proposal. Expanding its
+    // neighbours can change the winning collector even with one trial.
+    if job.attempts == Some(1) && job.floor.get("resolved").is_some_and(|v| v == true) {
+        let mut proposal = job.clone();
+        proposal.floor.remove("resolved");
+        proposal.service_allocation = None;
+        let mut batch = Offers::new(job, trial);
+        batch.submit(attempt(&proposal, plan, 0).and_then(&mut validate));
+        let (result, peers, cached) = batch.finish();
+        return (
+            Outcome { result, next: None, adaptive: None, near_miss, peers },
+            cached,
+        );
+    }
     let mut run = || -> Answer<Candidate> {
         let mut v = if let Some(p) = parent {
             let mut proposal = resolve(job, &p.replay)?;
@@ -92,7 +111,7 @@ pub(super) fn evaluate(
         };
         v.trial = trial;
         // An over-limit candidate can still yield a feasible descendant.
-        let source = parent.map(|p| (p.area, &p.movement));
+        let source = parent.map(|p| (p.footprint, &p.movement));
         if let Some(mut movement) =
             Refinement::next(job, plan, &v, source, || reflow(job, plan, &v.replay))
         {
@@ -124,12 +143,13 @@ pub(super) fn evaluate(
                 replay,
                 movement,
                 refit: None,
-                area: v.metrics["area"].as_u64().ok_or("候选缺少面积")?,
+                footprint: v.metrics[job.footprint_key()].as_u64().ok_or("候选缺少面积")?,
             });
         }
         Ok(v)
     };
     let raw = run();
+    timer.record("initial");
     let incumbent = parent.and_then(|p| p.refit.as_ref());
     let offers = incumbent
         .or_else(|| raw.as_ref().ok().map(|v| &v.replay))
@@ -156,7 +176,7 @@ pub(super) fn evaluate(
             || result
                 .as_ref()
                 .ok()
-                .is_none_or(|s| s.metrics["area"].as_u64().is_none_or(|v| v >= p.area))
+                .is_none_or(|s| s.metrics[job.footprint_key()].as_u64().is_none_or(|v| v >= p.footprint))
     }) {
         // A completed strip edit can still have an active translation
         // frontier. Its sibling keeps that frontier on the same branch.
@@ -170,7 +190,7 @@ pub(super) fn evaluate(
                 movement,
                 replay: p.replay.clone(),
                 refit: None,
-                area: p.area,
+                footprint: p.footprint,
             });
         }
     }
@@ -219,7 +239,7 @@ pub(super) fn evaluate(
         }
     }
     if job.recycle_overflow
-        && job.floor.is_empty()
+        && job.floor.keys().all(|k|k=="recovery_contacts")
         && job.design.is_empty()
         && !job.inserters.contains(crate::board::STACK)
     {
@@ -229,11 +249,47 @@ pub(super) fn evaluate(
         peer.floor
             .insert("recovery_links".into(), serde_json::json!(mode));
         batch.submit(attempt(&peer, plan, round).and_then(&mut validate));
+        let mut columns = Vec::new();
+        let (candidates, screen) = crate::salvage::opposed(job, plan, round);
+        if !screen.is_null() {
+            adaptive.get_or_insert_with(|| serde_json::json!({}))["recovery_screen"] = screen;
+        }
+        for cfg in candidates {
+            let outcome = attempt(&cfg, plan, 0).and_then(&mut validate);
+            let mut trace = serde_json::json!({"floor":cfg.floor});
+            match &outcome {
+                Ok(c) => {
+                    for k in ["width", "height", "equipment_gaps", "routing_tiles", "paired_chutes", "splitters", "recycler_pickups", "recycler_receivers", "sorting_recyclers"] {
+                        trace[k] = c.metrics[k].clone();
+                    }
+                }
+                Err(e) => trace["reason"] = serde_json::json!(e),
+            }
+            columns.push(trace);
+            batch.submit(outcome);
+        }
+        if !columns.is_empty() {
+            adaptive.get_or_insert_with(|| serde_json::json!({}))["recovery_columns"] = Value::Array(columns);
+        }
+        if let Some(folded) = crate::salvage::common_sorter(job, plan, round) {
+            let outcome = attempt(&folded, plan, 0).and_then(&mut validate);
+            let trace = match &outcome {
+                Ok(c) => serde_json::json!({"rows":2, "area":c.metrics["area"],
+                    "routing_tiles":c.metrics["routing_tiles"]}),
+                Err(e) => serde_json::json!({"rows":2, "reason":e}),
+            };
+            adaptive.get_or_insert_with(|| serde_json::json!({}))["common_sorter"] = trace;
+            batch.submit(outcome);
+        }
+    }
+    if let Some(sibling) = super::lines::end_fed(job, plan, trial / plans.len()) {
+        batch.submit(attempt(&sibling, plan, 0).and_then(&mut validate));
     }
     if let Some(sibling) = super::lines::proposal(job, plan, trial / plans.len(), batch.target()) {
         let other = attempt(&sibling, plan, 0).and_then(&mut validate);
         batch.submit(other);
     }
+    timer.record("targets");
     if crate::placement::adaptive::enabled(job, plan, batch.target()) {
         let alternative = super::adaptive(
             job,
@@ -278,6 +334,62 @@ pub(super) fn evaluate(
             batch.submit(other);
         }
     }
+    timer.record("adaptive");
+    let cycle=trial/plans.len();
+    for (name,group) in [
+        ("paired_shelves",super::lines::shelves::offers(job,plan,cycle)),
+        ("aligned_bands",super::lines::bands::offers(job,plan,cycle)),
+        ("fitted_rows",super::lines::shelves::fitting::offers(job,plan,cycle)),
+    ]{
+        let Some((offers,trace))=group else {continue;};
+        let mut reports=Vec::new();
+        let settings=offers.first().map(|cfg|serde_json::json!({
+            "choices":cfg.design.get("choices"),"machine_counts":cfg.design.get("machine_counts")}));
+        for cfg in offers {
+            let attempt=attempt(&cfg,plan,0).and_then(&mut validate);
+            let report=match &attempt {
+                Ok(v)=>serde_json::json!({"area":v.metrics["area"],"wire":v.metrics["routing_tiles"],
+                    "depth":v.metrics["depth"],"interface_width":v.metrics["interface_width"],
+                    "coverage":v.metrics["connected_supply"],"direct":v.metrics["direct"],
+                    "pattern_score":v.metrics["pattern_score"],"beacon_irregularity":v.metrics["beacon_irregularity"]}),
+                Err(e)=>serde_json::json!({"reason":e}),
+            };
+            reports.push(report);
+            batch.submit(attempt);
+        }
+        adaptive.get_or_insert_with(||serde_json::json!({}))[name]=serde_json::json!({
+            "proposals":trace,"routed":reports,"settings":settings});
+    }
+    timer.record("shelves");
+    // Geometric overflow is measured on the routed footprint. A search
+    // guide can be wider than the requested bound and still yield a fit.
+    if batch.target().is_none() && crate::placement::adaptive::can_refit(job,plan)
+    {
+        let candidates=job.inserters.scope(||job.quality.build(job.modules,||
+            crate::inserters::supply(plan,||Ok(crate::placement::adaptive::frontier(
+                job,&super::design_plan(job,plan),cycle
+            )))
+        )).unwrap_or_default();
+        let mut records=Vec::new();
+        for (cfg,frame,guide) in candidates {
+            let mut detail=serde_json::json!({"guide":guide,"frame":[frame.0,frame.1]});
+            let result=attempt(&cfg,plan,cycle).and_then(&mut validate);
+            match &result{
+                Ok(v)=> {
+                    detail["depth"]=v.metrics["depth"].clone();
+                    detail["interface_width"]=v.metrics["interface_width"].clone();
+                }
+                Err(e)=>detail["reason"]=Value::String(e.clone()),
+            }
+            records.push(detail);
+            batch.submit(result);
+            if batch.target().is_some() && records.len()>=job.joint_search_steps.unwrap_or(6).div_ceil(2){break;}
+        }
+        if !records.is_empty(){
+            adaptive.get_or_insert_with(||serde_json::json!({}))["profiles"]=Value::Array(records);
+        }
+    }
+    timer.record("profiles");
     if let Some((mut trace, other)) =
         super::reopen::solve(Domain::Full, job, plan, trial / plans.len(), batch.target())
     {
@@ -324,16 +436,173 @@ pub(super) fn evaluate(
                 others.push(c);
             }
         }
-        for c in others {
-            batch.submit(c.and_then(&mut validate));
+        for values in others.into_iter().chain([other]){
+            match values {
+                Ok(candidates)=>for c in candidates {batch.submit(validate(c));},
+                Err(reason)=>batch.submit(Err(reason)),
+            }
         }
-        batch.submit(other.and_then(&mut validate));
         trace["baseline"] = serde_json::json!(previous.is_some());
         trace["improved"] = serde_json::json!(batch
             .leader()
             .is_some_and(|v| Some(&v.metrics) != previous.as_ref()));
         adaptive.get_or_insert_with(|| serde_json::json!({}))["joint"] = trace;
     }
+    timer.record("joint");
+    if let Some((trace,offers))=super::neighborhood::explore(job,plan,trial/plans.len(),batch.leader()) {
+        for candidate in offers {batch.submit(validate(candidate));}
+        adaptive.get_or_insert_with(||serde_json::json!({}))["repack"]=trace;
+    }
+    timer.record("neighborhood");
+    if super::population::enabled(job,plan) {
+        let round=trial/plans.len();
+        let (trace,offspring)=super::population::explore(job,plan,round,branch,batch.growth_seed());
+        for v in offspring {batch.submit(validate(v));}
+        adaptive.get_or_insert_with(||serde_json::json!({}))["evolution"]=trace;
+    }
+    timer.record("population");
+    if let Some((mut trace, alternatives))=super::assembly::explore(job,plan,trial/plans.len(),batch.leader()){
+        let mut admitted=0;
+        for proposal in alternatives{
+            let checked=validate(proposal);
+            admitted+=usize::from(checked.is_ok());
+            batch.submit(checked);
+        }
+        trace["admitted"]=serde_json::json!(admitted);
+        adaptive.get_or_insert_with(||serde_json::json!({}))["assembly"]=trace;
+    }
+    timer.record("assembly");
+    let mut explored=0;
+    let mut admitted=0;
+    let mut represented=std::collections::BTreeSet::new();
+    let mut surveys=Vec::new();
+    let mut routes=Vec::new();
+    let mut frontier=crate::synthesis::parallel::Refinements::default();
+    for phase in 0..=1{
+        let proposals=if phase==0{
+            crate::synthesis::parallel::offers(job,plan,trial/plans.len(),&mut surveys)
+        }else{frontier.expand(job,explored)};
+        for (family,cfg) in proposals{
+            if represented.contains(&family) {continue;}
+            explored+=1;
+            let position=&cfg.floor["parallel_rows"]["nesting"];
+            let mut record=serde_json::json!({"family":family});
+            if !position.is_null(){
+                record["phase"]=serde_json::json!(phase);
+                record["placement"]=position.clone();
+                let input=&cfg.floor["parallel_rows"];
+                record["form"]=serde_json::json!({"paired_feeds":input["dual_side_feed"],
+                    "inset":input["reverse"], "capacity_reserve_percent":input["capacity_reserve_percent"],
+                    "through":input.get("through").and_then(Value::as_str).unwrap_or("independent"),
+                    "paired_return":input.get("paired_return").is_some_and(|v|v==true),
+                    "power":cfg.power});
+                record["extent"]=position["extent"].clone();
+            }
+            let v=match attempt(&cfg,plan,0).and_then(&mut validate) {
+                Ok(v)=>v,
+                Err(reason)=>{
+                    if !position.is_null(){frontier.record(&cfg,None);}
+                    record["rejection"]=Value::String(reason);
+                    routes.push(record);
+                    continue;
+                }
+            };
+            for key in ["area","width","height","routing_tiles","belt_tiles","pipe_tiles","pipe_turns","belt_turns","turns","alignment","belt_backtrack","non_routing_occupancy","cost_index","beacon_periodic_links","beacon_periodic_sites","longest_periodic_run","beacons","underground_pairs","poles","largest_void","empty_tiles"]{
+                record[key]=v.metrics[key].clone();
+            }
+            if !position.is_null(){frontier.record(&cfg,Some(&v.metrics));}
+            if let Some(details)=v.metrics.get("parallel"){
+                record["physical"]=details.clone();
+            }
+            routes.push(record);
+            if !selection::supply_deficit(&v.metrics) {
+                represented.insert(family);
+            }
+            admitted+=1;
+            batch.submit(Ok(v));
+        }
+    }
+    if explored>0 || !surveys.is_empty(){
+        adaptive.get_or_insert_with(||serde_json::json!({}))["parallel_rows"]=
+            serde_json::json!({"explored":explored,"admitted":admitted,"families":represented.len(),
+                "surveys":surveys,"routes":routes});
+    }
+    timer.record("parallel_rows");
+
+    let mut cuts=Vec::new();
+    let mut remaining=job.joint_search_steps.unwrap_or(12);
+    let mut expanded=Vec::new();
+    while remaining>0 && super::population::active(job) {
+        let Some((replay,metrics))=batch.compaction_parent(&expanded) else {break;};
+        expanded.push(placement_key(replay));
+        // A cut with no completed routes still consumed one probe batch.
+        let width=remaining.min(if replay["floor"]["paired_feeds"]==true {2} else {4});
+        let (report,children)=super::reopen::shrink(job,plan,trial/plans.len(),replay,metrics,width);
+        let routed=report["routed"].as_u64().unwrap_or_default() as usize;
+        remaining=remaining.saturating_sub(if routed==0 {width}else{routed});
+        cuts.push(report);
+        for child in children {batch.submit(validate(child));}
+    }
+    if !cuts.is_empty(){
+        adaptive.get_or_insert_with(||serde_json::json!({}))["adjacent_envelopes"]=serde_json::Value::Array(cuts);
+    }
+    timer.record("compaction");
+    if let Some((cfg,mut trace))=batch.leader().and_then(|v|redispatch(job,plan,v)){
+        let proposal=attempt(&cfg,plan,0).and_then(&mut validate);
+        match &proposal{
+            Ok(v)=>{
+                trace["area"]=v.metrics["area"].clone();
+                trace["wiring"]=v.metrics["routing_tiles"].clone();
+                trace["diagonal_wires"]=v.metrics["diagonal_wires"].clone();
+            }
+            Err(reason)=>trace["reason"]=serde_json::json!(reason),
+        }
+        batch.submit(proposal);
+        adaptive.get_or_insert_with(||serde_json::json!({}))["redistribution"]=trace;
+    }
+    timer.record("redistribution");
+    let routes=batch.leader().map(|lead|super::transport::alternatives(job,plan,lead,trial/plans.len())).unwrap_or_default();
+    let mut rerouted=vec![];
+    for cfg in routes {
+        let mut trace=serde_json::json!({"early_bend":cfg.allocation.get("early_bend"),
+            "bend_price":cfg.allocation.get("bend_price"),"balance":cfg.floor.get("rebalance")});
+        let proposal=attempt(&cfg,plan,0).and_then(&mut validate);
+        match &proposal {
+            Ok(v)=>{
+                for key in ["area","routing_tiles","diagonal_wires","belt_backtrack"]{
+                    trace[key]=v.metrics[key].clone();
+                }
+            }
+            Err(reason)=>trace["reason"]=serde_json::json!(reason),
+        }
+        rerouted.push(trace);
+        batch.submit(proposal);
+    }
+    let terminals=batch.leader().map(|p|super::transport::terminals(job,plan,p)).unwrap_or_default();
+    for settings in terminals{
+        let mut trace=serde_json::json!({"movable_inputs":settings.allocation.contains_key("movable_inputs"),
+            "inventory_contacts":settings.allocation.contains_key("inventory_contacts")});
+        let proposal=attempt(&settings,plan,0).and_then(&mut validate);
+        match &proposal {
+            Ok(c)=>{
+                for key in ["area","routing_tiles","equipment_gaps","input_belts","belt_backtrack","underground_pairs",
+                    "beacons","beacon_irregularity","beacons_in_rows","beacon_periodic_sites","turns"]{
+                    trace[key]=c.metrics[key].clone();
+                }
+            }
+            Err(reason)=>trace["reason"]=serde_json::json!(reason),
+        }
+        rerouted.push(trace);
+        batch.submit(proposal);
+    }
+    if let Some((trace,children))=batch.leader().and_then(|v|super::reopen::distribute(job,plan,v,trial/plans.len())){
+        for v in children {batch.submit(validate(v));}
+        adaptive.get_or_insert_with(||serde_json::json!({}))["supply_layouts"]=trace;
+    }
+    if !rerouted.is_empty() {
+        adaptive.get_or_insert_with(||serde_json::json!({}))["routing"]=Value::Array(rerouted);
+    }
+    timer.record("routing");
     // Some floor builders apply the size target before they can route anything.
     // Reopen those placements without changing the production or equipment plan.
     if super::limits::active(job)
@@ -348,7 +617,7 @@ pub(super) fn evaluate(
             if !both && keep.is_some() {
                 continue;
             }
-            let other = super::limits::fallback(job, plan, round, keep);
+            let other = super::limits::fallback(job, plan, round, keep).and_then(&mut validate);
             if let Err(e) = &other {
                 last = Some(e.clone());
             }
@@ -371,6 +640,13 @@ pub(super) fn evaluate(
             }
         }
     }
+    timer.record("fallback");
+    // A different tap can change a whole collector. Compare complete routes
+    // after recording the parent moves so a tie cannot erase their descendants.
+    for proposal in super::lines::perimeter_taps(job, plan, trial / plans.len()) {
+        batch.submit(attempt(&proposal, plan, 0).and_then(&mut validate));
+    }
+    timer.record("perimeter_taps");
     let (result, peers, cached) = batch.finish();
     (
         Outcome {
@@ -382,6 +658,34 @@ pub(super) fn evaluate(
         },
         cached,
     )
+}
+
+/// A saturated outlet couples the allocation of intermediate producers to
+/// routing and beacon coverage.
+fn redispatch(job:&Job,plan:&Plan,parent:&Candidate)->Option<(Job,Value)> {
+    if job.joint_search_steps==Some(0) || job.platform() || job.recycle_overflow
+        || !job.floor.is_empty() || !job.allocation.is_empty() || !job.design.is_empty()
+        || !job.layout_search.is_empty() || parent.replay["design"]["shared"]!=true
+        || plan.processes.len()<2 || crate::catalog::data().heating.contains(&plan.surface)
+    {return None;}
+    let saturated=parent.replay["floor"]["assignment"].is_object() &&
+        plan.outputs_s.iter().any(|(item,rate)|{
+            let db=crate::catalog::data();
+            if db.is_fluid(item){return false;}
+            let n=parent.b.ports.iter().filter(|(_,k,out)|*out && k==item).count();
+            n>0 && *rate+crate::plan::EPS>=plan.belts.output.rate(db,item)*n as f64
+        });
+    if !saturated {return None;}
+    let mut cfg=resolve(job,&parent.replay).ok()?;
+    let previous=cfg.floor.get("rebalance").and_then(Value::as_f64).unwrap_or(0.);
+    // A controller that switches recipes also changes the load on each
+    // connected branch. Its requested rates are not a fixed dispatch.
+    if previous==0. && parent.b.entities.iter().any(|e|e.attrs["control_behavior"]["set_recipe"]==true){
+        return None;
+    }
+    let next=if previous>0.{0.}else{crate::placement::LOAD_ALLOWANCE};
+    cfg.floor.insert("rebalance".into(),serde_json::json!(next));
+    Some((cfg,serde_json::json!({"previous":previous,"allowance":next,"saturated":saturated})))
 }
 
 /// Keep the geometry only while a proposal may inspect it. Scores carry
@@ -397,7 +701,7 @@ struct Offers<'a> {
 }
 
 impl Score {
-    fn capture(v: &Candidate, fingerprint: u64) -> Answer<Self> {
+    pub(super) fn capture(v: &Candidate, fingerprint: u64) -> Answer<Self> {
         let mut metrics = v.metrics.clone();
         if let Some(obj) = metrics.as_object_mut() {
             obj.retain(|_, v| v.is_number());
@@ -417,7 +721,52 @@ impl Score {
     }
 }
 
+pub(super) fn placement_key(replay:&Value)->Value{
+    let mut key=replay.clone();
+    if let Some(floor)=key["floor"].as_object_mut(){floor.remove("pickup_routes");}
+    if let Some(options)=key["allocation"].as_object_mut() {
+        for name in ["inlet_run","movable_inputs","inventory_contacts"]{
+            options.remove(name);
+        }
+    }
+    key
+}
+
 impl<'a> Offers<'a> {
+    /// Search peers remain eligible after a plateau. All inlet policies of
+    /// one placement share a neighborhood and consume a single expansion.
+    fn compaction_parent(&self, expanded:&[Value])->Option<(&Value,&Value)>{
+        let parents=self.candidates.iter().map(|(v,_)|(&v.replay,&v.metrics))
+            .chain(self.peers.iter().map(|v|(&v.replay,&v.metrics)))
+            .filter(|(replay,_)| {
+                let assignment=&replay["floor"]["assignment"];
+                replay["design"]["shared"]==true && (assignment["free"]==true ||
+                    (assignment["free"]==false && !self.job.recycle_overflow && self.job.beacons))
+                    && assignment["sites"].as_array().is_some_and(|s|!s.is_empty())
+                    && (expanded.is_empty() || !expanded.contains(&placement_key(replay)))
+            }).collect::<Vec<_>>();
+        // A cut grows from the size of the assigned floor. Trimming and
+        // beacon placement only determine the final footprint after routing.
+        let area_first = self.job.optimize.first().map_or(self.job.objective == "area",
+            |v| v == "area" || v.get("area").is_some());
+        let mut parents = parents;
+        if parents.iter().any(|(r,_)|r["floor"]["assignment"]["free"]==true){
+            parents.retain(|(r,_)|r["floor"]["assignment"]["free"]==true);
+        }
+        if area_first && !expanded.is_empty() {
+            let extent=|p:&(&Value,&Value)|{
+                let size=&p.0["floor"]["assignment"]["size"];
+                size[0].as_u64().zip(size[1].as_u64()).map(|(w,h)|w.saturating_sub(2)*h)
+            };
+            if let Some(minimum)=parents.iter().filter_map(extent).min(){
+                parents.retain(|p|extent(p)==Some(minimum));
+            }
+        }
+        let metrics=parents.iter().map(|p|p.1).collect::<Vec<_>>();
+        let chosen=selection::select_parent(self.job,&metrics).ok()??;
+        Some(parents[chosen])
+    }
+
     fn new(job: &'a Job, trial: usize) -> Self {
         Self {
             job,
@@ -432,6 +781,22 @@ impl<'a> Offers<'a> {
 
     fn leader(&self) -> Option<&Candidate> {
         self.candidates.get(self.incumbent).map(|(v, _)| v)
+    }
+
+    /// The final area tolerance applies after shrinking. Within a set of
+    /// independent floors start the next assignment from the tightest frame.
+    fn growth_seed(&self) -> Option<&Candidate> {
+        let selected=self.leader()?;
+        if !self.job.optimize.first().is_some_and(|k|k.get("area").is_some())
+            || selected.replay["floor"]["assignment"]["free"]!=true {
+            return Some(selected);
+        }
+        self.candidates.iter().map(|(candidate,_)|candidate).filter(|v|
+            v.replay["floor"]["assignment"]["free"]==true
+            && !selection::supply_deficit(&v.metrics)
+            && super::limits::penalty(self.job,&v.metrics).0==0.)
+            .min_by_key(|v|(v.metrics["area"].as_u64(),v.metrics["routing_tiles"].as_u64()))
+            .or(Some(selected))
     }
 
     // An admitted near miss must leave the same search branches open
@@ -463,7 +828,7 @@ impl<'a> Offers<'a> {
             .iter()
             .map(|(v, _)| &v.metrics)
             .collect::<Vec<_>>();
-        match selection::select_metrics(self.job, &metrics) {
+        match selection::select_parent(self.job, &metrics) {
             Ok(Some(i)) => self.incumbent = i,
             Err(e) => {
                 self.candidates.pop();
@@ -475,7 +840,7 @@ impl<'a> Offers<'a> {
         if !selection::needs_peers(self.job) {
             let loser = self.candidates.swap_remove(1 - self.incumbent);
             self.incumbent = 0;
-            if !cfg!(target_arch = "wasm32") {
+            if !cfg!(target_arch = "wasm32") || super::population::active(self.job) {
                 self.keep(loser);
             }
         }
@@ -513,6 +878,28 @@ mod tests {
     use super::*;
     use crate::{board::P, search::Search};
     use serde_json::json;
+
+    #[test]
+    fn a_plateau_expands_distinct_assignments_before_repeating_an_inlet_choice() {
+        let job=Job::parse(r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"],"optimize":["area"]}"#).unwrap();
+        let base=attempt(&job,&crate::plan::for_layout(&job).unwrap(),0).unwrap().metrics;
+        let mut batch=Offers::new(&job,0);
+        for (id,(x,inlet)) in [(1,0),(1,1),(2,1)].into_iter().enumerate() {
+            batch.peers.push(Score{
+                task_id:None,trial:0,fingerprint:id as u64,
+                metrics:base.clone(),
+                replay:json!({"design":{"shared":true},"allocation":{"inlet_run":inlet},
+                    "floor":{"assignment":{"free":true,"sites":[[0,0,x,0]]}}})
+            });
+        }
+        let mut expanded=vec![];
+        for x in [1,2] {
+            let (replay,_)=batch.compaction_parent(&expanded).unwrap();
+            assert_eq!(replay["floor"]["assignment"]["sites"][0][2],x);
+            expanded.push(placement_key(replay));
+        }
+        assert!(batch.compaction_parent(&expanded).is_none());
+    }
 
     #[test]
     fn a_tighter_cutoff_can_promote_a_peer_of_the_same_trial() {

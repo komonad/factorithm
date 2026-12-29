@@ -52,11 +52,10 @@ fn multiplier(db: &Catalog, grade: Grade) -> Q {
 impl Job {
     /// None leaves spare slots available to the machine's sizing policy.
     pub(crate) fn speed_override(&self, recipe: &str) -> Option<usize> {
-        if self.machine_modules {
-            self.speed_modules.get(recipe).copied()
-        } else {
-            Some(0)
+        if !self.machine_modules {
+            return Some(0);
         }
+        self.speed_modules.get(recipe).copied().or((!self.fill_machine_slots).then_some(0))
     }
 
     /// Reserve an explicit speed count before enumerating productivity.
@@ -271,7 +270,7 @@ impl<'a> Scope<'a> {
             let prod = domain
                 .and_then(|m| m[machine].last().copied())
                 .or_else(|| job.productivity_modules.get(name).copied())
-                .unwrap_or(max);
+                .unwrap_or(if job.fill_machine_slots { max } else { 0 });
             if prod > max {
                 return Err(format!(
                     "{machine} 执行 {name} 时最多可安装 {max} 个产能插件"
@@ -330,7 +329,7 @@ impl<'a> Scope<'a> {
         let mut all = Vec::new();
         for &machine in &options {
             let max = self.job.max_prod(recipe, machine).unwrap();
-            let pinned = !automatic || self.job.productivity_modules.contains_key(recipe);
+            let pinned = !automatic || !self.job.fill_machine_slots || self.job.productivity_modules.contains_key(recipe);
             for prod in 0..=max {
                 let legal =
                     domain.map_or(!pinned || prod == base.prod, |m| m[machine].contains(&prod));

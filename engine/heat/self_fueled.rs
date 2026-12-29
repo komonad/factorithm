@@ -25,8 +25,11 @@ fn filters(fuel: &str) -> Value {
     json!([{"index":1,"name":fuel,"quality":"normal","comparator":"="}])
 }
 
-fn requests(fuel: &str, seed: u32) -> Answer<Value> {
-    let size = stack_size(fuel)?;
+pub(crate) fn requests(fuel: &str, seed: u32) -> Answer<Value> {
+    let db = data();
+    let size = db.inventory_stack(fuel)
+        .filter(|&n| n > 0 && db.thermal.fuels.contains_key(fuel))
+        .ok_or("缺少供热燃料的堆叠上限")? as u32;
     if seed > 2 * size {
         return Err(format!("供热塔最多预置 {} 件 {fuel}", 2 * size));
     }
@@ -52,6 +55,7 @@ pub(crate) fn install(
     if b.get(hand).is_some() || crate::board::square(center, 3).any(|p| b.get(p).is_some()) {
         return Err(format!("供热塔或供料机械臂重叠 {center:?}"));
     }
+    stack_size(fuel)?;
     let mut attrs = json!({"control_behavior":sensor()});
     let seed_items = requests(fuel, seed)?;
     if seed > 0 {
@@ -69,7 +73,7 @@ pub(crate) fn install(
     Ok(())
 }
 
-fn seed_count(items: &Value, fuel: &str) -> Answer<u32> {
+pub(crate) fn seed_count(items: &Value, fuel: &str) -> Answer<u32> {
     if items.is_null() {
         return Ok(0);
     }

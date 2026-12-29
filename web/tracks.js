@@ -40,7 +40,7 @@ export function tunnelVisible({ fluid }, { layer, pipeLinks, beltLinks }) {
     : beltLinks && (layer === "all" || layer === "belts");
 }
 
-export function drawTunnel(g, path, z, traced, overview) {
+export function drawTunnel(g, path, z, traced, overview, colors) {
   const { x, y, angle, length, fluid } = path;
   const period = length / Math.max(1, Math.round(length / Math.max(6 / z, 0.76)));
   const pen = Math.min(0.16, Math.max(0.023, (traced ? 1.45 : 0.92) / z));
@@ -49,7 +49,7 @@ export function drawTunnel(g, path, z, traced, overview) {
   g.rotate(angle);
   g.setLineDash([period * 0.61, period * 0.39]);
   if (fluid) {
-    g.strokeStyle = traced ? "#145cd4" : "#248abac4";
+    g.strokeStyle = traced ? "#145cd4" : colors?.get(path.start.flow[0])?.[1] || "#248abac4";
     g.lineWidth = Math.min(0.34, Math.max(0.06, pen * 1.7));
     g.beginPath();
     g.moveTo(0, 0);
@@ -136,7 +136,8 @@ function contacts(plan) {
   const sockets = [];
   const byTile = new Map();
   const mouths = new Map();
-  function add(x, y, d, item, inlet) {
+  const relay = plan.bidirectional_ports && new Set(plan.bidirectional_ports);
+  function add(x, y, d, item, inlet, port) {
     const i = d / 4;
     const [u, v] = vectors[i];
     const e = plan.get(x, y);
@@ -152,10 +153,11 @@ function contacts(plan) {
         const key = [px, py, item].join(",");
         const opposite = mouths.get(key);
         if (opposite?.i === back) {
+          if (opposite.inlet === inlet && relay && (!relay.has(port) || !relay.has(opposite.port))) return;
           const sign = opposite.inlet === inlet ? 0 : inlet ? -1 : 1;
           sockets.push({ e, host, px, py, u, v, item, sign, direct: true });
           mouths.delete(key);
-        } else mouths.set(key, { i, inlet });
+        } else mouths.set(key, { i, inlet, port });
         return;
       }
       if (e.family !== "pipe" && e.mark[5] !== "ee-infinity-pipe") return;
@@ -172,7 +174,7 @@ function contacts(plan) {
     byTile.get(e).add(back);
     sockets.push({ e, host, item, px: x - 0.5 * u, py: y - 0.5 * v, u, v, sign });
   }
-  for (const port of plan.fluid_ports || []) add(...port);
+  for (const [i, [x, y, d, item, inlet]] of (plan.fluid_ports || []).entries()) add(x, y, d, item, inlet, i);
   for (const port of plan.heat_ports || []) add(...port);
   return { sockets, byTile };
 }
@@ -218,6 +220,31 @@ function pumpPath(plan, e, sockets) {
   return p;
 }
 
+// A box can have several mouths. Only the faces with an actual connection
+// participate in a path. A direct junction belongs to both adjacent hosts.
+export function fluidBoxes(plan, sockets) {
+  if (!plan.fluid_boxes?.length) return [];
+  const key = (x, y, item) => [x, y, item].join(",");
+  const live = new Map(sockets.filter(s => s.item).map(s => [key(s.px, s.py, s.item), s]));
+  const boxes = [];
+  for (const group of plan.fluid_boxes) {
+    const used = [];
+    for (const index of group) {
+      const port = plan.fluid_ports[index];
+      if (!port) continue;
+      const [x, y, d, item] = port;
+      const [u, v] = vectors[d / 4];
+      const face = live.get(key(x - 0.5 * u, y - 0.5 * v, item));
+      if (face) used.push(face);
+    }
+    if (used.length > 1) {
+      boxes.push(used);
+      for (const s of used) s.shared = true;
+    }
+  }
+  return boxes;
+}
+
 export function buildTracks(plan) {
   const tracks = [];
   const { sockets, byTile } = contacts(plan);
@@ -236,7 +263,7 @@ export function buildTracks(plan) {
       if (w === 1 && h === 1) tracks.push({ e, p: pipePath(plan, e, x, y, byTile.get(e)) });
     }
   }
-  return { tracks, sockets };
+  return { tracks, sockets, boxes: fluidBoxes(plan, sockets) };
 }
 
 const tones = {
@@ -252,13 +279,14 @@ function stroke(g, path, color, width) {
   g.stroke(path);
 }
 
-function groupStrokes(plan, filter, active, scale, overview) {
-  if (plan.tracksFor !== filter) {
+function groupStrokes(plan, filter, active, scale, overview, colors) {
+  if (plan.tracksFor !== filter || plan.trackColors !== colors) {
     const paths = new Map();
     for (const { e, p, arrows } of plan.tracks) {
       const type = overview && e.family === "belt" && e.mark[8] ? "underground" : e.family;
-      const key = (active(e) ? "+" : "-") + type;
-      if (!paths.has(key)) paths.set(key, { body: new Path2D(), flow: new Path2D() });
+      const color = type === "pipe" && colors?.get(e.flow[0]);
+      const key = (active(e) ? "+" : "-") + type + (color ? e.flow[0] : "");
+      if (!paths.has(key)) paths.set(key, { body: new Path2D(), flow: new Path2D(), type, color });
       const { body, flow } = paths.get(key);
       body.addPath(p);
       if (!arrows || !scale || key[0] !== "+") continue;
@@ -269,6 +297,7 @@ function groupStrokes(plan, filter, active, scale, overview) {
         flow.lineTo(x - h * u - scale * v, y - h * v + scale * u);
       }
     }
+    plan.trackColors = colors;
     plan.tracksFor = filter;
     plan.paths = paths;
   }
@@ -291,20 +320,20 @@ export function drawTracks(g, plan, z, options, active, overview = false) {
     active,
     scale,
     overview,
+    options.fluidColors,
   );
   g.lineJoin = "round";
-  for (const [id, { body, flow }] of paths) {
-    const type = id.slice(1);
+  for (const [id, { body, flow, type, color }] of paths) {
     const belt = type === "belt" || type === "underground";
     const highlight = id[0] === "+" && options.trace;
     g.globalAlpha = id[0] === "+" ? 1 : 0.14;
     g.lineCap = belt ? "butt" : "round";
     if (overview) {
-      const fill = highlight ? tones.trace[0] : overviewTones[type];
+      const fill = highlight ? tones.trace[0] : color?.[0] || overviewTones[type];
       stroke(g, body, fill, belt ? 0.74 : type === "heat" ? 0.36 : 0.76);
       continue;
     }
-    const [fill, ink] = tones[highlight ? "trace" : type];
+    const [fill, ink] = highlight ? tones.trace : color || tones[type];
     stroke(g, body, fill, belt ? 0.78 : type === "heat" ? 0.26 : 0.48);
     if (belt && scale) {
       g.lineCap = "round";
@@ -327,14 +356,33 @@ export function drawSockets(g, plan, z, options, active) {
   if (z < 3.5) return;
   g.save();
   g.lineCap = "butt";
-  for (const { e, host, px, py, u, v, sign, item, direct } of plan.sockets) {
+  if (options.layer === "pipes" && plan.boxes?.length) {
+    g.save();
+    g.setLineDash([0.17, 0.13]);
+    g.lineWidth = Math.max(0.095, 1.3 / z);
+    for (const box of plan.boxes) {
+      const first = box[0];
+      const paint = options.fluidColors?.get(first.item) || tones.pipe;
+      g.strokeStyle = options.trace === first.item ? tones.trace[1] : paint[1];
+      g.globalAlpha = options.trace && options.trace !== first.item ? 0.14 : 0.85;
+      g.beginPath();
+      for (const face of box.slice(1)) {
+        g.moveTo(first.px, first.py);
+        g.lineTo(face.px, face.py);
+      }
+      g.stroke();
+    }
+    g.restore();
+  }
+  for (const { e, host, px, py, u, v, sign, item, direct, shared } of plan.sockets) {
     const match = options.trace ? item === options.trace : active(e) || active(host);
     g.globalAlpha = match ? 1 : 0.16;
     g.save();
     g.translate(px, py);
     g.rotate(Math.atan2(v, u));
-    const arrow = z >= 10 && sign;
-    g.strokeStyle = match && options.trace ? tones.trace[1] : item ? tones.pipe[1] : tones.heat[1];
+    const arrow = z >= 10 && sign && !(shared && options.layer === "pipes");
+    const paint = item ? options.fluidColors?.get(item) || tones.pipe : tones.heat;
+    g.strokeStyle = match && options.trace ? tones.trace[1] : paint[1];
     if (direct) {
       const edge = g.strokeStyle;
       g.beginPath();
@@ -342,7 +390,7 @@ export function drawSockets(g, plan, z, options, active) {
       g.lineTo(connectorDepth, 0);
       g.lineWidth = 0.51;
       g.stroke();
-      g.strokeStyle = match && options.trace ? tones.trace[0] : tones.pipe[0];
+      g.strokeStyle = match && options.trace ? tones.trace[0] : paint[0];
       g.lineWidth = 0.32;
       g.stroke();
       g.strokeStyle = edge;
@@ -370,10 +418,11 @@ export function drawSockets(g, plan, z, options, active) {
   g.restore();
 }
 
-export function drawJunction(g, e, selected, z) {
+export function drawJunction(g, e, selected, z, colors) {
   const [x, y, w, h, , name, , , end] = e.mark;
   if (name === "pipe" || name === "heat-pipe" || name.endsWith("transport-belt")) return;
-  const [fill, ink] = tones[selected ? "trace" : e.family];
+  const color = e.family === "pipe" && colors?.get(e.flow[0]);
+  const [fill, ink] = selected ? tones.trace : color || tones[e.family];
   g.save();
   g.translate(x, y);
   g.rotate(((direction(e.mark) - 1) * Math.PI) / 2);

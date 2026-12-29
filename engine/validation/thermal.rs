@@ -51,7 +51,7 @@ fn fuel_inlet(b: &Board, mut p: P, left: i32) -> Result<&Entity> {
         .ok_or_else(|| format!("供热塔缺少燃料入口 {p:?}"))
 }
 
-fn supply(b: &Board, tower: &Entity, left: i32, target: i64) -> Result<(String, P, bool)> {
+fn supply(b: &Board, tower: &Entity, left: i32, target: i64) -> Result<(String, P, bool, u32)> {
     let p = tower.pos;
     let signal = json!({"type":"virtual","name":"signal-T"});
     let control = &tower.attrs["control_behavior"];
@@ -99,17 +99,24 @@ fn supply(b: &Board, tower: &Entity, left: i32, target: i64) -> Result<(String, 
         {
             return Err(format!("供热塔温控回路错误 {p:?}"));
         }
-        return Ok((fuel.to_owned(), source.pos, pickup == source.pos));
+        let seed = crate::heat::self_fueled::seed_count(&tower.attrs["items"], fuel)?;
+        let adapter = pickup == source.pos.step(E, 1)
+            && b.get(pickup).is_some_and(|e| {
+                e.d == E && BeltTier::by_name(&e.name).is_some_and(|tier| e.name == tier.ground)
+            });
+        if seed > 0 && !adapter {
+            return Err(format!("点火塔缺少直连燃料带 {p:?}"));
+        }
+        return Ok((fuel.to_owned(), source.pos, pickup == source.pos, seed));
     }
     Err(format!("供热塔缺少供料臂 {p:?}"))
 }
 
 pub(super) fn check(b: &Board) -> Result<(Value, u64)> {
     if b.entities.iter().any(|e| {
-        (e.name == TOWER && !e.attrs["items"].is_null())
-            || (e.name == "burner-inserter"
-                && e.attrs["filters"][0]["name"].is_string()
-                && b.get(e.pos.step(e.d, -1)).is_some_and(|v| v.name == TOWER))
+        e.name == "burner-inserter"
+            && e.attrs["filters"][0]["name"].is_string()
+            && b.get(e.pos.step(e.d, -1)).is_some_and(|v| v.name == TOWER)
     }) {
         let record = crate::heat::self_fueled::inspect(b)?;
         let startup = super::integer(&record["estimated_startup_s"])?;
@@ -207,14 +214,20 @@ pub(super) fn check(b: &Board) -> Result<(Value, u64)> {
     let mut fuels = BTreeSet::new();
     let mut inlets = BTreeSet::new();
     let mut direct = 0;
+    let mut ignition = Vec::new();
+    let mut seed = 0u64;
     for e in towers.values() {
-        let (fuel, source, starts) = supply(b, e, left, target)?;
+        let (fuel, source, starts, count) = supply(b, e, left, target)?;
+        seed += u64::from(count);
+        ignition.push(json!({"x":e.pos.0,"y":e.pos.1,"count":count}));
         fuels.insert(fuel);
         inlets.insert(source.1);
         direct += usize::from(starts);
     }
-    if direct == 0 || inlets.last().unwrap() - inlets.first().unwrap() + 1 != inlets.len() as i32 {
-        return Err("供热燃料缺少直接点火入口或同类入口不相邻".into());
+    if (direct == 0 && seed == 0)
+        || inlets.last().unwrap() - inlets.first().unwrap() + 1 != inlets.len() as i32
+    {
+        return Err("供热燃料缺少点火入口或同类入口不相邻".into());
     }
     if fuels.len() != 1 {
         return Err("多个供热塔的燃料种类不一致".into());
@@ -222,13 +235,18 @@ pub(super) fn check(b: &Board) -> Result<(Value, u64)> {
     let fuel = fuels.into_iter().next().unwrap();
     let joules = t.fuels[&fuel];
     let heat = joules * t.effectivity;
-    let record = json!({
+    let mut record = json!({
         "consumers":consumers,"watts":watts,"capacity_watts":capacity,"sources":towers.len(),
         "pipes":pipes.len(),"longest_path":longest,"setpoint_c":target,"fuel":fuel,"fuel_joules":joules,
         "heat_joules":heat,"tower_capacity":t.tower_capacity,"pipe_capacity":t.pipe_capacity,
         "freezing_c":t.freezing,"fuel_per_s":watts/heat,
         "heat_capacity":towers.len() as f64*t.tower_capacity+pipes.len() as f64*t.pipe_capacity
     });
+    if seed > 0 {
+        record["belt_start"] = json!(true);
+        record["seed"] = json!(seed);
+        record["ignition"] = json!(ignition);
+    }
     Ok((record, seconds))
 }
 
@@ -259,7 +277,7 @@ pub(super) fn verify(
             return Err(format!("供热实测与蓝图参数不一致 · {key}"));
         }
     }
-    if expected["self_fueled"] == true {
+    if expected["self_fueled"] == true || expected["belt_start"] == true {
         super::supply::verify(h)?;
     }
     let freezing = num(&expected["freezing_c"])?;
@@ -335,6 +353,35 @@ mod tests {
             broken.entities[bridge].name = "pipe".into();
             assert!(check(&broken).is_err());
         });
+    }
+
+    #[test]
+    fn a_frozen_pickup_needs_a_valid_preloaded_tower() -> Result<()> {
+        let mut b = Board::default();
+        b.port(P(0, 2), "solid-fuel", false)?;
+        b.belt(P(1, 2), E)?;
+        let tower = b.add(TOWER, P(4, 2), N, json!({
+            "control_behavior":{"read_temperature":true,"temperature_signal":{"type":"virtual","name":"signal-T"}}
+        }))?;
+        let arm = b.add("burner-inserter", P(2, 2), W, json!({}))?;
+        b.wire(tower, arm, 1);
+        b.add(HEAT, P(4, 0), N, json!({}))?;
+        for x in 1..4 {
+            b.add(HEAT, P(x, 0), N, json!({}))?;
+        }
+        b.add(HEAT, P(1, 1), N, json!({}))?;
+        for (i, e) in b.entities.iter_mut().enumerate() {
+            e.attrs["entity_number"] = json!(i + 1);
+        }
+        crate::heat::finish(&mut b)?;
+        assert!(check(&b).is_err());
+        b.entities[tower].attrs["items"] = crate::heat::self_fueled::requests("solid-fuel", 12)?;
+        let (data, _) = check(&b)?;
+        assert_eq!(data["belt_start"], true);
+        assert_eq!(data["seed"], 12);
+        b.entities[tower].attrs["items"][0]["id"]["name"] = json!("coal");
+        assert!(check(&b).is_err());
+        Ok(())
     }
 
     #[test]

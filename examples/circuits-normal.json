@@ -1,7 +1,18 @@
 {
-  "per_min": {"advanced-circuit": 1440, "processing-unit": 720},
-  "quality": {"machines": "normal", "beacons": "normal", "modules": "normal", "inserters": "normal"},
-  "constraints": {"minimum_input_belts": true, "construction": "connected"},
+  "per_min": {
+    "advanced-circuit": 1440,
+    "processing-unit": 720
+  },
+  "quality": {
+    "machines": "normal",
+    "beacons": "normal",
+    "modules": "normal",
+    "inserters": "normal"
+  },
+  "constraints": {
+    "minimum_input_belts": true,
+    "construction": "connected"
+  },
   "objective": "area",
   "seed": 49,
   "placement": "adaptive",
@@ -9,5 +20,23 @@
   "keep": 1,
   "period": 1,
   "warmup": 960,
-  "seconds": 3600
+  "seconds": 3600,
+  "belt_stack_size": 4,
+  "inserter_capacity_level": 7,
+  "belts": {
+    "allowed": [
+      "basic",
+      "fast",
+      "express"
+    ],
+    "input": {
+      "tier": "express",
+      "stacked": true
+    },
+    "output": {
+      "tier": "express",
+      "stacked": true
+    }
+  },
+  "utilization": 0.95
 }

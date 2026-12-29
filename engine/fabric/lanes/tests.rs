@@ -136,6 +136,25 @@ fn a_mixed_row_can_draw_from_the_far_end_without_a_splitter() {
 }
 
 #[test]
+fn axial_discharges_steer_a_private_feed_into_a_shared_lane() {
+    let mut draft = with_hands(&[]);
+    let hand = draft.b.add(BULK, P(2, 5), W, json!({})).unwrap();
+    let input = draft.links[0].from.p;
+    let wanted = Lane::deposited(E, draft.links[0].to.d).unwrap();
+    let row = |b: &Board| b.entities[hand].stroke().unwrap().drop.lane(E);
+    assert_ne!(row(&draft.b), wanted);
+    let mut through = alternatives(&draft, 0).into_iter()
+        .find(|d| d.links[0].to.d == E).unwrap();
+    assert_eq!(row(&through.b), wanted);
+    assert_eq!(through.b.entities[hand].attrs["mirror"], true);
+    assert_ne!(row(&draft.b), wanted);
+    route(&mut through.b, through.size, &through.links, 5).unwrap();
+    assert_eq!(through.b.get(input).unwrap().d, E);
+    draft.b.add(BULK, P(4, 6), N, json!({})).unwrap();
+    assert!(Survey::new(&draft).unwrap().steer(0, wanted).is_none());
+}
+
+#[test]
 fn low_rate_does_not_guarantee_a_spare_lane() {
     for draft in [fixture(), with_hands(&[S, N]), with_hands(&[N])] {
         assert!(alternatives(&draft, 0).iter().all(|v| v.links[0].to.d != E));
@@ -332,4 +351,47 @@ fn lane_order_is_free_only_on_an_unobserved_terminal_row() {
     d.b.entities[id].d = N;
     d.b.wire(id, d.b.occ[&P(22, 7)], 1);
     assert!(!can_swap(&d));
+}
+
+#[test]
+fn shared_trunk_can_turn_into_the_only_open_side() {
+    let mut d = fixture();
+    let inlet = d.links[0].to.p;
+    d.b.reserved.extend([inlet.step(S,1),inlet.step(W,1)]);
+    let options = Rules::new(None,false);
+    let candidates = entries::junctions::placements(&d,false,4);
+    assert!(!candidates.is_empty());
+    let mut wired = false;
+    for mut v in candidates {
+        assert_eq!(v.links.len(),3);
+        let trunk=&v.links[2];
+        assert_eq!(trunk.to, Pin::new(inlet,E));
+        for i in 0..2 {
+            let from = d.links[i].to;
+            let to = v.links[i].to;
+            let face=trunk.from.d;
+            assert_eq!(to.p,trunk.from.p);
+            assert_eq!(Lane::deposited(E,from.d),Lane::deposited(face,to.d));
+        }
+        if solve(&mut v.b,v.size,&v.links,0,&BTreeMap::new(),Some(&options)).is_ok(){
+            v.b.check_belt_spans().unwrap();
+            assert!(v.b.feeds_belt(inlet.step(N,1),S));
+            wired=true;
+        }
+    }
+    assert!(wired);
+    d.b.reserved.insert(inlet.step(N,1));
+    assert!(entries::junctions::placements(&d,false,4).is_empty());
+}
+
+#[test]
+fn feedback_follows_the_deepest_repeated_failure() {
+    let mut evidence = Failures::default();
+    for _ in 0..8 {
+        evidence.record(Conflict::Access {blocked:P(0,1), endpoint:P(0,2)}, "start".into());
+    }
+    for x in [1,2,1] {
+        evidence.record(Conflict::Path(vec![P(x,1)]), x.to_string());
+    }
+    assert_eq!(evidence.strongest(),(Conflict::Path(vec![P(1,1)]),"1".into()));
 }

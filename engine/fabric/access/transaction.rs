@@ -2,7 +2,7 @@
 //! against the surviving geometry before committing its replacements.
 use super::*;
 
-fn expense(b: &Board, prices: &Rates) -> f64 {
+pub(super) fn expense(b: &Board, prices: &Rates) -> f64 {
     let mut counts = BTreeMap::new();
     for e in &b.entities {
         if e.name.ends_with("belt") {
@@ -21,7 +21,13 @@ fn expense(b: &Board, prices: &Rates) -> f64 {
 // Edits reserve disjoint sockets and underground intervals. Commit them
 // together so wire indices need remapping only once for the entire board.
 fn revise(b: &Board, edits: &[(Segment, Edit)], set: &Contacts, prices: &Rates) -> Option<Board> {
-    let mut next = b.clone();
+    let next=rebuild(b,edits,set)?;
+    (expense(&next, prices) <= expense(b, prices) + 1e-6).then_some(next)
+}
+
+/// The owner of a pending obstruction installs it before checking spans.
+pub(super) fn replace_runs(b:&Board,edits:&[(Segment,Edit)],set:&Contacts)->Option<Board>{
+    let mut next=b.clone();
     let mut removed = BTreeSet::new();
     for (run, _) in edits {
         if Segment::trace(b, set, run.start)?.freed != run.freed {
@@ -38,11 +44,16 @@ fn revise(b: &Board, edits: &[(Segment, Edit)], set: &Contacts, prices: &Rates) 
     for (run, edit) in edits {
         install(&mut next, run, edit)?;
     }
+    Some(next)
+}
+
+pub(super) fn rebuild(b: &Board, edits: &[(Segment, Edit)], set: &Contacts) -> Option<Board> {
+    let mut next=replace_runs(b,edits,set)?;
     // A crossing can lose its last obstruction when a neighboring path
     // retracts. A fixed contact or new side feed makes that edit unsafe.
     let mut open = false;
     for t in &next.tunnels {
-        if t.layer == 3 || t.inside().any(|p| next.occ.contains_key(&p)) {
+        if t.layer == 3 || next.filters_lanes(t) || t.inside().any(|p| next.occ.contains_key(&p)) {
             continue;
         }
         if set.fixed.contains(&t.a) || set.fixed.contains(&t.b) {
@@ -63,7 +74,7 @@ fn revise(b: &Board, edits: &[(Segment, Edit)], set: &Contacts, prices: &Rates) 
     if open {
         next.open_spans().ok()?;
     }
-    (expense(&next, prices) <= expense(b, prices) + 1e-6).then_some(next)
+    Some(next)
 }
 
 pub(super) fn commit(

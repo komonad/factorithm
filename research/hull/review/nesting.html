@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,"><title>排布搜索记录 · Factorithm</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#132e4b;background:#f3f6fa;font:14px/1.65 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1250px;margin:auto;padding:23px 24px 54px}nav,section,article{background:white;border:1px solid #d9e2f0;border-radius:12px}
+nav{display:flex;align-items:center;gap:22px;padding:12px 18px}nav b{font-size:17px}a{color:#1c55d6;text-decoration:none}
+h1{font-size:26px;margin:24px 0 6px}h2{font-size:17px;margin:0}p{color:#48607a;margin:6px 0 12px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(4,1fr)}
+article{padding:15px 19px;color:#59708b}article strong{display:block;font-size:26px;color:#102e52}
+section{margin-top:18px;padding:16px 20px}.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;text-align:right;white-space:nowrap}
+th,td{padding:7px 12px;border-bottom:1px solid #e3eaf2}th{font-size:12px;color:#546e8b;background:#f8faff}
+td:first-child,th:first-child,td:last-child,th:last-child{text-align:left}td:first-child{font-weight:600}
+tr.good{color:#087760}tr.winner{background:#def6ed}td.note{white-space:normal;min-width:230px;max-width:450px}
+#table{max-height:580px}thead{position:sticky;top:0}summary{cursor:pointer;color:#224fc1}
+code,pre{font:12px/1.55 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.tools{display:flex;flex-wrap:wrap;align-items:center;gap:13px;margin:12px 0}
+button,select{background:white;border:1px solid #c5d3e7;border-radius:6px;padding:7px 11px;color:#24486d;cursor:pointer}
+button[aria-pressed=true]{background:#1a55d4;color:white}#stamp{margin-left:auto;color:#05715b}
+.track{height:7px;width:90px;display:inline-block;border-radius:4px;background:#edf2fa;margin-left:10px;overflow:hidden}
+.track i{display:block;height:100%;background:#487cdb}.ok{color:#06775f}details{padding:4px 0}small{color:#526b87}
+@media(max-width:720px){main{padding:12px}.grid{grid-template-columns:repeat(2,1fr)}nav{flex-wrap:wrap}#stamp{margin:0}}
+</style></head><body><main>
+<nav><b>Factorithm</b><a id="plan">查看蓝图</a><a href="transfer/summary.html">同参实测</a><a href="cascades/summary.html">独立蓝板</a><a href="summary.html">全例对比</a><span id="stamp"></span></nav>
+<h1>排布搜索记录</h1>
+<p>每个组件保留机器、取放接点与必要接口。先用占地轮廓枚举相对位移，再检查接带、流体、插件塔和电网。仅最终蓝图附有游戏测量结果。</p>
+<div class="grid" id="summary"></div>
+<section id="pop" hidden><h2>同一任务的搜索范围</h2>
+<p>相同的组件原点只计算一次。不同朝向、管口、燃料供液和供电策略可对应同一组原点。表中数量描述这次搜索实际尝试的范围。</p>
+<div class="scroll" id="population"></div></section>
+<section id="mix" hidden><h2>同一外框下的供液组合</h2><p id="mixNote"></p>
+<div class="scroll" id="combos"></div></section>
+<section><h2>进深与构型</h2><p id="chosen"></p><div class="scroll" id="widths"></div></section>
+<section><h2>共享流体盒的接管方式</h2><p>按排布时的初始供液方向统计。双侧方案预留两条外管，单侧方案通过同一流体盒接到另一排。布线和缩管仍可切换接点，实际连接见蓝图管线层。</p><div class="scroll" id="flows"></div></section>
+<section id="fuel"><h2>燃料排与主管</h2><p>双主管分别供应两排。成对进液将下排相邻两台组装机的液体口相对，在两机之间垂直接入上排主管。表内的长度和地下带对数来自各组最小面积下管带最短的同一份候选。</p>
+<div class="scroll" id="feeders"></div></section>
+<section><h2>各高度的几何候选和实际布线</h2><p>每种姿态、镜像和可移动塔集合独立统计。同一排布可能被多种配置找到。完整组合只通过占格检查，实际布线还会考虑取料、建造覆盖和供电。</p>
+<div class="scroll" id="counts"></div>
+<small id="limits"></small></section>
+<section><h2>候选与淘汰依据</h2>
+<p id="caption"></p>
+<div class="tools"><select id="width" aria-label="筛选进深"></select><select id="bank" aria-label="筛选构型"></select><select id="height" aria-label="筛选高度"></select><select id="flow" aria-label="筛选管网"></select><select id="feed" aria-label="筛选燃料供液"></select><button data-filter="all" aria-pressed="true">所有候选</button><button data-filter="success">静态可行</button><button data-filter="rejected">淘汰</button><span id="total"></span></div>
+<div class="scroll" id="table"></div></section>
+<section><details><summary>输入参数与蓝图摘要</summary><pre id="job"></pre></details></section>
+</main>
+<script id="trace" type="application/json">__TRACE__</script>
+<script>
+const model=JSON.parse(document.querySelector("#trace").textContent);
+const el=id=>document.getElementById(id);
+const fmt=n=>n==null?"—":n.toLocaleString("zh-CN");
+const put=(node,text,tag="span")=>{const v=document.createElement(tag);v.textContent=text;node.append(v);return v;};
+const surveys=model.records.flatMap(q=>q.surveys).filter(q=>q.space);
+const routes=model.records.flatMap(q=>q.routes);
+const winner=model.result, offset=winner.parallel?.offsets;
+el("plan").href=model.pair?"banks.html?only=b#"+encodeURIComponent(model.pair):"banks.html";
+el("stamp").textContent=model.game?"Factorio "+model.game.version+" · "+model.game.seconds+" 秒 · "+(model.game.strict?"逐秒通过":model.game.passed?"需求通过":"未通过"):"无游戏测量";
+el("job").textContent=JSON.stringify(model.job,null,2)+"\n\nSHA-256  "+model.sha;
+const good=routes.filter(r=>r.area!==undefined);
+for(const [k,v] of [["主体外框",winner.width+" × "+winner.height],["非管带占比",(winner.non_routing_occupancy*100).toFixed(2)+"%"],["尝试构建",routes.length],["静态可行",good.length]]){
+ const panel=put(el("summary"),k,"article");put(panel,fmt(v),"strong");
+}
+function table(root,fields){
+ const t=document.createElement("table");root.replaceChildren(t);
+ const head=t.createTHead().insertRow();
+ for(const s of fields)put(head,s,"th");
+ return t.createTBody();
+}
+if(model.comparison){
+ el("pop").hidden=false;
+ const body=table(el("population"),["构建","尝试构建","静态可行","不同位置","可行位置","入选外框","非管带占比","入选管带"]);
+ for(const [i,row] of model.comparison.entries()){
+  const tr=body.insertRow();
+  if(i)tr.className="winner good";
+  for(const v of [i?"当前":"基准",row.attempts,row.feasible,row.positions,row.connected,
+     row.width+" × "+row.height,(row.occupancy*100).toFixed(2)+"%",row.routing])put(tr,fmt(v),"td");
+ }
+}
+const styles={lateral:"侧向进液",aligned:"三排等距",interlocked:"炼油与燃料共行",stepped:"错位直插"};
+const kind=r=>r.placement?.bank||"lateral";
+const width=r=>r.width??r.extent?.[0];
+const selected=routes.find(r=>r.selected);
+const feeder=r=>!["aligned","interlocked"].includes(kind(r))?styles[kind(r)]:
+  r.form?.paired_return===undefined?"未记录":r.form.paired_return?"成对进液":"双主管";
+const viable=positionsOf(good);
+function positionsOf(records){
+ return new Set(records.filter(r=>r.placement?.offsets).map(r=>JSON.stringify(r.placement.offsets)));
+}
+const otherFeeds=positionsOf(good.filter(r=>!r.form?.paired_return));
+const extension=put(el("fuel"),"","p");
+extension.textContent="按组件原点去重，静态可行的位置有 "+fmt(viable.size)+" 组，其中 "+fmt([...viable].filter(p=>!otherFeeds.has(p)).length)+" 组只在成对进液时接通。";
+const feederMenu=el("feed");feederMenu.add(new Option("所有燃料供液",""));
+const familyHeaders=table(el("feeders"),["燃料供液","初始候选","细化候选","静态可行","最小面积","管道","传送带","管带合计","地下带对数"]);
+for(const label of new Set(routes.map(feeder))){
+  feederMenu.add(new Option(label,label));
+  const group=routes.filter(r=>feeder(r)===label);
+  const ranked=group.filter(r=>r.area).sort((a,b)=>a.area-b.area||a.routing_tiles-b.routing_tiles||a.turns-b.turns);
+  const first=ranked[0],tr=familyHeaders.insertRow();
+  if(group.includes(selected))tr.className="winner good";
+  for(const v of [label,group.filter(r=>r.phase===0).length,group.filter(r=>r.phase===1).length,ranked.length,first?.area,first?.pipe_tiles,first?.belt_tiles,first?.routing_tiles,first?.underground_pairs])put(tr,fmt(v),"td");
+}
+if(!routes.some(r=>r.form?.paired_return!==undefined)){el("fuel").hidden=true;feederMenu.hidden=true;}
+const flow=r=>r.form?.through||r.placement?.through||"independent";
+if(selected && selected.form?.paired_return!==undefined){
+ const matched=good.filter(r=>r.width===winner.width&&r.height===winner.height&&kind(r)===kind(selected));
+ el("mix").hidden=false;
+ el("mixNote").textContent="外框 "+winner.width+" × "+winner.height+"，"+styles[kind(selected)]+"。每组列出管带最短的一份候选。分组按初始连接，布线时还可以换口。组内允许不同位置和塔位，数据包含细化轮次。";
+ const body=table(el("combos"),["初始供酸","燃料供液","静态可行","管道","传送带","管带合计","转弯","编号"]);
+ for(const pair of [false,true])for(const single of [false,true]){
+  const subset=matched.filter(r=>r.form?.paired_return===pair&&(flow(r)!=="independent")===single);
+  const best=subset.sort((a,b)=>a.routing_tiles-b.routing_tiles||a.turns-b.turns)[0];
+  const tr=body.insertRow();if(subset.includes(selected))tr.className="winner good";
+  for(const v of [single?"单侧贯通":"双侧独立",pair?"成对进液":"双主管",subset.length,best?.pipe_tiles,best?.belt_tiles,best?.routing_tiles,best?.turns,best?.family])put(tr,fmt(v),"td");
+ }
+}
+const positions=positionsOf;
+const allPositions=positions(routes);
+const initial=routes.filter(r=>r.phase===0);
+const original=positions(routes.filter(r=>flow(r)==="independent"));
+const namesByFlow={independent:"双侧独立",from_north:"上侧贯通",from_south:"下侧贯通"};
+const fs=el("flow");fs.add(new Option("所有管网",""));
+const stats=put(el("flows"),"","p");
+stats.textContent="首轮进入构建的候选有 "+fmt(initial.length)+" 个，含 "+fmt(initial.filter(r=>flow(r)!=="independent").length)+" 个贯通方案。所有轮次按五个组件的原点去重后有 "+fmt(allPositions.size)+" 组位置，其中 "+fmt([...allPositions].filter(p=>!original.has(p)).length)+" 组只在贯通方案中出现。";
+const modelTable=put(el("flows"),"","div");
+const flowRows=table(modelTable,["供液方式","初始候选","细化候选","不同位置","静态可行","最小面积","该面积最短管道","该面积最短管带"]);
+for(const k of new Set(routes.map(flow))){
+ const name=namesByFlow[k]||k;
+ fs.add(new Option(name,k));
+ const all=routes.filter(r=>flow(r)===k),ok=all.filter(r=>r.area);
+ const area=ok.length?Math.min(...ok.map(r=>r.area)):null;
+ const compact=ok.filter(r=>r.area===area);
+ const low=key=>compact.length?Math.min(...compact.map(r=>r[key])):null;
+ const row=flowRows.insertRow();if(selected&&flow(selected)===k)row.className="good winner";
+ for(const q of [name,all.filter(r=>!r.phase).length,all.filter(r=>r.phase).length,positions(all).size,ok.length,area,low("pipe_tiles"),low("routing_tiles")])put(row,fmt(q),"td");
+}
+el("chosen").textContent=selected?"入选编号 "+selected.family+"，"+styles[kind(selected)]+"，"+namesByFlow[flow(selected)]+"，最长等距塔排 "+fmt(winner.longest_periodic_run)+" 座。表中管带和转弯取自布线完成时的候选记录。":"候选统计按进深和进液方式分组。";
+const depths=[...new Set(routes.map(width).filter(Number.isFinite))].sort((a,b)=>a-b);
+const kinds=[...new Set(routes.map(kind))];
+const ws=el("width"),bs=el("bank");
+ws.add(new Option("所有进深",""));
+bs.add(new Option("所有构型",""));
+for(const w of depths)ws.add(new Option(w+" 格",w));
+for(const k of kinds)bs.add(new Option(styles[k]||k,k));
+const widthBody=table(el("widths"),["进深","构型","尝试构建","静态可行","最小高度","最短管带","最长等距塔排"]);
+for(const w of depths)for(const k of kinds){
+ const probes=routes.filter(r=>width(r)===w&&kind(r)===k);
+ if(!probes.length)continue;
+ const ok=probes.filter(r=>r.area);
+ const best=(key,op=Math.min)=>{const vs=ok.map(r=>r[key]).filter(Number.isFinite);return vs.length?op(...vs):null;};
+ const tr=widthBody.insertRow();
+ if(probes.includes(selected))tr.className="winner good";
+ for(const v of [w,styles[k]||k,probes.length,ok.length,best("height"),best("routing_tiles"),best("longest_periodic_run",Math.max)])put(tr,fmt(v),"td");
+}
+const groups=new Map();
+for(const {space:s,ranked=0} of surveys){
+ const item=groups.get(s.height)||{attempts:0,collisions:0,complete:0,ranked:0,cut:false};
+ item.attempts+=s.partials;item.collisions+=s.collisions;item.complete+=s.complete;item.ranked+=ranked;item.cut||=!s.exhausted;groups.set(s.height,item);
+}
+const heights=[...groups.keys()].sort((a,b)=>a-b);
+const grouped=routes.every(r=>r.height||r.extent?.[1]);
+const body=table(el("counts"),["高度","尝试放置组件","碰撞剪枝","完整几何组合","符合接口方向","构建候选","静态可行","几何搜索"]);
+for(const h of heights){
+ const v=groups.get(h),row=body.insertRow();
+ const trials=routes.filter(r=>(r.height??r.extent?.[1])===h);
+ const ok=trials.filter(r=>r.area!==undefined).length;
+ if(ok)row.className="good";
+ for(const n of [h+" 行",v.attempts,v.collisions,v.complete,v.ranked,grouped?trials.length:"—",ok,v.cut?"达到预算":"已遍历本组"])put(row,fmt(n),"td");
+ const bar=put(row.cells[3],"");bar.className="track";put(bar,"","i").style.width=(100*v.complete/Math.max(1,...[...groups.values()].map(q=>q.complete)))+"%";
+}
+el("limits").textContent="碰撞剪枝按每次组件放置计数。统计仅覆盖本次运行生成的局部结构、外框和搜索预算。";
+const names=["电路板","铸造","燃料","炼油","塑料"];
+el("caption").textContent="组件原点依次为"+names.slice(0,offset?.length||5).join("、")+"。原点使用局部坐标系，可能位于设备以外。点击详情查看重试记录。";
+const orders={critical:"先保留稀缺供电位",coverage:"先建造覆盖",routing:"先布线",reserve:"先预留电网",grid:"先布电网",scarce:"先保护供电位置"};
+const hs=el("height");hs.add(new Option("所有高度",""));
+for(const h of heights)if(routes.some(r=>(r.height??r.extent?.[1])===h))hs.add(new Option(h+" 行",h));
+let mode="all";
+function draw(){
+ const body=table(el("table"),["编号","尺寸","构型","管网","阶段","组件原点","管带","管道转弯","结果"]);
+ const show=routes.filter(r=>(!feederMenu.value||feeder(r)===feederMenu.value)&&(!fs.value||fs.value===flow(r))&&(!ws.value||Number(ws.value)===width(r))&&(!bs.value||bs.value===kind(r))&&(!hs.value||Number(hs.value)===(r.height??r.extent?.[1]))&&(mode==="all"||(mode==="success")===!!r.area));
+ el("total").textContent=show.length+" 组";
+ for(const r of show.sort((a,b)=>Number(!!b.selected)-Number(!!a.selected))){
+    const p=r.placement||{},z=body.insertRow();
+    const picked=!!r.selected;
+    if(r.area)z.className=picked?"good winner":"good";
+    const points=(p.offsets||[]).map(([x,y])=>"("+x+", "+y+")").join(" ");
+    for(const v of [r.family,fmt(width(r))+" × "+fmt(r.height??r.extent?.[1]),styles[kind(r)]||kind(r),namesByFlow[flow(r)]||flow(r),r.phase===1?"细化":"枚举",points,r.routing_tiles,r.pipe_turns])put(z,fmt(v),"td");
+    const td=z.insertCell();td.className="note";
+    const details=put(td,"","details");
+    const policy=r.physical?.routing_order;
+    put(details,r.rejection?.split(" / ")[0]||((picked?"入选 · ":"静态可行 · ")+(orders[policy?.chosen]||"完成")),"summary");
+    details.ontoggle=()=>{
+        if(details.open&&!details.querySelector("pre"))put(details,JSON.stringify(r,null,2),"pre");
+    };
+ }
+}
+ws.onchange=bs.onchange=hs.onchange=fs.onchange=feederMenu.onchange=draw;
+for(const b of document.querySelectorAll("button[data-filter]"))b.onclick=()=>{mode=b.dataset.filter;for(const a of document.querySelectorAll("button[data-filter]"))a.setAttribute("aria-pressed",String(a===b));draw();};
+draw();
+</script>
+</body></html>

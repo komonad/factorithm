@@ -7,6 +7,7 @@ use crate::inserters::{hand_capacity, throughput};
 use crate::linear::{decimal, scalar};
 use crate::plan::SurplusStrategy;
 use serde_json::json;
+mod upstream;
 
 #[derive(Clone)]
 struct Loop {
@@ -27,6 +28,7 @@ struct Loop {
     capacity: f64,
 }
 
+#[derive(Clone)]
 pub(super) struct Layout {
     bank: Bank,
     stages: Vec<Loop>,
@@ -65,12 +67,14 @@ impl Loop {
             (swing, throughput(BULK, "feed-running-single"))
         });
         let duty = job.utilization.min(0.75);
-        let occupied = rates
-            .iter()
-            .map(|(k, q)| q / db.stack(k).min(4) as f64)
-            .sum::<f64>();
-        let free =
-            (db.belts[crate::inserters::tiers().primary().key].speed * 480. - occupied).max(0.);
+        let layers = |k: &str| if stacked {
+            db.stack(k).min(crate::inserters::stack_height()) as f64
+        } else {
+            1.
+        };
+        let shared = stacked || super::super::joint(job);
+        let occupied = rates.iter().map(|(k, q)| q / layers(k)).sum::<f64>();
+        let belt = db.belts[crate::inserters::tiers().primary().key].speed * 480.;
         let mut loops = vec![];
         for (name, op) in &db.recipes {
             let [(output, made)] = &op.outputs[..] else {
@@ -79,7 +83,6 @@ impl Loop {
             let mixed = op.inputs.len() > 1;
             // A bulk arm can exclude at most five simultaneous item types.
             if op.inputs.is_empty()
-                || (mixed && !stacked)
                 || op.inputs.len() > 5
                 || op
                     .inputs
@@ -134,13 +137,13 @@ impl Loop {
                     continue;
                 }
                 let product = scalar(&op.output(output, *made, &bonus(name, tool)));
-                if stacked && product > EPS {
+                if shared && product > EPS && occupied <= belt + EPS {
                     // A product may travel to the terminal mixed recyclers, including
                     // products whose reverse recipe returns the product itself.
                     let inputs = op.inputs.iter().cloned().collect::<Rates>();
                     let swings: f64 = inputs
                         .iter()
-                        .map(|(k, n)| n / (swing * db.stack(k).min(4) as f64).min(single))
+                        .map(|(k, n)| n / (swing * layers(k)).min(single))
                         .sum();
                     let supply = inputs
                         .iter()
@@ -189,12 +192,7 @@ impl Loop {
                     }
                     let rate = rates[input];
                     supply = supply.min(rate / net);
-                    // The other items occupy at least their fully stacked
-                    // positions. Their remaining space bounds partial stacks.
-                    let occupied = rate / db.stack(input).min(4) as f64;
-                    let space = if stacked { occupied } else { occupied + free };
-                    let stack = (rate / space).max(1.);
-                    swings += net / (swing * stack).min(single);
+                    swings += net / (swing * layers(input)).min(single);
                     fresh.insert(input.clone(), net);
                 }
                 if supply <= EPS || product <= 0. {
@@ -345,7 +343,9 @@ impl Loop {
             }
             b.insert(e)?;
         }
-        let chest = b.add(BIN, q + P(4, 1), N, json!({}))?;
+        let bar=crate::contacts::storage::working_stock(self.fresh.keys()
+            .map(|name|(name.as_str(),2*crate::inserters::hand_capacity(BULK))));
+        let chest = b.add(BIN, q + P(4, 1), N, bar)?;
         b.add(BULK, q + P(3, 1), E, json!({}))?;
         b.add(BULK, q + P(3, 2), W, json!({}))?;
         b.tag(q + P(3, 2), &self.output);
@@ -377,6 +377,21 @@ impl Loop {
 }
 
 impl Layout {
+    pub(super) fn straight_bank(&self) -> Option<&Bank> {
+        self.stages.is_empty().then_some(&self.bank)
+    }
+
+    pub(super) fn reseat(&mut self,job:&Job,mode:&str)->Answer<()> {
+        let mut local=job.clone();
+        local.floor.insert("recovery_links".into(),json!(mode));
+        let bank=&mut self.bank;
+        let arms=bank.pickups.iter().map(|load|load.arms).max().unwrap_or(1);
+        let next=Bank::contact(&local,&bank.stages,arms,bank.pose.size.1,bank.gaps);
+        if next==bank.pose {return Err("回收支路无可替换的接口".into());}
+        bank.pose=next;
+        Ok(())
+    }
+
     fn pocket(&self) -> bool {
         self.stages.last().is_some_and(|s| !s.returns_to_belt())
             && self.bank.pairs % 2 == 1
@@ -417,9 +432,10 @@ impl Layout {
             .map(|p| p.arms as usize)
             .sum::<usize>();
         let mut machines = 2 * n;
-        let transfers = self.bank.pose.transfer.iter().flatten().count();
+        let transfers = self.bank.pose.transfer.iter().filter(|&&t|t != super::Link::Eject).count();
         let mut hands = arms + n * transfers;
-        let mut wires = if transfers == 0 { 0 } else { hands - n };
+        let bins = self.bank.pose.bins().into_iter().filter(|&b|b).count();
+        let mut wires = if bins == 0 { 0 } else { arms + (bins-1)*n };
         let mut modules = n * self.bank.slots.iter().sum::<usize>();
         for unit in &self.stages {
             machines += 1 + usize::from(!unit.returns_to_belt());
@@ -469,7 +485,9 @@ impl Layout {
     }
 
     fn better(&self, other: &Self, job: &Job) -> bool {
-        if job.surplus_strategy == SurplusStrategy::Manufacture {
+        if job.surplus_strategy == SurplusStrategy::Manufacture
+            || job.surplus_strategy == SurplusStrategy::Auto && super::super::joint(job)
+        {
             let (a, b) = (self.work(job), other.work(job));
             if (a - b).abs() > EPS {
                 return a < b;
@@ -502,6 +520,9 @@ impl Layout {
         pitch: i32,
     ) -> Answer<Self> {
         let mut profiles = super::Returns::new(job);
+        if !stacked && super::super::production::unstacked() {
+            profiles.supply(rates, available);
+        }
         if pitch >= 7 {
             profiles.depth = (pitch - 1) / 2;
         }
@@ -509,11 +530,21 @@ impl Layout {
             bank: profiles.bank(rates, stacked)?,
             stages: Vec::new(),
         };
-        if job.surplus_strategy == SurplusStrategy::Direct || best.bank.pairs < 2 {
+        if job.surplus_strategy == SurplusStrategy::Direct {
             return Ok(best);
         }
-        let width = best.size().0;
-        let devices = best.score().0;
+        let overlap = if !stacked && super::super::joint(job) {
+            super::super::frontage(job)
+        } else {
+            0
+        };
+        let width = best.size().0 + overlap;
+        let devices = best.score().0 + 2 * usize::from(overlap > 0);
+        // A nonempty residual always reserves a closed pair. Each forming
+        // stage also consumes at least one machine from the same budget.
+        if devices <= 2 {
+            return Ok(best);
+        }
         let mut choices = Loop::candidates(available, job, stacked);
         choices.retain(|s| {
             s.fresh
@@ -545,7 +576,15 @@ impl Layout {
         stacked: bool,
     ) {
         let (width, devices) = budget;
+        let count = |u: &Loop| 1 + usize::from(!u.returns_to_belt());
+        let occupied = 2 + path.iter().map(count).sum::<usize>();
+        if occupied >= devices {
+            return;
+        }
         for (i, unit) in choices.iter().enumerate() {
+            if occupied + count(unit) > devices {
+                continue;
+            }
             if path
                 .iter()
                 .any(|s| s.fresh.keys().any(|k| unit.fresh.contains_key(k)))
@@ -553,9 +592,11 @@ impl Layout {
                 continue;
             }
             let cost = Self::frontage(path.iter().chain(std::iter::once(unit)));
-            let minimum = super::buffered(1, profiles.depth.max(super::BEACON_COLUMN))
-                .size
-                .0;
+            let minimum = crate::recovery::pairs::catalog()
+                .iter()
+                .map(|p| p.size.0)
+                .min()
+                .unwrap_or_default();
             if cost + minimum - 2 > width {
                 continue;
             }
@@ -617,6 +658,31 @@ impl Layout {
         self.bank.assign(&net, job, depth);
     }
     pub(super) fn build(&self, b: &mut Board, start: P, rates: &Rates) -> Answer<()> {
+        self.fill(b, start, rates, (self.bank.pairs + 1) / 2)
+    }
+
+    /// Only pairs outside the shared beacon columns can change sides.
+    /// The leading half-column of a closed manufacturing loop stays clear.
+    pub(super) fn flanks(&self, job: &Job, rates: &Rates) -> Vec<Board> {
+        let fixed = self.fixed_pairs();
+        let mut variants = Vec::new();
+        for count in ((fixed + 1) / 2)..=self.bank.pairs - fixed / 2 {
+            if count == (self.bank.pairs + 1) / 2 {
+                continue;
+            }
+            let mut b = Board::default();
+            if job.quality.build(job.modules, || self.fill(&mut b, P::default(), rates, count)).is_ok() {
+                variants.push(b);
+            }
+        }
+        variants
+    }
+
+    fn fixed_pairs(&self) -> i32 {
+        (4 * self.bank.gaps).min(self.bank.pairs)
+    }
+
+    fn fill(&self, b: &mut Board, start: P, rates: &Rates, above: i32) -> Answer<()> {
         let mut feed = rates.clone();
         let mut x = 0;
         let n = self
@@ -675,32 +741,37 @@ impl Layout {
             x += width;
         }
         let odd = i32::from(self.pocket());
-        let end = (0..self.bank.pairs)
-            .flat_map(|i| {
-                let base = self.offset() + self.bank.column((i + odd) / 2);
-                self.bank
-                    .pickups(i % 2 == 0, self.bank.pickups[i as usize].arms)
-                    .map(move |x| base + x)
-            })
-            .max()
-            .ok_or("回收单元缺少取料位置")?;
+        let mut towers = Board::default();
+        self.bank.towers(&mut towers, start + P(self.offset(), 0))?;
+        let mut bank = self.bank.clone();
+        let mut end = None;
+        let mut placements = Vec::new();
+        let mut remaining = [above, bank.pairs - above];
+        let mut columns = [0, odd];
+        for i in 0..bank.pairs {
+            let preferred = i as usize % 2;
+            let side = if remaining[preferred] == 0 { 1 - preferred } else { preferred };
+            let x = self.offset() + bank.column(columns[side]);
+            columns[side] += 1;
+            remaining[side] -= 1;
+            let origin = start + P(x, 0);
+            let upper = side == 0;
+            let intake = bank.pickups[i as usize];
+            bank.pose = self.bank.covered(&towers, origin, i, intake.arms)?;
+            end = bank.pickups(upper, intake.arms).map(|v| x + v).chain(end).max();
+            placements.push((origin, upper, intake, bank.pose));
+        }
+        let end = end.ok_or("回收单元缺少取料位置")?;
         for x in self.offset()..=end {
             b.belt(start + P(x, 0), E)?;
             for k in feed.keys() {
                 b.tag(start + P(x, 0), k);
             }
         }
-        // The unpaired bank occupies the top side above the return chest.
-        self.bank.towers(b, start + P(self.offset(), 0))?;
-        for i in 0..self.bank.pairs {
-            let x = self.offset() + self.bank.column((i + odd) / 2);
-            self.bank.pair(
-                b,
-                start + P(x, 0),
-                i % 2 == 0,
-                &feed,
-                self.bank.pickups[i as usize],
-            )?;
+        b.append(&towers, P::default())?;
+        for (origin, upper, intake, pose) in placements {
+            bank.pose = pose;
+            bank.pair(b, origin, upper, &feed, intake)?;
         }
         Ok(())
     }
@@ -726,12 +797,14 @@ mod tests {
     }
 
     #[test]
-    fn mixed_loops_require_available_ingredients_and_full_stacks() -> Answer<()> {
+    fn mixed_loops_respect_ingredient_supply_and_actual_belt_layers() -> Answer<()> {
         let job = Job::parse(r#"{"surface":"fulgora"}"#)?;
         let mut rates = blended_feed();
-        assert!(Loop::candidates(&rates, &job, false)
-            .iter()
-            .all(|u| u.fresh.len() == 1));
+        let single = Loop::candidates(&rates, &job, false);
+        let loose = single.iter().find(|u| u.recipe == "recycler").unwrap();
+        assert!(loose.fresh.iter().all(|(k, &q)| q <= rates[k]));
+        let packed = Loop::candidates(&rates, &job, true);
+        assert!(packed.iter().any(|u| u.recipe == loose.recipe && u.runs > loose.runs));
         let mut board = Board::default();
         let size = super::super::stacked_build(&mut board, P(0, 0), &rates, &job, 0)?;
         assert_eq!(size, super::super::stacked_size(&rates, &job)?);

@@ -150,7 +150,7 @@ fn forest(
                     options.truncate(7);
                 }
                 for (ids, sizes) in
-                    groups(&options, &s.free, need[j], (capacity / 2.).floor(), collect)
+                    groups(&options, &s.free, need[j], capacity / 2., collect)
                 {
                     let mut free = s.free.clone();
                     let mut used = s.used.clone();
@@ -373,6 +373,7 @@ pub(in crate::placement) fn apply(
     policy: InletPolicy<'_>,
     saturated: Option<&BTreeSet<String>>,
     collect: bool,
+    pickup_routes:usize,
 ) -> Answer<()> {
     let mut groups = BTreeMap::<String, Vec<Endpoint>>::new();
     for &z in &g.external {
@@ -400,6 +401,12 @@ pub(in crate::placement) fn apply(
             reserved: reserved.clone(),
             offsets,
         };
+        if pickup_routes>0 {
+            if let Some(network)=pickups::plan(g,&space,&ports,count,&blocked,pickup_routes-1) {
+                network.install(g,b,offsets,&ports,&mut blocked)?;
+                continue;
+            }
+        }
         let mut claimed = BTreeSet::new();
         let mut tails = Vec::new();
         for &z in &ports {

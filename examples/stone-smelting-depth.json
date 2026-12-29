@@ -39,7 +39,11 @@
     "steel-plate": 0,
     "low-density-structure": 0,
     "processing-unit": 0,
-    "plastic-bar": 0
+    "plastic-bar": 0,
+    "asteroid": 0,
+    "rocket-fuel": 0,
+    "rocket-part": 0,
+    "scrap-recycling": 0
   },
   "constraints": {
     "minimum_input_belts": true,
@@ -52,5 +56,8 @@
   "period": 1,
   "warmup": 600,
   "seconds": 600,
-  "placement": "adaptive"
+  "placement": "adaptive",
+  "inserter_capacity_level": 0,
+  "belt_stack_size": 1,
+  "utilization": 0.95
 }

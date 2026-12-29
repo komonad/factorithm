@@ -226,11 +226,13 @@ enum Step {
 }
 
 struct Intake {
-    inlet: i32,
+    ports: Vec<i32>,
     steps: Vec<(i32, Step)>,
     width: i32,
     distance: i32,
 }
+
+mod ports;
 
 impl Intake {
     fn schedule(
@@ -244,7 +246,7 @@ impl Intake {
         let lo = slots[0];
         let mut free = vec![1; (slots[slots.len() - 1] - lo + 1) as usize];
         let mut candidate = Self {
-            inlet,
+            ports: (inlet..inlet + m).collect(),
             steps: vec![],
             width: 1,
             distance: 0,
@@ -343,9 +345,9 @@ impl Intake {
 }
 
 pub(super) fn feed(b: &mut Board, slots: &[i32], m: i32, k: &str, amount: f64) -> Answer<i32> {
-    let plan = Intake::best(slots, m)?;
+    let plan = Intake::from_outlets(slots, m)?;
     let mut active = std::collections::BTreeMap::new();
-    for y in plan.inlet..plan.inlet + m {
+    for y in plan.ports {
         let p = P(0, y);
         b.port(p, k, false)?;
         b.feeder_load.insert(p, amount / f64::from(m));
@@ -442,15 +444,16 @@ fn equal_splits_feed_each_quarter_at_full_speed() -> Answer<()> {
 }
 
 #[test]
-fn contiguous_intakes_reach_each_spaced_draw() -> Answer<()> {
+fn independent_intakes_reach_each_spaced_draw() -> Answer<()> {
     for n in 1..=20 {
         let slots = (0..n).map(|i| 2 * i + 4 * (i / 3)).collect::<Vec<_>>();
         for m in 1..=n {
             let mut b = Board::default();
             let width = feed(&mut b, &slots, m, "scrap", f64::from(m) * 213.)?;
             assert_eq!(b.feeder_load.len(), m as usize);
-            let first = *b.feeder_load.keys().min().unwrap();
-            assert!((0..m).all(|i| b.feeder_load[&P(0, first.1 + i)] == 213.));
+            assert!(b.feeder_load.iter().all(|(p, &rate)| {
+                p.0 == 0 && (slots[0]..=slots[slots.len() - 1]).contains(&p.1) && rate == 213.
+            }));
             assert_eq!(b.bounds().1 .0, width - 1);
             for &y in &slots {
                 assert_eq!(b.get(P(width - 2, y)).unwrap().d, E);

@@ -1,18 +1,17 @@
 //! A direct recycler link shares the receiving input slot. Multi-product
 //! paths need an independent place to drain at least one side of the loop.
 
-use crate::board::{modules, Board, BULK, E, N, P, S, W};
+use crate::board::{Board, BULK, E, N, P, S, W};
 use crate::catalog::Rates;
 use crate::inserters::{hand_capacity, throughput};
 use crate::linear::{decimal, scalar};
 use crate::plan::{Answer, Job, EPS};
-use crate::recovery::{
-    ejection,
-    pairs::{catalog, Pair},
-};
+use crate::recovery::pairs::{catalog, Link, Machine, Pair};
 use serde_json::json;
 
 mod compression;
+mod grid;
+pub(super) use grid::matrix;
 use super::dispatch::Intake;
 use compression::Layout;
 
@@ -21,10 +20,25 @@ const BIN: &str = "steel-chest";
 // A beacon between two columns must reach both recyclers on each side.
 const BEACON_COLUMN: i32 = 5;
 
+// The return gate runs from the second bin through the inlet arms to
+// the first bin. Minimize its longest span, then the two runs together.
+fn wiring(p: &Pair, arms: i32) -> (i32, i32, i32) {
+    let xs = [p.left + if arms > 1 { p.face - 1 } else { 0 }, p.left];
+    let [a, b] = [0, 1].map(|i| {
+        if p.transfer[i].bin().is_none() {
+            return 0;
+        }
+        let P(x, y) = p.machines[i].drop_tile() - P(xs[i], 1);
+        x * x + y * y
+    });
+    (a.max(b), a + b, p.left)
+}
+
 fn buffered(arms: i32, depth: i32) -> &'static Pair {
     catalog()
         .iter()
-        .find(|p| p.transfer.iter().all(Option::is_some) && p.face >= arms && p.size.1 <= depth)
+        .filter(|p| p.bins() == [true; 2] && p.face >= arms && p.size.1 <= depth)
+        .min_by_key(|p| (p.size.0, p.size.1, wiring(p, arms)))
         .expect("a pair of horizontal recyclers fits at depth three")
 }
 
@@ -34,7 +48,7 @@ pub(super) fn pitch_for_branch(minimum: i32, branch: usize) -> i32 {
     let normal = 2 * BEACON_COLUMN + 1;
     let mut pitches = catalog()
         .iter()
-        .filter(|p| p.transfer.iter().all(Option::is_some) && p.on_frontier())
+        .filter(|p| p.bins() == [true; 2] && p.on_frontier())
         .map(|p| 2 * p.size.1 + 1)
         .collect::<Vec<_>>();
     pitches.sort_unstable_by_key(|&span| (span < normal, span));
@@ -104,6 +118,7 @@ fn expand(
     Ok(())
 }
 
+#[derive(Clone)]
 struct Bank {
     pose: &'static Pair,
     pairs: i32,
@@ -112,6 +127,8 @@ struct Bank {
     gaps: i32,
     slots: [usize; 2],
     stages: [Rates; 2],
+    duty: [[f64; 3]; 2],
+    handling: f64,
 }
 
 // With independent arrivals, two adjacent stacks have the same ingredient
@@ -142,10 +159,19 @@ fn mixed_service(
 
 // A plan evaluates many blends under one job. Each unit input has the
 // same alternating return coefficients across all those blends.
+#[derive(Clone, Copy, PartialEq)]
+enum Capacity {
+    Peak,
+    Envelope,
+    Continuous,
+}
+
 struct Returns<'a> {
     depth: i32,
     job: &'a Job,
     units: crate::catalog::Map<[Rates; 2]>,
+    capacity: Capacity,
+    diverted: Rates,
 }
 
 impl<'a> Returns<'a> {
@@ -154,7 +180,21 @@ impl<'a> Returns<'a> {
             depth: BEACON_COLUMN,
             job,
             units: Default::default(),
+            capacity: Capacity::Peak,
+            diverted: Rates::new(),
         }
+    }
+
+    fn supply(&mut self, peak: &Rates, steady: &Rates) {
+        self.capacity = match self.job.floor.get("recovery_capacity").and_then(|v| v.as_str()) {
+            Some("envelope") => Capacity::Envelope,
+            Some("continuous") => Capacity::Continuous,
+            _ => return,
+        };
+        self.diverted = peak.iter().filter_map(|(k, q)| {
+            let draw = q - steady.get(k).copied().unwrap_or_default();
+            (draw > EPS).then(|| (k.clone(), draw))
+        }).collect();
     }
 
     fn bank(&mut self, rates: &Rates, stacked: bool) -> Answer<Bank> {
@@ -185,8 +225,17 @@ impl Bank {
             .get("recovery_links")
             .and_then(|v| v.as_str())
             .unwrap_or("buffered");
-        if gaps > 0 || mode == "buffered" {
+        if mode == "buffered" || gaps > 0 && mode != "cascade" {
             return buffered(arms, depth);
+        }
+        if mode == "pickup" {
+            // Either machine may wait for a return of a different item.
+            // Leave one independently drainable inventory in the cycle.
+            return catalog()
+                .iter()
+                .filter(|p| p.face >= arms && p.extracts() && p.bins().contains(&true))
+                .min_by_key(|p| (p.size.1 > depth, p.size.area(), p.size.0, wiring(p, arms)))
+                .unwrap_or_else(|| buffered(arms, depth));
         }
         // A single ingredient can still produce several incompatible items.
         // Inspect the transitive closure, including returns of the other machine.
@@ -195,6 +244,16 @@ impl Bank {
             .iter()
             .flat_map(|s| s.keys())
             .any(|k| job.rules().recipes[&format!("{k}-recycling")].outputs.len() > 1);
+        if mode == "cascade" {
+            // A direct return may compete with a fresh ingredient for
+            // the same input. Buffer the forward leg of mixed cycles.
+            return catalog()
+                .iter()
+                .filter(|p| p.face >= arms && !p.extracts() && p.bins() == [split, false]
+                    && (gaps == 0 || p.size.0 == BEACON_COLUMN))
+                .min_by_key(|p| (p.size.1 > depth, p.size.0, p.size.1, wiring(p, arms)))
+                .unwrap_or_else(|| buffered(arms, depth));
+        }
         let input_bin = mode == "return";
         let links = if split {
             [input_bin, !input_bin]
@@ -203,12 +262,12 @@ impl Bank {
         };
         catalog()
             .iter()
-            .filter(|p| p.face >= arms && p.transfer.map(|v| v.is_some()) == links)
+            .filter(|p| p.face >= arms && p.bins() == links && !p.extracts())
             .min_by_key(|p| {
                 if mode == "narrow" {
-                    (p.size.0, p.size.1)
+                    (p.size.0, p.size.1, wiring(p, arms))
                 } else {
-                    (p.size.1, p.size.0)
+                    (p.size.1, p.size.0, wiring(p, arms))
                 }
             })
             .unwrap_or_else(|| buffered(arms, depth))
@@ -241,11 +300,21 @@ impl Bank {
             return Err("余料回收需要有效流量".into());
         }
         let mut stages = [Rates::new(), Rates::new()];
+        let mut steady = [Rates::new(), Rates::new()];
+        let mut sustained = 0.;
+        let separate = cache.capacity != Capacity::Peak;
         let mut occupied = 0.;
         let mut extra_slots = 0.;
         let mut feeds = 0;
         for (item, &q) in rates.iter().filter(|(_, q)| **q > 0.) {
             cache.add(item, q, &mut stages)?;
+            if separate {
+                let net = q - cache.diverted.get(item).copied().unwrap_or(0.);
+                if net > EPS {
+                    cache.add(item, net, &mut steady)?;
+                    sustained += net;
+                }
+            }
             let layers = if !super::production::unstacked() {
                 db.stack(item).min(crate::inserters::stack_height()) as f64
             } else {
@@ -302,9 +371,27 @@ impl Bank {
             };
             (pickup, contact)
         };
-        let mut transport = total / (4. * pickup);
+        // The belt and the chutes see the full burst. Continuous operation
+        // only consumes items left after the guaranteed production draw.
+        let capacity = if sustained > EPS { cache.capacity } else { Capacity::Peak };
+        let headroom = job.utilization.min(0.75);
+        let require = |peak: f64, steady: f64, reserve: f64| {
+            let base = job.utilization.min(reserve);
+            match capacity {
+                Capacity::Peak => peak / base,
+                Capacity::Envelope => (peak / job.utilization).max(steady / base),
+                Capacity::Continuous => steady / base,
+            }
+        };
+        let mut transport = if capacity == Capacity::Peak {
+            total / (4. * pickup)
+        } else {
+            require(total, sustained, 0.75) * headroom / (4. * sparse)
+        };
         let mut load = [0.; 2];
+        let mut duty = [[0.; 3]; 2];
         let mut returns = [0.; 2];
+        let mut normal = [0.; 2];
         let mut gain = [0.; 2];
         let mut slots = [machine.slots; 2];
         for (i, stage) in stages.iter().enumerate() {
@@ -313,6 +400,8 @@ impl Bank {
             }
             let amount = stage.values().sum::<f64>();
             let burst = adjacent_stacks(stage, amount);
+            let nominal = steady[i].values().sum::<f64>();
+            let batch = if nominal > EPS { adjacent_stacks(&steady[i], nominal) } else { 1. };
             let mut fixed = None;
             let mut work = Vec::with_capacity(stage.len());
             for (k, &q) in stage {
@@ -323,7 +412,9 @@ impl Bank {
                     1
                 };
                 let changes = (1. - q / amount) / (layers as f64 * burst);
-                work.push((q, db.recipes[&key].time * 60., changes));
+                let rate = steady[i].get(k).copied().unwrap_or(0.);
+                let lost = (1. - rate / nominal.max(EPS)) / (layers as f64 * batch);
+                work.push((q, rate, db.recipes[&key].time * 60., changes, lost));
                 if let Some(n) = job.speed_override(&key) {
                     if n > machine.slots || fixed.is_some_and(|other| other != n) {
                         return Err(format!("同一回收机的速度插件数量不兼容 · {key}"));
@@ -341,28 +432,37 @@ impl Bank {
             // A run of the same item can carry fractional crafting progress.
             // Estimate the final partial tick lost on a recipe change.
             let demand = |speed: f64| {
-                work.iter()
-                    .map(|&(q, time, changes)| {
-                        let ticks = time / speed;
-                        q * (ticks + (ticks.ceil() - ticks) * changes) / 60.
-                    })
-                    .sum::<f64>()
-                    / job.utilization.min(0.75)
+                let (mut peak, mut usual) = (0., 0.);
+                for &(q, rate, time, changes, lost) in &work {
+                    let ticks = time / speed;
+                    let penalty = ticks.ceil() - ticks;
+                    peak += q * (ticks + penalty * changes) / 60.;
+                    usual += rate * (ticks + penalty * lost) / 60.;
+                }
+                require(peak, usual, 0.75)
             };
-            load[i] = demand(speed(0));
+            duty[i] = [0, 1, 2].map(|towers| demand(speed(towers)));
+            load[i] = duty[i][0];
             // Both beacons reach each belt-facing machine. The outer
             // machines receive only the beacon on their side of the belt.
-            gain[i] = load[i] / demand(speed(2 - i)) - 1.;
+            if load[i] > EPS {
+                gain[i] = load[i] / duty[i][2 - i] - 1.;
+            }
             returns[i] = amount - if i == 0 { total } else { 0. };
-            transport = transport.max(returns[i] / (direct * job.utilization.min(0.75)));
+            normal[i] = (nominal - if i == 0 { sustained } else { 0. }).max(0.);
+            transport = transport.max(require(returns[i], normal[i], 0.75) / direct);
         }
         // Returns interrupt fresh pickups on the first machine. Mixed runs
         // saturate near 60% of a full hand's rate across both return paths
         // and 95% across all transfers, including fresh feed.
         let transferred = returns.iter().sum::<f64>();
-        transport = transport.max(transferred / (direct * job.utilization.min(0.6)));
+        let regular = normal.iter().sum::<f64>();
+        transport = transport.max(require(transferred, regular, 0.6) / direct);
         if feeds > 1 {
-            transport = transport.max((total + transferred) / (direct * job.utilization.min(0.95)));
+            // Different ingredients compete for one recycler input even
+            // with several arms. Returns can hold that slot during a swing.
+            let reserve = direct * job.utilization.min(0.95);
+            transport = transport.max((total + transferred) / reserve);
         }
         let pairs = transport.max(load[0]).max(load[1]);
         if !pairs.is_finite() || pairs > (i32::MAX / BEACON_COLUMN) as f64 {
@@ -398,7 +498,8 @@ impl Bank {
         }
         // The belt face has four pickup positions and one return hand.
         // Fill an empty half-column if returns exceed one of those shares.
-        if pairs % 2 == 1 && pairs > 1 && returns[0] * 5. > pairs as f64 * direct {
+        let inlet = require(returns[0], normal[0], 0.75) * headroom;
+        if pairs % 2 == 1 && pairs > 1 && inlet * 5. > pairs as f64 * direct {
             pairs += 1;
         }
         // Reserve additional pickup positions for gaps on a running belt.
@@ -427,6 +528,8 @@ impl Bank {
             gaps,
             slots,
             stages,
+            duty,
+            handling: transport,
         })
     }
 
@@ -457,6 +560,10 @@ impl Bank {
         let boosted = (4 * self.gaps).min(self.pairs);
         let gain = self.boosted_share.max(1.);
         let sum = f64::from(boosted) * gain + f64::from(self.pairs - boosted);
+        let limit = if job.floor.get("recovery_capacity").is_some_and(|v| v == "envelope") {
+            // Bursts remain heterogeneous after a primary consumer stops.
+            service
+        } else { single };
         let mut arms = 1;
         for (i, load) in self.pickups.iter_mut().enumerate() {
             let fraction = if i < boosted as usize { gain } else { 1. } / sum;
@@ -464,7 +571,7 @@ impl Bank {
             load.peak_s = peak * fraction;
             load.hand_s = service;
             let steady = load.feed_s / service;
-            let surge = load.peak_s / single;
+            let surge = load.peak_s / limit;
             load.arms = steady.max(surge).ceil().clamp(1., 4.) as i32;
             arms = arms.max(load.arms);
         }
@@ -505,6 +612,28 @@ impl Bank {
         self.pose.size.0 * n + 3 * gaps
     }
 
+    /// The mirrored version of the same return path may be the only one
+    /// reaching the beacon column. Use the realized coverage of both machines.
+    fn covered(&self, b: &Board, origin: P, index: i32, arms: i32) -> Answer<&'static Pair> {
+        if index >= 4 * self.gaps || self.pose.bins() == [true; 2] {
+            return Ok(self.pose);
+        }
+        let fits = |p: &&Pair| {
+            p.size == self.pose.size && p.bins() == self.pose.bins()
+                && p.extracts() == self.pose.extracts() && p.face >= arms
+                && p.machines.iter().enumerate().all(|(i,m)| {
+                    let P(x, y) = m.pos;
+                    let center = origin + if index % 2 == 0 {
+                        P(p.size.0 - x, 1 - y)
+                    } else { m.pos };
+                    let size = crate::board::dimensions(RECYCLER, m.direction);
+                    crate::towers::coverage_on(b, center, size) >= 2 - i
+                })
+        };
+        catalog().iter().filter(fits).min_by_key(|p| wiring(p, arms))
+            .ok_or_else(|| "回流接法的实际插件塔覆盖不足".into())
+    }
+
     fn pickups(&self, upper: bool, arms: i32) -> impl Iterator<Item = i32> + '_ {
         let pose = self.pose;
         (0..arms).map(move |i| {
@@ -517,6 +646,26 @@ impl Bank {
         })
     }
 
+    /// A furnace receives one ingredient at a time. Reserve room for the
+    /// largest batch it can discharge and a partial stack from the previous
+    /// ingredient. Only the inlet pauses when the return stock is high.
+    fn return_stock(&self, side: usize, hand: usize) -> serde_json::Value {
+        let db = crate::catalog::data();
+        let batch = self.stages.iter().flat_map(|s| s.keys()).filter_map(|item| {
+            let recipe = db.recipes.get(&format!("{item}-recycling"))?;
+            Some(recipe.outputs.iter().map(|(k, amount)| {
+                let extra = recipe.extra_count_fraction.as_ref()
+                    .and_then(|v| v[k].as_f64()).unwrap_or(0.);
+                let n = ((amount + extra).ceil() as usize).max(1) * hand;
+                n.div_ceil(db.stack(k).max(1))
+            }).sum::<usize>())
+        }).max().unwrap_or(1);
+        let working = crate::contacts::storage::working_stock(
+            self.stages[1 - side].keys().map(|k| (k.as_str(), 2 * hand)));
+        let limit = working["bar"].as_u64().map_or(db.steel_chest_slots, |n| n as usize);
+        crate::contacts::storage::bar((batch + 1).min(limit))
+    }
+
     fn pair(
         &self,
         b: &mut Board,
@@ -525,38 +674,64 @@ impl Bank {
         feed: &Rates,
         intake: Intake,
     ) -> Answer<()> {
-        // A half turn preserves the left-side ejection point. An even-sized
+        // A half turn preserves the local chute side. An even-sized
         // machine has an integer center, a single tile a half-integer center.
         let turn = |d| if upper { d ^ 2 } else { d };
         let mut bins = [None; 2];
-        for (i, &(P(x, y), d)) in self.pose.machines.iter().enumerate() {
+        let hand = hand_capacity(BULK);
+        let single = super::production::unstacked();
+        let threshold = if single { hand } else { 80 };
+        for (i, &machine) in self.pose.machines.iter().enumerate() {
+            let P(x, y) = machine.pos;
             let p = base
                 + if upper {
                     P(self.pose.size.0 - x, 1 - y)
                 } else {
                     P(x, y)
                 };
-            let bin = ejection(p, turn(d));
-            let attrs = if self.slots[i] == 0 {
-                json!({})
-            } else {
-                json!({"items":modules(0, self.slots[i], 4)})
-            };
-            let id = b.add(RECYCLER, p, turn(d), attrs)?;
+            let id = Machine {
+                pos: p,
+                direction: turn(machine.direction),
+                ..machine
+            }
+            .install(b, self.slots[i])?;
+            let bin = b.entities[id].recycler_drop();
             if i == 0 && super::production::unstacked() {
                 b.entities[id].recovery = Some(std::sync::Arc::new(super::Role::Intake(intake)));
             }
-            let Some(dir) = self.pose.transfer[i].map(turn) else {
-                continue;
+            let arm = match self.pose.transfer[i] {
+                Link::Eject => continue,
+                Link::Pickup(delta, dir) => {
+                    let arm = if upper {
+                        p - delta - P(1, 1)
+                    } else {
+                        p + delta
+                    };
+                    b.add(BULK, arm, turn(dir) ^ 2, json!({}))?;
+                    arm
+                }
+                Link::Bin(direction) => {
+                    let dir = turn(direction);
+                    let arm = bin.step(dir, 1);
+                    let limits = if single {
+                        self.return_stock(i, hand)
+                    } else {
+                        let in_flight = (intake.arms as usize + 1) * hand;
+                        crate::contacts::storage::working_stock(
+                            self.stages[1-i].keys().map(|k|(k.as_str(),threshold+in_flight)))
+                    };
+                    bins[i] = Some(b.add(BIN, bin, N, limits)?);
+                    b.add(BULK, arm, dir ^ 2, json!({}))?;
+                    arm
+                }
             };
-            let arm = bin.step(dir, 1);
-            bins[i] = Some(b.add(BIN, bin, N, json!({}))?);
-            b.add(BULK, arm, dir ^ 2, json!({}))?;
             for (k, &q) in &self.stages[1 - i] {
                 if i == 1 && q <= feed.get(k).copied().unwrap_or(0.) {
                     continue;
                 }
-                b.tag(bin, k);
+                if bins[i].is_some() {
+                    b.tag(bin, k);
+                }
                 b.tag(arm, k);
             }
         }
@@ -565,7 +740,7 @@ impl Bank {
         let gate = if controlled {
             json!({"control_behavior":{"circuit_enabled":true,"circuit_condition":{
                 "first_signal":{"type":"virtual","name":"signal-everything"},
-                "comparator":"<","constant":80
+                "comparator":"<","constant":threshold
             }}})
         } else {
             json!({})
@@ -617,6 +792,17 @@ pub(super) struct Charge {
 }
 
 impl Schedule {
+    /// Preserve allocated work, stacks and machine slots. Only the physical
+    /// return contacts of this processor change.
+    pub fn alternate(&self, rates: &Rates, job: &Job, mode: &str) -> Answer<Board> {
+        let mut layout = self.0.clone();
+        layout.reseat(job, mode)?;
+        let mut b = Board::default();
+        job.quality
+            .build(job.modules, || layout.build(&mut b, P::default(), rates))?;
+        Ok(b)
+    }
+
     pub fn plan(peak: &Rates, available: &Rates, job: &Job, pitch: i32) -> Answer<Self> {
         let single = super::production::unstacked();
         let mut layout = Layout::allocate(peak, available, job, !single, pitch)?;
@@ -632,6 +818,14 @@ impl Schedule {
             devices: self.0.score().0,
             work: self.0.work(job),
         }
+    }
+
+    pub fn upstream(&self, mix: &super::distribution::Blend, job: &Job, b: &mut Board, end: P) -> Option<(Board, Vec<Board>)> {
+        self.0.upstream(mix, job, b, end)
+    }
+
+    pub fn flanks(&self, rates: &Rates, job: &Job) -> Vec<Board> {
+        self.0.flanks(job, rates)
     }
 
     pub fn install(&self, rates: &Rates, job: &Job) -> Answer<(Board, P)> {
@@ -737,6 +931,34 @@ mod tests {
     }
 
     #[test]
+    fn direct_pickups_have_one_drain_inventory_and_a_blocked_chute() -> Answer<()> {
+        let job = Job::parse(
+            r#"{"surface":"fulgora","beacons":false,"floor":{"recovery_links":"pickup"}}"#,
+        )?;
+        let rates = Rates::from([("electronic-circuit".to_owned(), 0.2)]);
+        let bank = Bank::for_belt(&rates, &job, true)?;
+        assert!(bank.pose.extracts());
+        for upper in [true, false] {
+            let mut b = Board::default();
+            bank.pair(&mut b, P(0, 0), upper, &rates, bank.pickups[0])?;
+            assert_eq!(b.entities.iter().filter(|e| e.name == BIN).count(), 1);
+            for _ in 0..4 {
+                let mut links = b
+                    .entities
+                    .iter()
+                    .filter(|e| e.name == RECYCLER)
+                    .filter_map(|e| crate::recovery::pickup_receiver(&b, e));
+                let (arm, target) = links.next().unwrap();
+                assert!(links.next().is_none());
+                assert_eq!(b.get(arm.pos.step(arm.d, 1)).unwrap().name, RECYCLER);
+                assert_eq!(b.get(arm.pos.step(arm.d, -1)).unwrap().pos, target.pos);
+                b.rotate_cw();
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn fractional_outputs_break_unbuffered_cycles() -> Answer<()> {
         for strategy in ["narrow", "shallow", "return"] {
             let job = Job::parse(
@@ -752,7 +974,11 @@ mod tests {
                 let rates = Rates::from([(item.to_owned(), 0.2)]);
                 let bank = Bank::for_belt(&rates, &job, true)?;
                 assert_eq!(
-                    bank.pose.transfer.iter().filter(|d| d.is_none()).count(),
+                    bank.pose
+                        .transfer
+                        .iter()
+                        .filter(|&&d| d == Link::Eject)
+                        .count(),
                     links
                 );
                 for upper in [true, false] {
@@ -763,7 +989,7 @@ mod tests {
                         .iter()
                         .filter(|e| e.name == RECYCLER)
                         .filter(|e| {
-                            b.get(ejection(e.pos, e.d))
+                            b.get(e.recycler_drop())
                                 .is_some_and(|next| next.name == RECYCLER)
                         })
                         .count();
@@ -918,7 +1144,7 @@ mod tests {
             let mut at_end = false;
             for e in &board.entities {
                 if e.name == RECYCLER {
-                    let bin = ejection(e.pos, e.d);
+                    let bin = e.recycler_drop();
                     assert_eq!(board.get(bin).unwrap().name, BIN);
                 } else if e.name == BULK {
                     let from = e.pos.step(e.d, 1);
@@ -951,7 +1177,7 @@ mod tests {
             let mut returns = 0;
             for e in &b.entities {
                 if e.name == RECYCLER {
-                    assert_eq!(b.get(ejection(e.pos, e.d)).unwrap().name, BIN);
+                    assert_eq!(b.get(e.recycler_drop()).unwrap().name, BIN);
                 } else if e.name == BULK {
                     let from = e.pos.step(e.d, 1);
                     assert_eq!(b.get(e.pos.step(e.d, -1)).unwrap().name, RECYCLER);

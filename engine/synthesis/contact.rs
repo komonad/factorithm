@@ -293,6 +293,8 @@ impl<'a> Pattern<'a> {
         let mut base = 0;
         let oy = receiver.side + 1;
         let mut station = 0;
+        let continuous = !self.policy.independent_feeds && n > 1 && !self.input.is_empty();
+        let mut header = Lane::default();
         while station < n {
             let paired = share && station + 1 < n;
             let copies = if paired { 2 } else { 1 };
@@ -330,7 +332,15 @@ impl<'a> Pattern<'a> {
             }
             for (i, stream) in streams.iter().enumerate() {
                 let drive = if i == 0 { E } else { W };
-                if !stream.contacts.is_empty() {
+                if continuous {
+                    for (item, &rate) in &stream.loads {
+                        if !header.can_add(item, rate, self.policy) {
+                            return None;
+                        }
+                        *header.loads.entry(item.clone()).or_default() += rate;
+                    }
+                    header.contacts.extend(stream.contacts.iter().copied());
+                } else if !stream.contacts.is_empty() {
                     let mut next = if i == 0 { base } else { base + span - 1 };
                     let mixed = stream.loads.len() > 1;
                     if mixed {
@@ -420,7 +430,9 @@ impl<'a> Pattern<'a> {
                 drops.extend(pads[..used].iter().map(|p| p.0));
             }
             station += copies;
-            if paired {
+            if continuous {
+                base += span;
+            } else if paired {
                 base += span + 2 + i32::from(streams[1].loads.len() > 1);
             } else {
                 base += span;
@@ -428,6 +440,18 @@ impl<'a> Pattern<'a> {
                     base = base.max(last + 2 + i32::from(self.input.len() > 1));
                 }
             }
+        }
+        if continuous {
+            let mixed = header.loads.len() > 1;
+            let start = -i32::from(mixed);
+            let end = *header.contacts.last()?;
+            let loads = header.loads.iter().map(|(k, &q)| (k.as_str(), q)).collect::<Vec<_>>();
+            for (index, &(k, rate)) in loads.iter().enumerate() {
+                let d = if mixed { [S, N][index] } else { E };
+                c.inlet(k, rate, Pin::new(P(start, -2), d), rate > data().belt_rate(k) * 0.5 + EPS);
+            }
+            bus(&mut c.cell.board, -2, start, end, &header.contacts, &loads, false)?;
+            c.cell.board.reserved.insert(P(end + 1, -2));
         }
         let stop = *drops.last()?;
         // A saturated row needs a straight three-tile tail so discharge::stage

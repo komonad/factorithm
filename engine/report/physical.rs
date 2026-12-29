@@ -234,16 +234,16 @@ fn beacons(b: &Board, m: &mut Value) {
             / 9.
     );
     m["reflected_beacons"] = json!(reflected.len());
-    m["beacon_irregularity"] = json!(
-        2 * (sites.len() as i64 * 2 - i64::from(touching) + i64::from(stagger))
-            + (sites.len() - reflected.len()) as i64
-    );
+    m["beacon_irregularity"] = m["regularity"]["breaks"].clone();
     m["beacon_joins"] = json!(joins);
     m["beacons_in_rows"] = m["regularity"]["in_run"].clone();
     m["beacon_run_score"] = m["regularity"]["run_score"].clone();
     m["longest_beacon_run"] = m["regularity"]["longest_run"].clone();
     m["beacon_touching"] = json!(touching);
     m["beacon_stagger"] = json!(stagger);
+    m["beacon_periodic_links"]=m["regularity"]["periodic_links"].clone();
+    m["beacon_periodic_sites"]=m["regularity"]["periodic_sites"].clone();
+    m["longest_periodic_run"]=m["regularity"]["longest_periodic_run"].clone();
     m["parallel_columns"] = json!(parallel(&sites));
     m["across_rows"] = json!(lines.values().filter(|r| r[0] && r[1]).count());
     m["across_columns"] = json!(lines.values().filter(|r| r[2] && r[3]).count());
@@ -287,6 +287,7 @@ fn power(b: &Board, m: &mut Value, platform: bool) {
 
 pub(super) fn extend(b: &Board, lo: P, hi: P, m: &mut Value, platform: bool) {
     transport(b, m);
+    m["manhattan_hull"] = json!(super::hull::area(b, lo, hi));
     let (clear, inlet) = pads(b, lo, hi, 4);
     m["open_area"] = json!(clear);
     m["inlet_open_area"] = json!(inlet);

@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
 
+mod banks;
+pub(crate) use banks::grouped;
+
 const LIMIT: usize = 96;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -371,11 +374,11 @@ pub(super) fn optimize(
     g: &Graph,
     trial: usize,
     rotations: &[(usize, u8)],
-) -> Answer<bool> {
+) -> Answer<Option<P>> {
     let t = Topology::new(g)?;
     let n = t.shelves.len();
     if !(1..=LIMIT).contains(&n) {
-        return Ok(false);
+        return Ok(None);
     }
     let seed = job.floor["seed"].as_u64().unwrap() as u32;
     let mut rng = Twister::new(seed);
@@ -451,6 +454,11 @@ pub(super) fn optimize(
             }
         }
     }
+    for (i,&angle) in best.angles.iter().enumerate(){
+        let size=net.boxes[i].1;
+        work.size[i]=if angle%2==0 {size}else{P(size.1,size.0)};
+    }
+    let extent=work.place(&best.order,space)-P(2,0);
     let turns = t
         .shelves
         .iter()
@@ -465,7 +473,7 @@ pub(super) fn optimize(
     job.floor.insert("border".into(), json!(border));
     job.floor.insert("crop".into(), json!([0, 0, 0, 0]));
     job.floor.insert("trim".into(), json!(0));
-    Ok(true)
+    Ok(Some(extent))
 }
 
 #[cfg(test)]

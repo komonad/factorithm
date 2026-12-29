@@ -165,7 +165,7 @@ pub(super) fn install(
                 if !head.is_subset(&parts[0])
                     || !tail.is_subset(&parts[1])
                     || !parts[0].is_disjoint(&parts[1])
-                    || parts.iter().any(|group| Bounds::of(group).extent() > LIMIT)
+                    || parts.iter().any(|group| graph.bounds(group).extent() > LIMIT)
                 {
                     continue;
                 }

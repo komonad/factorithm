@@ -304,9 +304,60 @@ pub(crate) fn oriented_machine(
     if mirror {
         b.entities[id].attrs["mirror"] = json!(true);
     }
-    for socket in b.entities[id].sockets().ok()? {
+    bind_sockets(b,plan,step,id,manage,None)
+}
+
+/// Opposite inlet and outlet faces can form an isolated connection. Derive
+/// their relative placement from the oriented fluid-box coordinates.
+pub(crate) fn paired_machines(
+    b:&mut Board,plan:&Plan, first:(usize,P,u8,bool), second:(usize,u8,bool), fluid:&str
+)->Answer<P>{
+    let (a,p,da,ma)=first;
+    let (z,dz,mz)=second;
+    let first=&plan.processes[a];
+    let second=&plan.processes[z];
+    let ia=b.machine(first,p,da)?;
+    if ma {b.entities[ia].attrs["mirror"]=json!(true);}
+    let out=b.entities[ia].sockets()?.into_iter()
+        .find(|s| s.primary && !s.inlet && s.fluid==fluid).ok_or("缺少直连出口")?;
+    let input=crate::geometry::oriented_sockets(&second.machine,&second.recipe,dz,mz)?
+        .into_iter().find(|s| s.primary && s.inlet && s.fluid==fluid && s.direction==out.direction^2)
+        .ok_or("缺少相向的直连入口")?;
+    let face=p+P(out.dx,out.dy);
+    let inside=face.step(out.direction,-1);
+    let q=inside-P(input.dx,input.dy);
+    let iz=b.machine(second,q,dz)?;
+    if mz {b.entities[iz].attrs["mirror"]=json!(true);}
+    if b.occ.get(&face)!=Some(&iz)||b.occ.get(&inside)!=Some(&ia) {return Err("供液设备未相邻".into());}
+    bind_sockets(b,plan,a,ia,false,Some(face)).ok_or("直连来源的管口被占用")?;
+    bind_sockets(b,plan,z,iz,false,Some(inside)).ok_or("直连去向的管口被占用")?;
+    Ok(q)
+}
+
+fn bind_sockets(b:&mut Board,plan:&Plan,step:usize,id:usize,manage:bool,paired:Option<P>)->Option<()>{
+    let op=&plan.processes[step];
+    let p=b.entities[id].pos;
+    let mut sockets = b.entities[id].sockets().ok()?;
+    sockets.retain(|s|Some(p+P(s.dx,s.dy))!=paired);
+    // Several physical mouths can belong to one fluid box. A hand or a
+    // belt may occupy its nominal connection while another mouth is free.
+    let usable = |s: &crate::geometry::Socket| {
+        let q = p + P(s.dx, s.dy);
+        b.get(q).is_none() || b.pipes.get(&s.fluid).is_some_and(|ps| ps.contains(&q))
+            && b.get(q).is_some_and(|e| crate::pipeline::faces(e, s.direction ^ 2))
+    };
+    for i in 0..sockets.len() {
+        if !sockets[i].primary || usable(&sockets[i]) {
+            continue;
+        }
+        let j = sockets.iter().position(|s| !s.primary && s.fluid == sockets[i].fluid
+            && s.inlet == sockets[i].inlet && usable(s))?;
+        sockets[i].primary = false;
+        sockets[j].primary = true;
+    }
+    for socket in sockets {
         let k = socket.fluid;
-        let mut q = p + P(socket.dx, socket.dy);
+        let q = p + P(socket.dx, socket.dy);
         if b.openings.insert(q, k.clone()).is_some_and(|old| old != k) {
             return None;
         }
@@ -314,8 +365,9 @@ pub(crate) fn oriented_machine(
             continue;
         }
         let dir = socket.direction;
-        // A converter of two coproducts may draw only surplus fluid if
-        // another process requires the same refinery fraction directly.
+        b.pipe(q, &k).ok()?;
+        // A cracking plant yields to direct consumers of a shared oil
+        // fraction. A pipe reports its own fill on a 0..100 scale.
         if manage
             && socket.inlet
             && plan.processes.iter().any(|r| {
@@ -331,12 +383,26 @@ pub(crate) fn oriented_machine(
                 .nth(1)
                 .is_some()
         {
-            b.add("overflow-valve", q, (dir + 2) % 4, json!({})).ok()?;
-            b.tag(q, &k);
-            q = q.step(dir, 1);
+            if b.entities[id].attrs.get("control_behavior").is_some() {
+                return None;
+            }
+            b.entities[id].attrs["control_behavior"] = json!({
+                "circuit_enabled":true,
+                "circuit_condition":{
+                    "first_signal":{"type":"fluid","name":k},
+                    "comparator":">","constant":80
+                }
+            });
+            b.wire(b.occ[&q],id,1);
+            // Anchor the reader at the machine. Only the connection beyond
+            // the wired pipe may become an underground mouth.
+            let lead=q.step(dir,1);
+            b.terminals.get_mut(&k)?.retain(|&p|p!=q);
+            b.pipe(lead,&k).ok()?;
+            b.faces.push((lead,dir,k));
+        } else {
+            b.faces.push((q,dir,k));
         }
-        b.pipe(q, &k).ok()?;
-        b.faces.push((q, dir, k));
     }
     Some(())
 }
@@ -568,6 +634,8 @@ impl Order<'_> {
             inputs(&mut c, g, tracks, feed, &picks, counter)?
         };
         let oy = g.top + g.size + 1;
+        let dual = !output_fluid && self.policy.duplex
+            && self.rate > data().belt_rate(self.item) * 0.5 + EPS;
         let mut drops = Vec::new();
         for &center in &centers {
             let start = center - g.size / 2;
@@ -587,7 +655,7 @@ impl Order<'_> {
                         .push((contacts[..group.hands.len()].to_vec(), contacts));
                 }
             }
-            if !output_fluid {
+            if !output_fluid && !dual {
                 let positions = weave::pads(&c.cell.board, xs, center, oy - 1);
                 let n = hands::transfer(
                     &mut c.cell.board,
@@ -601,7 +669,12 @@ impl Order<'_> {
                 drops.extend(positions[..n].iter().map(|p| p.0));
             }
         }
-        if !output_fluid {
+        if dual {
+            duplex::collector::Collector {
+                item:self.item, rate:self.rate, policy:self.policy, plan:self.plan,
+                width:g.size, y:oy,
+            }.build(&mut c)?;
+        } else if !output_fluid {
             let end = weave::collect(&mut c.cell.board, oy, self.item, drops).ok()?;
             c.outlet(self.item, self.rate, Pin::new(end, E));
         }
@@ -613,7 +686,7 @@ impl Order<'_> {
     }
 
     fn select(&self) -> Option<Block> {
-        if self.policy.shared && self.policy.variant % 3 != 2 {
+        if !self.policy.duplex && self.policy.shared && self.policy.variant % 3 != 2 {
             if let Some(row) = self.manifold() {
                 return Some(row);
             }
@@ -923,9 +996,8 @@ pub(super) fn compact_fronts(
 }
 
 fn paired_policy(policy: &Policy) -> Policy {
-    // Front::variants ranks the most connected pose after the uniform row.
     Policy {
-        variant: 1,
+        variant: weave::Front::MOST_JOINED,
         ..policy.clone()
     }
 }
@@ -958,15 +1030,17 @@ pub(super) fn through(
 /// indices and rates, including the distinction between full and mixed lanes.
 pub(super) fn resize(plan: &Plan, policy: &Policy, old: &Block, count: usize) -> Option<Block> {
     let c = &old.cell;
-    let [service] = c.services.as_slice() else {
-        return None;
+    let same_row = match (old.kind,c.services.as_slice()) {
+        ("row",[_]) => true,
+        ("duplex",[_,_]) => policy.duplex,
+        _ => false,
     };
-    if old.kind != "row"
+    if !same_row
         || old.quarter_turns != 0
         || c.count.abs_diff(count) != 1
         || count == 0
-        || c.count != service.centers.len()
-        || service.step != c.step
+        || c.count != c.services.iter().map(|s|s.centers.len()).sum::<usize>()
+        || c.services.iter().any(|s| s.step != c.step)
         || old.details["tracks"].is_null()
     {
         return None;
@@ -980,7 +1054,7 @@ pub(super) fn resize(plan: &Plan, policy: &Policy, old: &Block, count: usize) ->
         0
     }) * count as f64
         + EPS
-        < service.required
+        < c.required
     {
         return None;
     }
@@ -990,7 +1064,7 @@ pub(super) fn resize(plan: &Plan, policy: &Policy, old: &Block, count: usize) ->
         step: c.step,
         item,
         rate,
-        runs: service.required,
+        runs: c.required,
     };
     let next = order.sized(None, Some(i32::try_from(count).ok()?))?;
     align_ports(old, next)

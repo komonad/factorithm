@@ -173,6 +173,9 @@ local function commission(i,spec)
   c.dx,c.dy=left-spec.min_x,top-spec.min_y
   c.equipment={}
   c.intake={}
+  local pole_sites={}
+  local function pole_key(p) return (p.x*2)..","..(p.y*2) end
+  for _,p in ipairs(spec.power.devices or {}) do pole_sites[pole_key(p)]=p.name end
   local ns=0
   local seeded=0
   for _,e in pairs(entities) do
@@ -193,7 +196,11 @@ local function commission(i,spec)
       local special=is_machine(e) or e.type=="beacon" or e.type=="inserter"
       local expected=special and "legendary" or "normal"
       if e.type=="electric-pole" then
-        if e.name~=spec.power.pole then fail(c,"power pole mismatch") end
+        if spec.power.devices then
+          local site=pole_key(coord(c,e))
+          if pole_sites[site]~=e.name then fail(c,"power pole mismatch "..detail(c,e)) end
+          pole_sites[site]=nil
+        elseif e.name~=spec.power.pole then fail(c,"power pole mismatch") end
         expected=spec.power.quality
       end
       if q~=expected then fail(c,"quality "..detail(c,e).." "..q) end
@@ -268,6 +275,7 @@ local function commission(i,spec)
       end
     end
   end
+  if next(pole_sites) then fail(c,"missing power pole") end
   if ns~=spec.entities then fail(c,"physical entities "..ns.."/"..spec.entities) end
   if spec.initial_stock and seeded~=spec.initial_stock.total then fail(c,"initial stock "..seeded) end
   if c.counts["ee-infinity-accumulator-primary-output"]~=1 then fail(c,"power source count") end
@@ -867,9 +875,10 @@ local function construction(c)
   end
   if count~=c.counts.roboport then fail(c,"robot port count") return nil end
   local uncovered=0
-  for i=0,c.spec.width-1 do
-    for j=0,c.spec.height-1 do
-      local p={c.dx+c.spec.left+i+.5,c.dy+c.spec.top+j+.5}
+  local area=c.spec.construction_area or c.spec
+  for i=0,area.width-1 do
+    for j=0,area.height-1 do
+      local p={c.dx+area.left+i+.5,c.dy+area.top+j+.5}
       local found=false
       for _,other in pairs(c.surface.find_logistic_networks_by_construction_area(p,force)) do
         if other==network then found=true break end
@@ -878,7 +887,7 @@ local function construction(c)
     end
   end
   if uncovered>0 then fail(c,"uncovered construction area "..uncovered) end
-  return {ports=count,tiles=c.spec.width*c.spec.height,missing=uncovered}
+  return {ports=count,tiles=area.width*area.height,missing=uncovered}
 end
 
 local function finish(c)

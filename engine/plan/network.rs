@@ -72,6 +72,7 @@ fn sites(data: &Value) -> Answer<Map<Job>> {
             "byproducts",
             "build_prices",
             "machine_modules",
+            "fill_machine_slots",
             "beacons",
             "inserters",
             "belts",
@@ -99,6 +100,7 @@ fn sites(data: &Value) -> Answer<Map<Job>> {
                 "productivity_modules",
                 "speed_modules",
                 "machine_modules",
+                "fill_machine_slots",
                 "beacons",
                 "inserters",
                 "belts",
@@ -118,6 +120,7 @@ fn sites(data: &Value) -> Answer<Map<Job>> {
             "byproducts",
             "build_prices",
             "machine_modules",
+            "fill_machine_slots",
             "beacons",
             "inserters",
             "belts",
@@ -457,7 +460,8 @@ fn local_job(ledger: &Ledger, job: &Job, site: &str) -> (Option<Value>, Vec<Stri
         }
         buildings.insert(op.recipe.clone(), op.machine.clone());
         modules.insert(op.recipe.clone(), op.prod);
-        if job.machine_modules && op.prod + op.speed < job.rules().machines[&op.machine].slots {
+        if job.machine_modules && (op.prod + op.speed < job.rules().machines[&op.machine].slots
+            || !job.fill_machine_slots && op.speed > 0) {
             speed.insert(op.recipe.clone(), op.speed);
         }
     }
@@ -481,6 +485,9 @@ fn local_job(ledger: &Ledger, job: &Job, site: &str) -> (Option<Value>, Vec<Stri
     }
     if !job.machine_modules {
         spec["machine_modules"] = json!(false);
+    }
+    if !job.fill_machine_slots {
+        spec["fill_machine_slots"] = json!(false);
     }
     if !speed.is_empty() {
         spec["speed_modules"] = json!(speed);

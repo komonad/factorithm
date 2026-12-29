@@ -67,6 +67,17 @@ impl Process {
         let factor = self.modules.speed_factor(db, self.prod, self.speed, sent);
         self.quality.machines.multiplier(db) * m.speed * factor / db.recipes[&self.recipe].time
     }
+    /// A fuel pickup can occupy the ingredient hand during a crafting cycle.
+    /// The per-row population needs positive spare capacity to recover.
+    pub(crate) fn fueled_population(&self, utilization: f64, rows: usize) -> Option<usize> {
+        if self.beacons || self.rules().machines[&self.machine].burner.is_none() || rows == 0 {
+            return None;
+        }
+        let nominal = self.runs_s / self.capacity(0) / rows as f64;
+        let minimum = (nominal / utilization - EPS).ceil() as usize;
+        Some(minimum.max(((nominal + EPS).floor() as usize).saturating_add(1)))
+    }
+
     pub fn solid_output(&self) -> Option<(&str, f64)> {
         self.outputs
             .iter()
@@ -123,31 +134,37 @@ fn solve_scope(mut scope: Scope<'_>, site: &str, layout: bool) -> Answer<(Plan, 
         scope.choices.remove("coal-liquefaction");
     }
     let result = match scope.solve() {
-        Err(original) if lava && !job.byproducts && job.recycle.is_empty() => {
+        Err(original) if (lava || !job.fluid_overflow.is_empty())
+            && !job.byproducts && !job.recycle_overflow && job.recycle.is_empty() => {
             // Each alternative relaxes one balance only. Disposing of both
             // sides of a joint output would allow unproductive cycles.
-            let choices = [
-                (
-                    "landfill",
-                    !scope.raw.contains("stone") && !job.per_min.contains_key("stone"),
-                ),
-                ("stone", true),
-                ("molten-copper", job.overflow_threshold() != 0),
-            ];
-            choices
-                .into_iter()
-                .find_map(|(item, enabled)| {
-                    if !enabled || scope.raw.contains(item) || job.per_min.contains_key(item) {
-                        return None;
-                    }
-                    let candidate = scope.melt_balance(item).ok()?;
-                    let product = if item == "landfill" { "stone" } else { item };
-                    let produced = candidate.ledger.operations.values().any(|(op, _)| {
-                        op.inputs.contains_key("lava") && op.outputs.contains_key(product)
-                    });
-                    (produced && candidate.ledger.disposed.contains_key(item)).then_some(candidate)
-                })
-                .ok_or(original)?
+            let mut choices = Vec::new();
+            if lava {
+                if !scope.raw.contains("stone") && !job.per_min.contains_key("stone") {
+                    choices.push("landfill");
+                }
+                choices.push("stone");
+                if job.overflow_threshold() != 0 {
+                    choices.push("molten-copper");
+                }
+            }
+            for (item, &level) in &job.fluid_overflow {
+                if level > 0 && !choices.contains(&item.as_str()) {
+                    choices.push(item);
+                }
+            }
+            choices.into_iter().find_map(|item| {
+                if scope.raw.contains(item) || job.per_min.contains_key(item) {
+                    return None;
+                }
+                let candidate = scope.balance_with_sink(item).ok()?;
+                let product = if item == "landfill" { "stone" } else { item };
+                let produced = candidate.ledger.operations.values().any(|(op, _)| {
+                    op.outputs.len() > 1 && op.outputs.contains_key(product)
+                        && (job.fluid_overflow.contains_key(item) || op.inputs.contains_key("lava"))
+                });
+                (produced && candidate.ledger.disposed.contains_key(item)).then_some(candidate)
+            }).ok_or(original)?
         }
         Err(_) if layout && job.raw.is_none() => {
             scope.infer_inputs();

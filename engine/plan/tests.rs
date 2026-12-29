@@ -211,6 +211,35 @@ fn empty_slots_preserve_machine_bonuses_and_optional_beacon_effects() {
 }
 
 #[test]
+fn selective_loadouts_leave_unlisted_recipes_and_spare_slots_empty() {
+    let mut spec = json!({
+        "per_min":{"electronic-circuit":120},
+        "raw":["iron-plate","copper-plate"], "beacons":false,
+        "buildings":{"electronic-circuit":"assembling-machine-2","copper-cable":"assembling-machine-2"},
+        "fill_machine_slots":false, "productivity_modules":{"electronic-circuit":1}
+    });
+    for planner in ["fixed","auto"] {
+        spec["planner"] = json!(planner);
+        let p=plan(spec.clone());
+        assert_eq!(p.processes.len(),2);
+        for step in &p.processes {
+            assert_eq!(step.prod,usize::from(step.recipe=="electronic-circuit"));
+            assert_eq!(step.speed,0);
+        }
+    }
+    spec["equipment"]=json!({"copper-cable":["assembling-machine-2"]});
+    let job=Job::parse(&spec.to_string()).unwrap();
+    assert_eq!(job.equipment["copper-cable"]["assembling-machine-2"],[0]);
+    spec["equipment"]=json!({"copper-cable":{"assembling-machine-2":[1,2]}});
+    spec["speed_modules"]=json!({"electronic-circuit":1});
+    let p=plan(spec);
+    for step in &p.processes {
+        assert!(step.prod>0);
+        assert_eq!(step.speed,usize::from(step.recipe=="electronic-circuit"));
+    }
+}
+
+#[test]
 fn network_replay_keeps_disabled_beacons_and_partial_loadouts() {
     let mut graph: Value =
         serde_json::from_str(include_str!("../../examples/network.json")).unwrap();

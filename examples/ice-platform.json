@@ -1,0 +1,85 @@
+{
+  "surface": "aquilo",
+  "per_min": {
+    "ice-platform": 5
+  },
+  "raw": [
+    "ammoniacal-solution",
+    "crude-oil"
+  ],
+  "recycle": [
+    "solid-fuel"
+  ],
+  "planner": "auto",
+  "objective": "compact",
+  "levels": {
+    "steel-plate": 0,
+    "low-density-structure": 0,
+    "processing-unit": 0,
+    "plastic-bar": 0,
+    "asteroid": 0,
+    "rocket-fuel": 0,
+    "rocket-part": 0,
+    "scrap-recycling": 0
+  },
+  "quality": {
+    "machines": "normal",
+    "inserters": "normal",
+    "beacons": "normal",
+    "modules": "normal",
+    "heating_towers": "normal"
+  },
+  "power": {
+    "pole": "medium-electric-pole",
+    "quality": "normal"
+  },
+  "machine_modules": false,
+  "beacons": false,
+  "modules": {
+    "productivity": {
+      "tier": 2
+    },
+    "speed": {
+      "tier": 2
+    },
+    "beacon": {
+      "tier": 2
+    }
+  },
+  "inserters": [
+    "inserter",
+    "fast-inserter",
+    "long-handed-inserter",
+    "bulk-inserter",
+    "burner-inserter"
+  ],
+  "inserter_capacity_level": 5,
+  "attempts": 16,
+  "keep": 1,
+  "seed": 49,
+  "seconds": 1200,
+  "period": 12,
+  "warmup": 600,
+  "belt_stack_size": 1,
+  "belts": {
+    "allowed": [
+      "basic"
+    ],
+    "input": {
+      "tier": "basic",
+      "stacked": false
+    },
+    "output": {
+      "tier": "basic",
+      "stacked": false
+    }
+  },
+  "buildings": {
+    "ammoniacal-solution-separation": "chemical-plant",
+    "solid-fuel-from-ammonia": "chemical-plant",
+    "ice-platform": "assembling-machine-3"
+  },
+  "fluid_overflow": {
+    "ammonia": 70
+  }
+}

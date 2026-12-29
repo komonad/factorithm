@@ -5,8 +5,11 @@ use crate::board::{Board, BEACON, P, POLE};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod arms;
 mod cover;
 mod runs;
+mod periods;
+pub(crate) use periods::periods;
 
 const REACH: i32 = 2 * 18;
 const PITCH: i32 = 2 * 3;
@@ -140,6 +143,7 @@ impl Layout {
             .iter()
             .map(|&p| (p, P(3, 3)))
             .collect::<Vec<_>>();
+        let periodic=periods(&self.beacons);
         let (score, longest) = run_score(&self.beacons, PITCH);
         json!({"arm_pairs":pairs, "unpaired_arms":self.arms.len()-pairs*2,
                "machine_lines":cover::count(&self.machines,3),"beacon_lines":cover::count(&towers,0),
@@ -147,6 +151,8 @@ impl Layout {
                "grid_columns":columns.len(),"grid_rows":rows.len(),
                "power_links":self.wires.len(),"axial_links":straight,
                "beacons":self.beacons.len(),"interior":centers,"in_run":row.len(),
+               "periodic_centers":periodic.centers,"breaks":periodic.breaks(self.beacons.len()),
+               "periodic_links":periodic.links,"periodic_sites":periodic.sites,"longest_periodic_run":periodic.longest,
                "run_score":score,"longest_run":longest,
                "machine_run_score":machines.score,"longest_machine_run":machines.longest,
                "arm_run_score":arms.score,"longest_arm_run":arms.longest})

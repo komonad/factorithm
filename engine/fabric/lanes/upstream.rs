@@ -1,9 +1,8 @@
 //! Reassign independent inlets and reserve junctions for crowded row ends.
 use super::*;
 
-fn place(draft: &mut Draft, ids: [usize; 2], d: u8) -> Option<()> {
+pub(super) fn place(draft: &mut Draft, ids: [usize; 2], d: u8) -> Option<()> {
     let [a, b] = ids.map(|i| &draft.links[i]);
-    let sink = Pin::new(a.to.p, d);
     let mut probe = crate::router::Probe::new(&draft.b, draft.size);
     for (i, l) in draft.links.iter().enumerate() {
         if !ids.contains(&i) {
@@ -14,6 +13,12 @@ fn place(draft: &mut Draft, ids: [usize; 2], d: u8) -> Option<()> {
         }
     }
     let site = probe.junction([(a.from, a.to), (b.from, b.to)], d)?;
+    attach(draft,ids,d,site,false)
+}
+
+fn attach(draft:&mut Draft,ids:[usize;2],d:u8,site:Pin,swap:bool)->Option<()> {
+    let [a,b]=ids.map(|i|&draft.links[i]);
+    let sink=Pin::new(a.to.p,d);
     let joint = Link {
         from: site,
         to: sink,
@@ -24,10 +29,20 @@ fn place(draft: &mut Draft, ids: [usize; 2], d: u8) -> Option<()> {
     for i in ids {
         let l = &mut draft.links[i];
         draft.b.tag(site.p, &l.item);
-        l.to = Pin::new(site.p, (l.to.d + site.d + 4 - d) % 4);
+        l.to = Pin::new(site.p, (l.to.d + site.d + 4 - d + 2*u8::from(swap)) % 4);
     }
     draft.links.push(joint);
     Some(())
+}
+
+pub(super) fn obstructed(draft:&Draft,ids:[usize;2])->bool{
+    ids.iter().any(|&i|{
+        let p=draft.links[i].to.before();
+        !p.inside(draft.size) || p.0==0 || p.0==draft.size.0-1
+            || draft.links.iter().enumerate().any(|(j,other)|j!=i && other.to.arrivals==0 && other.to.before()==p)
+            || draft.b.reserved.contains(&p)
+            || draft.b.get(p).is_some_and(|e|!e.name.ends_with("inserter"))
+    })
 }
 
 pub(crate) fn prepare(draft: &mut Draft) {
@@ -36,18 +51,99 @@ pub(crate) fn prepare(draft: &mut Draft) {
     }
     let eligible = shareable(&draft.b, draft.size, &draft.links, 0);
     for m in eligible {
-        if m.inputs.iter().any(|&i| {
-            let p = draft.links[i].to.before();
-            !p.inside(draft.size)
-                || draft.b.reserved.contains(&p)
-                || draft
-                    .b
-                    .get(p)
-                    .is_some_and(|e| !e.name.ends_with("inserter"))
-        }) {
+        if obstructed(draft,m.inputs) {
             let _ = place(draft, m.inputs, m.heading as u8);
         }
     }
+}
+
+/// A joint can be adjacent to the pickup or around its first corner.
+/// Enumerate its three incident contacts independently of complete paths,
+/// then negotiate those paths with every other net.
+fn offers(draft:&Draft,m:&crate::router::Merge,swap:bool)->Vec<(i64,i32,Pin)> {
+    let ids=m.inputs;
+    let [a,b]=ids.map(|i|&draft.links[i]);
+    let d=m.heading as u8;
+    let sink=Pin::new(a.to.p,d);
+    let mut claims=BTreeSet::new();
+    for (j,l) in draft.links.iter().enumerate(){
+        if !ids.contains(&j) && l.from.next()!=l.to.p {
+            claims.insert(l.from.next());
+            if l.to.arrivals==0 {claims.insert(l.to.before());}
+        }
+    }
+    let free=|p:P|p.inside(draft.size) && p.0>0 && p.0<draft.size.0-1
+        && !claims.contains(&p) && !draft.b.reserved.contains(&p) && draft.b.get(p).is_none();
+    let mut choices=vec![];
+    for p in rect(P(1,0),draft.size-P(1,0)) {
+        if !free(p){continue;}
+        for dir in DIRS {
+            let from=Pin::new(p,dir);
+            if from.next()==sink.p {
+                if dir!=d {continue;}
+            }else if !free(from.next()){continue;}
+            let pins=[a,b].map(|l|Pin::new(p,(l.to.d+dir+4-d+2*u8::from(swap))%4));
+            if [a,b].into_iter().zip(pins).any(|(l,to)|{
+                if l.from.next()==p {return l.from.d!=to.d;}
+                !free(to.before()) || from.next()==l.from.next()
+            }){continue;}
+            if DIRS.into_iter().any(|v|{
+                let prev=p.step(v,-1);
+                draft.b.feeds_belt(prev,v) && ![a,b].iter().any(|l|l.from.p==prev && l.from.d==v)
+            }) {continue;}
+            let cost=crate::solver::floor::wire(a.from,pins[0])
+                +crate::solver::floor::wire(b.from,pins[1])
+                +crate::solver::floor::wire(from,sink);
+            choices.push((i64::from(cost),p.distance(sink.p),from));
+        }
+    }
+    choices
+}
+
+pub(super) fn alternatives(draft:&Draft,allow_swap:bool)->Vec<Draft>{
+    let mut merges=shareable(&draft.b,draft.size,&draft.links,0);
+    merges.retain(|m|obstructed(draft,m.inputs));
+    if merges.is_empty() {return vec![];}
+    let mut assignments=vec![];
+    for m in &merges {
+        let mut choices=Vec::new();
+        for swap in [false,true] {
+            if swap && !(allow_swap && m.swappable){continue;}
+            for (cost,distance,pin) in offers(draft,m,swap) {
+                choices.push((cost,distance,pin,swap));
+            }
+        }
+        if choices.is_empty(){return vec![];}
+        assignments.push((m,choices));
+    }
+    assignments.sort_by_key(|(_,v)|v.len());
+    let mut seen=BTreeSet::new();
+    let mut result=vec![];
+    for phase in 0..3 {
+        let mut taken=BTreeSet::new();
+        let mut solution=vec![];
+        for (_,choices) in &assignments {
+            let best=choices.iter().filter(|&&(_,_,p,_)|{
+                p.p.neighbors().into_iter().chain([p.p]).all(|q|!taken.contains(&q))
+            }).min_by_key(|&&(cost,length,p,swap)|{
+                let rank=match phase {
+                    0=>i64::from(length)*8+cost,
+                    1=>cost,
+                    _=>cost+4*i64::from(length)+i64::from(!swap)*8,
+                };
+                (rank,p.p,p.d,swap)
+            });
+            let Some(&(_,_,p,swap))=best else {break};
+            taken.extend([p.p,p.next(),p.p.step((p.d+1)%4,1),p.p.step((p.d+3)%4,1)]);
+            solution.push((p.p,p.d,swap));
+        }
+        if solution.len()!=assignments.len() || !seen.insert(solution.clone()){continue;}
+        let mut changed=draft.clone();
+        if assignments.iter().zip(solution).all(|((m,_),(p,d,swap))|{
+            attach(&mut changed,m.inputs,m.heading as u8,Pin::new(p,d),swap).is_some()
+        }){result.push(changed);}
+    }
+    result
 }
 
 fn swap(d: &mut Draft, i: usize, j: usize) {

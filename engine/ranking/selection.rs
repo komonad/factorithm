@@ -70,7 +70,7 @@ fn narrow(rows: &[Value], ids: &mut Vec<usize>, key: &str, slack: f64) -> Answer
 }
 
 pub(super) fn select(rows: &[Value], mut ids: Vec<usize>, goal: &str, slack: f64) -> Answer<usize> {
-    if matches!(goal, "occupancy" | "used_fraction") {
+    if matches!(goal, "occupancy" | "used_fraction" | "non_routing_occupancy") {
         ids = efficient(rows, &ids)?;
     }
     let tolerance = if matches!(goal, "area" | "balanced") {
@@ -79,6 +79,17 @@ pub(super) fn select(rows: &[Value], mut ids: Vec<usize>, goal: &str, slack: f64
         0.
     };
     narrow(rows, &mut ids, goal, tolerance)?;
+    if goal == "manhattan_hull" {
+        ids = efficient(rows,&ids)?;
+        narrow(rows,&mut ids,"non_routing_occupancy",0.)?;
+    } else if goal == "non_routing_occupancy" {
+        narrow(rows,&mut ids,"manhattan_hull",0.)?;
+    }
+    if matches!(goal,"manhattan_hull"|"non_routing_occupancy") {
+        for key in ["area","wiring","alignment"] {
+            narrow(rows,&mut ids,key,0.)?;
+        }
+    }
     narrow(rows, &mut ids, "area", slack)?;
     for key in [
         "interface_width",
@@ -136,7 +147,7 @@ pub(super) fn priorities(
                 .ok_or("无效排序条件")?;
             (k.as_str(), num(v)?)
         };
-        if k == "occupancy" || k == "used_fraction" {
+        if matches!(k, "occupancy" | "used_fraction" | "non_routing_occupancy") {
             ids = efficient(rows, &ids)?;
         }
         terms.push(k);
@@ -145,10 +156,14 @@ pub(super) fn priorities(
             k,
             "occupancy"
                 | "machine_occupancy"
+                | "non_routing_occupancy"
                 | "used_fraction"
                 | "direct"
                 | "beacon_joins"
                 | "beacon_run_score"
+                | "beacon_periodic_links"
+                | "beacon_periodic_sites"
+                | "longest_periodic_run"
                 | "machine_run_score"
                 | "arm_run_score"
                 | "row_score"

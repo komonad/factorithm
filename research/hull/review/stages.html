@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>建造条件 · Factorithm</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f9;color:#192b41;font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+header{background:white;border-bottom:1px solid #d6e1ed}header div,main{width:min(1250px,94%);margin:auto}
+header div{display:flex;align-items:center;gap:24px;height:60px}header b{font-size:19px}header a:first-of-type{margin-left:auto}
+a{color:#214dde;text-decoration:none}a:hover{text-decoration:underline}main{padding-bottom:40px}h1{font-size:27px;margin:25px 0 3px}
+p{margin:5px 0;color:#51667e}.count{display:grid;grid-template-columns:repeat(4,1fr);background:white;border-radius:12px;border:1px solid #d7e1ef;margin:20px 0;padding:17px 0}
+.count>div{padding:0 22px;border-left:1px solid #dde6f0;display:flex;flex-direction:column;gap:3px}.count>div:first-child{border:0}.count span,small{color:#59708a;font-size:13px}.count strong{font-size:26px;line-height:1.25}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0;align-items:center}button,input{font:inherit;border-radius:6px;background:white;color:inherit;padding:7px 14px;border:1px solid #c9d6e8}button{cursor:pointer}button[aria-pressed=true]{background:#234fe2;color:white;border-color:#234fe2}input{margin-left:auto;min-width:230px}
+#grid{border-radius:12px;border:1px solid #d7e1ef;overflow:hidden;background:#fff}.row{display:grid;grid-template-columns:1.4fr 1fr 1.35fr 1.45fr 30px;align-items:center;gap:18px;padding:15px 20px}
+.row>span{min-width:0;overflow-wrap:anywhere}.head{background:#f7fafe;font-weight:600;color:#526782;padding-top:11px;padding-bottom:11px}
+details{border-top:1px solid #dce5ef}summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary:hover,details[open]>summary{background:#f5f8fe}
+summary:after{content:"＋";text-align:right;color:#5476b8;font-weight:bold;font-size:17px}details[open] summary:after{content:"−"}
+.row small{display:block;margin-top:3px}.ok{color:#03765f}.bad{color:#b14128}.pending{color:#6a7184}.facts{display:grid;grid-template-columns:1fr 1fr;gap:25px;
+padding:18px 20px;background:#f9fbff;border-top:1px solid #dce5ef}.facts>div{min-width:0}.facts h3{font-size:15px;margin:0 0 9px}
+.facts p{font-size:13px;overflow-wrap:anywhere;margin:6px 0}.facts p b{color:#2d415d}.facts a{display:inline-block;margin-top:5px;margin-right:18px;font-weight:600}
+footer{margin:19px 0;color:#536480;font-size:13px}.copy{font-size:13px;margin-top:8px;padding:5px 11px}
+#amount{font-size:13px;color:#546986;margin-left:6px}
+@media(max-width:860px){.row{grid-template-columns:1fr 1fr;gap:8px;padding:13px}.head,.row:after{display:none}.row>span:first-child{grid-column:1/-1;font-size:16px}.row>span:nth-child(2){grid-column:1/-1;color:#61718b}.row>span:nth-child(2) small{display:inline;margin-left:5px}.count{grid-template-columns:1fr 1fr;gap:10px 0}.count>div{border:0;padding:0 13px}.facts{grid-template-columns:1fr;padding:14px}.count strong{font-size:21px}input{width:100%}button{font-size:13px;padding:6px 11px}header div{gap:13px}header b{font-size:16px}header a{font-size:13px}h1{font-size:22px}}
+</style>
+</head>
+<body>
+<header><div><b>Factorithm</b><a href="./">蓝图对比</a><a href="summary.html">同条件基准</a></div></header>
+<main>
+<h1>蓝图建造条件</h1>
+<p>按 Factorio 2.1.28 太空时代原型检查成图中的设备、插件、配方和研究前置。展开各行查看物料需求与实测条件。</p>
+<div class="count" id="counts"></div>
+<nav id="chapter" aria-label="发展阶段"><button data-stage="全部">全流程</button></nav>
+<nav aria-label="筛选检查结果"><button data-mode="all">全部</button><button data-mode="hidden">含隐藏物品</button><button data-mode="tech">超出阶段</button><button data-mode="measured">已复测</button><button data-mode="commission">普通接口实测</button><span id="amount"></span><input id="query" type="search" placeholder="搜索产线、建筑或物料" aria-label="搜索产线、建筑或物料"></nav>
+<div id="grid"><div class="row head"><span>产线</span><span>目标阶段</span><span>发布版检查</span><span>当前方案</span><span></span></div><div id="rows"></div></div>
+<footer>“阶段”是各组示例选定的可用科技范围。运量表示机械臂运量加成，层数表示传送带堆叠上限。发布版按未指定研究时求解器采用的默认上限计，超出预算的组合仍可在较低等级下重新测试。两个问题类别可以重叠。<br>
+当前方案通过进料、科技、布局约束和游戏取货四项检查。进料按图中实体的过滤器、接口清单与物料平衡逐一核对。测量使用平地、独立测试接口、充足外供和电力。原料由厂外提供，供料工厂、发电与跨星运输另计。施工版沿用厂内布局，将测试口换成普通带口与管口，由外部电网供电。“普通接口实测”保留施工图的普通带口与管口，测试设备外移一格后重新验收。停取实验在预热期暂停取货，恢复取货后再计量。<br>
+造价按统一权重计算，供料按每秒列示。副产物回收的原料量为计划期望值。面积不计厂外接口。点击产线名称可查看详情。</footer>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const {rows,labels}=JSON.parse(document.querySelector("#data").textContent);
+const $=k=>document.getElementById(k), fmt=x=>x.toLocaleString("zh-CN",{maximumFractionDigits:3});
+const pack={automation:"红",logistic:"绿",military:"灰",chemical:"蓝",production:"紫",utility:"黄",space:"太空",metallurgic:"冶金",agricultural:"农业",electromagnetic:"电磁",cryogenic:"低温",promethium:"钷素"};
+const planet={vulcanus:"祝融星",fulgora:"雷神星",gleba:"句芒星",aquilo:"玄冥星"};
+const label=k=>labels[k]||k;
+const list=a=>Object.entries(a).map(([k,n])=>label(k)+" × "+fmt(n)).join("、");
+const supply=a=>Object.entries(a).map(([k,n])=>label(k)+" "+fmt(n)).join("、");
+const hidden=r=>!!r.old?.assumptions.hidden,tech=r=>Object.keys(r.old?.beyond||{}).length>0;
+const count=f=>rows.filter(f).length;
+$("counts").innerHTML=[["原有示例",count(r=>r.old)],["含隐藏物品",count(hidden),"bad"],["超出目标阶段",count(tech),"bad"],["阶段与游戏复测通过",count(r=>r.new)+" / "+rows.length,"ok"]].map(([k,n,c])=>'<div><span>'+k+'</span><strong class="'+(c||'')+'">'+n+'</strong></div>').join("");
+const info={capacity:"机械臂运量",layers:"带堆叠",quality:"品质"};
+function issues(r){
+ if(!r.old)return '<b>新增示例</b>';
+
+ const s=[];
+ if(hidden(r))s.push("隐藏溢流阀");
+ const hardware=Object.keys(r.old.beyond).filter(k=>!k.startsWith("model/")).map(k=>label(k.split("/")[1]));
+ if(hardware.length)s.push(...hardware);
+ const a=r.old.assumptions;
+ if(a.capacity)s.push("运量 "+a.capacity[0]+" 级");if(a.layers)s.push("堆叠 "+a.layers[0]+" 层");
+ return s.length?'<b class="bad">'+s.slice(0,2).join(" · ")+'</b><small>'+(s.length>2?"另有 "+(s.length-2)+" 项 · ":"")+"展开查看</small>":r.old.fits?'<b class="ok">符合阶段</b>':'需核对';
+}
+function spec(a){
+ const m=a.metrics;
+ const from=kind=>Object.keys(a.origins).filter(k=>a.origins[k]===kind).map(label).join("、");
+ const imported=from("imports");
+ return '<p><b>进料起点</b>　'+a.boundary+(imported?" · 跨星运入 "+imported:"")+'</p>'+
+ (a.ignition?'<p><b>点火库存</b>　'+fmt(a.ignition)+' 件燃料，预热后由厂内接替</p>':'')+
+ '<p><b>研究</b>　'+Object.keys(pack).filter(k=>a.packs.includes(k)).map(k=>pack[k]).join("、")+"科技包"+(a.planets.length?" · "+a.planets.map(k=>planet[k]||k).join("、"):"")+
+ '</p><p><b>机械臂运量</b>　'+a.capacity+' 级 · 传送带最多 '+a.layers+' 层'+(a.implicit?"（默认值）":"")+
+ '</p><p><b>主体</b>　'+m.width+' × '+m.height+' 格 · 走线 '+fmt(m.wire)+' 格 · 造价 '+fmt(m.cost)+(m.diagonal?" · "+m.diagonal+" 条斜线":" · 电网全横竖")+
+ '</p><p><b>每秒外供</b>　'+supply(a.supply)+'</p><p><b>设备</b>　'+list(a.equipment)+'</p>'+
+ (Object.keys(a.installed).length?'<p><b>插件与预装物资</b>　'+list(a.installed)+'</p>':'')+
+ (a.feed?'<p><b>实测废料</b>　'+fmt(a.feed)+' 件/秒</p>':'')+
+ (a.delivered?'<p><b>游戏实测</b>　'+fmt(a.seconds/60)+' 分钟，每 '+a.period+' 秒取货，按时交付 '+list(a.delivered)+(a.strict?"。逐秒产出达标。":"。")+'</p>':'')+
+ (a.commission?'<p class="ok"><b>普通接口实测</b>　'+
+   (a.commission.stall?'停取 '+fmt(a.commission.stall)+' 秒后恢复，':'')+
+   fmt(a.commission.seconds/60)+' 分钟交付 '+list(a.commission.delivered)+
+   (a.commission.minimum!=null?'。测量期最低温度 '+fmt(a.commission.minimum)+' °C，冻结 0 刻':'')+'</p>':'')+
+ '<small>测试图 SHA-256　'+a.sha.slice(0,12)+(a.commission?'　施工图 '+a.commission.sha.slice(0,12):'')+'</small>';
+}
+function compare(r){
+ const a=r.old,b=r.new;
+ let extra=Object.entries(a?.beyond||{}).map(([k,v])=>'<p class="bad">'+(info[k.split("/")[1]]||label(k.split("/")[1]))+'　'+v.map(n=>planet[n]||(pack[n]||n)+"科技包").join("、")+"</p>").join("");
+ if(hidden(r))extra+='<p class="bad">原型中的溢流阀为隐藏物品，没有常规制造配方。</p>';
+ const prior=a?'<h3>发布版</h3>'+extra+spec(a):'<h3>供料与启动</h3><p>'+r.focus+'</p>';
+ const details='<div class="facts"><div>'+prior+'</div><div><h3>当前方案</h3>'+
+ (b?spec(b):'<p>尚无符合当前阶段与完整取货测试的复测记录。</p>')+
+ '<div>'+(r.pair?'<a href="./#'+r.pair+'">并排查看蓝图 ↗</a>':'')+
+ (r.placed?'<small>无编辑器扩展 · 成功放置 '+fmt(r.placed)+' 个实体　</small>':'')+
+ (r.build?'<a href="'+r.build+'" download>下载施工蓝图 ↓</a>':'')+'</div></div></div>';
+ const result=b?'<b class="ok">'+(b.commission?'普通接口通过':'按时交付')+' · '+b.metrics.width+' × '+b.metrics.height+'</b><small>运量 '+b.capacity+' 级 · '+b.layers+' 层 · '+fmt(b.seconds/60)+' 分钟</small>':'<span class="pending">待复测</span>';
+ return '<details id="'+r.id+'"><summary class="row"><span><b>'+r.title+'</b><small>'+r.id+'</small></span><span>'+r.chapter+'<small>'+r.stage+'</small></span><span>'+issues(r)+'</span><span>'+result+'</span></summary>'+details+'</details>';
+}
+let mode="all",chapter="全部";
+for(const title of new Set(rows.map(r=>r.chapter))){
+ const tab=document.createElement("button");
+ tab.dataset.stage=tab.textContent=title;
+ $("chapter").append(tab);
+}
+const chapters=document.querySelectorAll("[data-stage]");
+for(const tab of chapters)tab.onclick=()=>{chapter=tab.dataset.stage;show()};
+const buttons=document.querySelectorAll("[data-mode]");
+function show(){
+ const q=$("query").value.trim().toLowerCase();
+ const visible=rows.filter(r=>(chapter==="全部"||chapter===r.chapter)&&(mode==="hidden"?hidden(r):mode==="tech"?tech(r):mode==="measured"?r.new:mode==="commission"?r.new?.commission:true)&&
+ [r.title,r.id,r.stage,...[r.old,r.new].filter(Boolean).flatMap(a=>[...Object.keys(a.equipment),...Object.keys(a.installed),...Object.keys(a.supply),...Object.keys(a.production)].flatMap(k=>[k,label(k)]))].join(" ").toLowerCase().includes(q));
+ $("rows").innerHTML=visible.map(compare).join("");$("amount").textContent=visible.length+" 项";
+ for(const tab of chapters)tab.setAttribute("aria-pressed",String(tab.dataset.stage===chapter));
+ for(const b of buttons)b.setAttribute("aria-pressed",String(b.dataset.mode===mode));
+}
+for(const b of buttons)b.onclick=()=>{mode=b.dataset.mode;show()};
+$("query").oninput=show;show();
+const target=$(location.hash.slice(1));
+if(target?.tagName==="DETAILS"){target.open=true;target.scrollIntoView();}
+</script>
+</body></html>

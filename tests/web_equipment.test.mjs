@@ -70,6 +70,19 @@ test("a machine list exposes each legal productivity count including an empty se
   });
 });
 
+test("empty spare slots coexist with explicit counts and equipment domains", () => {
+  const config = { fill_machine_slots: false };
+  assert.deepEqual(slotOptions(config, row.recipe, row.machines[0]), { max: 5, speed: 0 });
+  assert.deepEqual(readDomain(config, row), { "electromagnetic-plant": [0] });
+  config.equipment = { [row.recipe]: ["assembling-machine-3"] };
+  assert.deepEqual(readDomain(config, row), { "assembling-machine-3": [0] });
+  writeDomain(config, row.recipe, { "assembling-machine-3": [1, 2] });
+  assert.deepEqual(readDomain(config, row), { "assembling-machine-3": [1, 2] });
+  config.speed_modules = { [row.recipe]: 1 };
+  assert.deepEqual(slotOptions(config, row.recipe, row.machines[1]), { max: 3, speed: 1 });
+  assert.match(equipmentError({ fill_machine_slots: 1 }, settings), /布尔/);
+});
+
 test("quality and pole options follow the active catalog", () => {
   const config = { quality: { inserters: "normal" } };
   assert.equal(equipmentError(config, settings), undefined);

@@ -2,8 +2,14 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
-use std::fmt::Write;
+mod model;
+pub(crate) mod terminals;
+pub(crate) use model::{Costs, Hardware, Obstacles, Request, Solution};
 mod approach;
+mod memo;
+pub(crate) use memo::{batch, solve};
+pub(crate) mod reach;
+pub(crate) mod corridor;
 mod exchange;
 mod trunk;
 pub(crate) use approach::Probe;
@@ -12,18 +18,22 @@ const INF: i32 = 100_000_000;
 pub(crate) const SURFACE_STEP: i32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Edge {
-    from: usize,
-    to: usize,
-    kind: usize,
+pub(crate) struct Edge {
+    pub from: usize,
+    pub to: usize,
+    pub kind: usize,
 }
 #[derive(Default, Clone)]
 struct Route {
     edges: Vec<Edge>,
     resources: Vec<usize>,
     bends: usize,
+    choice: Option<(usize,usize)>,
+    cost:i32,
+    origin:usize,
 }
-enum Net {
+#[derive(Clone, Hash, PartialEq, Eq)]
+pub(crate) enum Net {
     Belt(usize, usize, usize, usize),
     Pipe(Vec<usize>),
 }
@@ -32,6 +42,7 @@ enum Net {
 struct Slot {
     history: i32,
     usage: i32,
+    hull_cost:u8,
     blocked: bool,
     reserved: bool,
     belt_end: bool,
@@ -150,6 +161,9 @@ struct Grid {
     weight: i32,
     fixed: Vec<usize>,
     socket: Vec<u8>,
+    through: Vec<u8>,
+    isolate: bool,
+    headers: std::collections::BTreeMap<usize, std::sync::Arc<[usize]>>,
     wet: Vec<usize>,
     wet_cache: Vec<(u32, i32)>,
     epoch: u32,
@@ -164,6 +178,7 @@ struct Grid {
     hardware: i32,
     bend: i32,
     guards: Vec<usize>,
+    departures:Vec<u8>,
     driver: usize,
     branch: bool,
     bounds: Vec<i32>,
@@ -228,7 +243,7 @@ struct RerouteState {
 impl Archive {
     fn remember(&mut self, routes: &[Route]) {
         for (pool, route) in self.paths.iter_mut().zip(routes) {
-            if pool.iter().rev().any(|path| path.edges == route.edges) || !route.simple() {
+            if pool.iter().rev().any(|path| path.edges == route.edges && path.choice==route.choice) || !route.simple() {
                 continue;
             }
             if pool.len() == self.limit {
@@ -359,6 +374,9 @@ impl Grid {
             weight: 0,
             fixed: vec![0; n],
             socket: vec![4; n],
+            through: vec![4; n],
+            isolate: false,
+            headers: Default::default(),
             wet: vec![0; n],
             wet_cache: vec![(0, 0); n],
             epoch: 0,
@@ -373,6 +391,7 @@ impl Grid {
             hardware: 0,
             bend: 0,
             guards: vec![0; n],
+            departures:vec![0;n],
             driver: 0,
             branch: false,
             bounds: vec![INF; n],
@@ -419,7 +438,7 @@ impl Grid {
         {
             INF
         } else {
-            s.history + s.usage * self.weight
+            s.history + s.usage * self.weight + i32::from(s.hull_cost)
         }
     }
     fn reset(&mut self) {
@@ -450,6 +469,10 @@ impl Grid {
         end_d: usize,
         limit: i32,
     ) -> Option<Route> {
+        self.belt_from(start,d,finish,end_d,limit,&[])
+    }
+
+    fn belt_from(&mut self,start:usize,d:usize,finish:usize,end_d:usize,limit:i32,launches:&[usize])->Option<Route>{
         self.driver = start + 1;
         let flex = end_d & 4 != 0;
         // Bits 4..7 restrict flexible endpoints to lane-compatible headings.
@@ -464,14 +487,23 @@ impl Grid {
         } else {
             self.step(finish, end_d ^ 2)?
         };
-        let origin = 4 * start + d;
+        let departures=self.departures[start];
         let step_cost = if self.hardware > 0 {
             ((self.hardware + 12) / 12).min(SURFACE_STEP)
         } else {
             8
         };
         self.reset();
-        self.push(origin, origin, 0, 0, 0);
+        // Each admissible heading has independent predecessor state. Only
+        // the chosen path claims a first tile during congestion negotiation.
+        for &source in if launches.is_empty() { std::slice::from_ref(&start) } else { launches } {
+            for dir in 0..4{
+                if (departures==0 && dir!=d) || (departures!=0 && departures & (1<<dir)==0) {continue;}
+                if dir!=d && self.step(source,dir)==Some(finish){continue;}
+                let root=4*source+dir;
+                self.push(root,root,0,0,0);
+            }
+        }
         let mut route = Route::default();
         while let Some(Reverse((estimate, neg, i))) = self.queue.pop() {
             if estimate > limit {
@@ -489,7 +521,7 @@ impl Grid {
                     && self.step(p, dir) == Some(finish))
             {
                 let mut cur = i;
-                while cur != origin {
+                while self.back[cur].0 != cur {
                     let (prev, kind) = self.back[cur];
                     let from = self.step(prev / 4, prev % 4).unwrap();
                     route.edges.push(Edge {
@@ -500,7 +532,9 @@ impl Grid {
                     cur = prev;
                 }
                 route.edges.reverse();
-                route.count_bends(d, end_d);
+                route.origin=cur/4;
+                route.cost=v;
+                route.count_bends(cur%4, end_d);
                 for e in &route.edges {
                     self.resources(*e, &mut route.resources);
                 }
@@ -658,6 +692,22 @@ impl Grid {
             }
         }
     }
+    fn headers(&mut self, request:&Request, through:bool) {
+        if through {
+            for &(p,d) in &request.through {self.through[p]=d;}
+        }
+        for taps in &request.headers {
+            let group=std::sync::Arc::<[usize]>::from_iter(taps.iter().copied()
+                .filter(|&p|through || self.fixed[p]!=0));
+            if group.len()<2 {continue;}
+            for &p in group.iter() {self.headers.insert(p,group.clone());}
+        }
+    }
+    fn alternate(&self, terms:&[usize])->bool {
+        terms.iter().any(|p|self.headers.get(p)
+            .is_some_and(|group|group.iter().any(|&i|self.through[i]<4)))
+    }
+
     // Rebuild one fluid tree at a time with every other routed resource locked.
     // Different roots expose different branch points for the next terminal.
     fn polish_pipes(
@@ -741,6 +791,38 @@ impl Grid {
             order.reverse();
         }
     }
+    /// The hardware exchange may move several complete routes at once.
+    /// Keep fixed reservations and non-belt resources outside its budget.
+    fn exchange_menu(&mut self, nets: &[Net], routes: &mut [Route], config: Hardware, protected: &[usize]) {
+        let bill=|routes:&[Route],g:&Grid| {
+            let mut totals=[0usize; 3];
+            for (n,r) in nets.iter().zip(routes) {
+                if let Net::Belt(..)=n{
+                    let [length,pairs,_,_]=r.estimate(g);
+                    totals[0]+=length;
+                    totals[1]+=pairs;
+                    totals[2]+=r.bends;
+                }
+            }
+            totals
+        };
+        let before=bill(routes,self);
+        let original=routes.to_vec();
+        let state=(self.hardware,self.bend,self.polish,self.weight);
+        let slots=self.slots.clone();
+        for &p in protected {self.slots[p].history=INF;}
+        self.minimize_hardware(nets, routes, config.price, config.passes, config.extra_pairs, config.exchanges);
+        (self.hardware, self.bend, self.polish, self.weight)=state;
+        let after=bill(routes,self);
+        if after[0] > before[0] || after[1] > before[1] + config.extra_pairs
+            || after[2] > before[2] || after==before || self.slots.iter().any(|s|s.usage>1) {
+            self.slots=slots;
+            routes.clone_from_slice(&original);
+        } else {
+            for (s,prev) in self.slots.iter_mut().zip(slots) {s.history=prev.history;}
+        }
+    }
+
     // Keep machine faces, power, pipes and all other live routes fixed during each exchange.
     // Each frontier is sampled with all other nets temporarily fixed. The multiple-choice
     // knapsack shares one tunnel budget between the nets. Exclusion cuts keep replacements
@@ -789,8 +871,9 @@ impl Grid {
             )
         };
         for (r, n) in routes.iter_mut().zip(nets) {
-            if let Net::Belt(_, d, _, end) = *n {
-                r.count_bends(d, end);
+            if let Net::Belt(a, d, _, end) = *n {
+                let start=r.edges.first().and_then(|e|(0..4).find(|&v| self.step(a,v)==Some(e.from))).unwrap_or(d);
+                r.count_bends(start, end);
             }
         }
         let limit = routes.iter().map(|r| score(r).1).sum::<usize>() + cap;
@@ -944,7 +1027,8 @@ impl Grid {
                 let Some(path) = path else {
                     continue;
                 };
-                if !path.simple() || score(&path).0 >= score(old).0 {
+                if !path.simple() || score(&path).0 >= score(old).0
+                    || path.resources.iter().any(|&p|self.slots[p].usage>0 && owner[p]==usize::MAX) {
                     continue;
                 }
                 let mut hit: Vec<usize> = path
@@ -1106,6 +1190,11 @@ impl Grid {
         prior: &Route,
         radius: i32,
     ) -> Option<Route> {
+        if self.alternate(terms) {
+            // A splice represents only surface junctions. Rebuild this tree
+            // with full face directions when a terminal crosses a fluid box.
+            return None;
+        }
         // A direct underground endpoint has one surface direction. The
         // component splice below assumes a free junction at every terminal.
         if prior
@@ -1176,6 +1265,14 @@ impl Grid {
         for _ in 0..=terms.len() {
             let mut graph = vec![0usize; self.n];
             let mut portals = std::collections::HashMap::<usize, Vec<usize>>::new();
+            for &p in terms {
+                if let Some(taps) = self.headers.get(&p).filter(|t| t[0] == p) {
+                    for &q in &taps[1..] {
+                        portals.entry(p).or_default().push(q);
+                        portals.entry(q).or_default().push(p);
+                    }
+                }
+            }
             let mut resources = Vec::new();
             for &e in &edges {
                 self.resources(e, &mut resources);
@@ -1234,6 +1331,7 @@ impl Grid {
                     edges,
                     resources,
                     bends: prior.bends,
+                    ..Default::default()
                 };
                 return answer.simple().then_some(answer);
             }
@@ -1334,6 +1432,7 @@ impl Grid {
             self.wet_cache.fill((0, 0));
             self.epoch = 1;
         }
+        let pipe_reach = crate::catalog::data().pipe_reach;
         // Use heading states during finishing. Congestion negotiation can use
         // one state per tile because its fluid cost is direction independent.
         let stride = if self.bend > 0 { 4 } else { 1 };
@@ -1384,6 +1483,9 @@ impl Grid {
                 return Some((path, bends));
             }
             for d in 0..4 {
+                // The search may leave a machine only through the face of
+                // this particular box. Interior states consume no pipe tile.
+                if self.through[i] < 4 && self.through[i] as usize != d { continue; }
                 let Some(a) = self.step(i, d) else { continue };
                 let h = goal.map_or(0, |q| self.heuristic(a, q));
                 let heading = d % stride;
@@ -1391,6 +1493,7 @@ impl Grid {
                     self.bend * i32::from(self.back[key].0 != key && key % stride != heading);
                 if v + SURFACE_STEP + turn < self.dist[a * stride + heading]
                     && !bans.contains(&(a, a))
+                    && (self.through[a] >= 4 || self.through[a] as usize == d ^ 2)
                 {
                     let wet = self.wet_price(a, net);
                     self.push(
@@ -1406,8 +1509,8 @@ impl Grid {
                 // an ordinary pipe to retain its other connections.
                 let on_port = self.back[key].0 == key
                     && goal.is_some()
-                    && starts.len() == 1
                     && self.socket[i] as usize == d
+                    && starts.iter().all(|&p| p == i || self.through[p] < 4)
                     && (0..4)
                         .filter_map(|q| self.step(i, q))
                         .all(|p| !self.tree[p] && !self.local[p] && self.fixed[p] == 0);
@@ -1424,7 +1527,7 @@ impl Grid {
                     let mut cost = self.price(layer + a);
                     let mut r = a;
                     let (max_len, step) = self.ray(a, d);
-                    for len in 1..=10.min(max_len - 1) {
+                    for len in 1..=pipe_reach.min(max_len - 1) {
                         r = r.wrapping_add_signed(step);
                         let price = self.price(layer + r);
                         if price >= INF || cost >= INF {
@@ -1432,10 +1535,18 @@ impl Grid {
                         }
                         cost += price;
                         let outlet = self.price(r);
-                        if len < 2 || outlet >= INF {
+                        // Adjacent mouths isolate their two lateral faces.
+                        // Two surface pipes otherwise dominate this pair.
+                        if outlet >= INF
+                            || len == 1
+                                && (!self.isolate
+                                    || self.wet_price(a, net) < INF
+                                        && self.wet_price(r, net) < INF)
+                        {
                             continue;
                         }
                         let s = r.wrapping_add_signed(step);
+                        if self.through[s] < 4 && self.through[s] as usize != d ^ 2 { continue; }
                         if bans.contains(&(s, s)) || bans.contains(&(a.min(r), a.max(r))) {
                             continue;
                         }
@@ -1479,8 +1590,17 @@ impl Grid {
                 std::mem::swap(&mut root, &mut pending[i]);
             }
         }
-        let mut tree = vec![root];
-        self.tree[root] = true;
+        let mut tree = if let Some(taps) = self.headers.get(&root) {
+            taps.to_vec()
+        } else {
+            vec![root]
+        };
+        for &p in &tree {
+            self.tree[p] = true;
+        }
+        if tree.len() > 1 {
+            pending.retain(|&p| !self.tree[p]);
+        }
         let mut known = 0;
         let mut ok = true;
         while !pending.is_empty() {
@@ -1490,22 +1610,32 @@ impl Grid {
             }
             let mut best = (i32::MAX, 0, 0);
             for (i, &p) in pending.iter().enumerate() {
-                for &q in &tree {
-                    best = best.min((self.distance(p, q), i, q));
+                let extra = self.headers.get(&p).filter(|t| t[0] == p)
+                    .into_iter().flat_map(|g| g.iter().copied()).filter(|&q| self.through[q] < 4);
+                for site in std::iter::once(p).chain(extra) {
+                    for &q in &tree {
+                        best = best.min((self.distance(site, q), i, q));
+                    }
                 }
             }
             let start = pending.swap_remove(best.1);
             if self.tree[start] {
                 continue;
             }
-            let Some((path, bends)) = self.pipe_search(&[start], Some(best.2), net) else {
+            let taps = self.headers.get(&start).cloned();
+            let starts = taps.as_deref().unwrap_or(std::slice::from_ref(&start));
+            let Some((path, bends)) = self.pipe_search(starts, Some(best.2), net) else {
                 ok = false;
                 break;
             };
             route.bends += bends;
-            if !path.iter().any(|e| e.kind >= 9 && e.from == start) {
-                self.tree[start] = true;
-                tree.push(start);
+            for &p in starts {
+                if path.iter().any(|e| e.kind >= 9 && e.from == p) { continue; }
+                self.tree[p] = true;
+                tree.push(p);
+            }
+            if starts.len() > 1 {
+                pending.retain(|&p| !self.tree[p]);
             }
             for edge in path {
                 if edge.kind == 8 {
@@ -1572,66 +1702,77 @@ impl Grid {
     }
 }
 
-pub(crate) fn solve(
-    input: &str,
-    sockets: &[(usize, u8)],
-    merges: &[Merge],
-    installed: &mut Vec<Merge>,
-) -> String {
-    let mut it = input.split_ascii_whitespace();
-    let mut read = || it.next().unwrap().parse::<usize>().unwrap();
-    let (w, h, rounds, compact, seed) = (read(), read(), read(), read(), read());
-    let mut g = Grid::new(w, h, compact != 0);
-    for &(p, d) in sockets {
-        g.socket[p] = d;
-    }
-    for _ in 0..read() {
-        g.slots[read()].blocked = true;
-    }
-    let mut protected = vec![];
-    for _ in 0..read() {
-        let p = read();
-        g.slots[p].history = read() as i32;
-        protected.push(p);
-    }
-    let mut nets = vec![];
-    for i in 0..read() {
-        if read() == 0 {
-            nets.push(Net::Belt(read(), read(), read(), read()));
-        } else {
-            let mut terminals = vec![];
-            for _ in 0..read() {
-                let p = read();
-                g.fixed[p] = i + 1;
-                terminals.push(p);
-            }
-            nets.push(Net::Pipe(terminals));
+fn negotiate(request: &Request) -> Solution {
+    // A pair of adjacent mouths has no lateral branch point. Keep the
+    // congestion history for junctions separate from the isolation pass.
+    let original = negotiate_faces(request, false);
+    let pipe = |&i: &usize| matches!(request.nets.get(i), Some(Net::Pipe(_)));
+    let obstructed = match &original {
+        Solution::Missing(i) => pipe(i),
+        Solution::Conflict { nets, .. } => nets.iter().any(pipe),
+        _ => false,
+    };
+    if obstructed {
+        let next = negotiate_faces(request, true);
+        if matches!(next, Solution::Routed { .. } | Solution::Preview { .. }) {
+            return next;
         }
     }
-    // Each movable row of hands reserves a fixed cardinality, not fixed positions.
-    let groups = it.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
-    let mut hands = Vec::new();
-    let mut read = || it.next().unwrap().parse::<usize>().unwrap();
-    for _ in 0..groups {
-        let count = read();
-        let slots: Vec<usize> = (0..read()).map(|_| read()).collect();
-        hands.push((count, slots));
+    original
+}
+
+fn negotiate_faces(request: &Request, isolate: bool) -> Solution {
+    let fixed = negotiate_grid(request, false, isolate);
+    if request.through.is_empty()
+        || matches!(fixed, Solution::Routed { .. } | Solution::Preview { .. })
+    {
+        return fixed;
     }
-    for _ in 0..read() {
-        let p = read();
-        g.wet[p] = read();
+    match negotiate_grid(request, true, isolate) {
+        ok @ (Solution::Routed { .. } | Solution::Preview { .. }) => ok,
+        _ => fixed,
     }
-    let tax = it.next().map_or(0, |v| v.parse::<i32>().unwrap());
-    let lock = it.next().is_some_and(|s| s == "1");
-    g.branch = it.next().is_some_and(|s| s == "1");
+}
+
+fn negotiate_grid(request: &Request, through: bool, isolate: bool) -> Solution {
+    let (w,h,rounds,seed)=(request.w,request.h,request.rounds,request.seed);
+    let Costs{polish:tax,lock,branch,legalize,pipe_passes:polish_pipes,bend,preview,relax,early_bend,archive:limit,hardware}=request.costs;
+    let merges=&request.merges;
+    let mut installed=Vec::new();
+    let mut g=Grid::new(w,h,request.compact);
+    g.isolate = isolate;
+    for (slot,&cost) in g.slots[..w*h].iter_mut().zip(&request.hull) {
+        slot.hull_cost=cost;
+    }
+    for &(p,d) in &request.sockets {g.socket[p]=d;}
+    for p in request.blocked.iter() {g.slots[p].blocked=true;}
+    let mut protected=Vec::new();
+    for &(p,penalty) in &request.prices {
+        g.slots[p].history=penalty;
+        protected.push(p);
+    }
+    for &(p,mask) in &request.departures {g.departures[p]=mask;}
+    let mut nets=request.nets.clone();
+    let mut domains=vec![None;nets.len()];
+    for v in &request.domains { domains[v.net]=Some(v); }
+    for (i,n) in nets.iter().enumerate(){
+        if let Net::Pipe(terminals)=n {
+            for &p in terminals {g.fixed[p]=i+1;}
+        }
+    }
+    g.headers(request,through);
+    let mut hands=request.hands.clone();
+    for &(p,k) in &request.wet {g.wet[p]=k;}
+    g.branch=branch;
     if lock {
         for (i, n) in nets.iter().enumerate() {
             if let Net::Belt(a, b, c, d) = *n {
+                if domains[i].is_some() {continue;}
                 if g.step(a, b) == Some(c) {
                     continue;
                 }
                 for p in [
-                    g.step(a, b),
+                    if g.departures[a]==0 {g.step(a,b)}else{None},
                     if d & 4 == 0 {
                         g.step(c, (d % 4) ^ 2)
                     } else {
@@ -1642,67 +1783,19 @@ pub(crate) fn solve(
                 .flatten()
                 {
                     if g.guards[p] != 0 && g.guards[p] != a + 1 {
-                        return format!("NO {} shared endpoint {}\n", i, p);
+                        return Solution::Missing(i);
                     }
                     g.guards[p] = a + 1;
                 }
             }
         }
     }
-    let legalize = it.next().is_some_and(|s| s == "1");
-    let polish_pipes = it.next().map_or(0, |v| v.parse::<usize>().unwrap());
     let mut held: Vec<usize> = Vec::new();
-    let mut routes: Vec<Route> = (0..nets.len()).map(|_| Route::default()).collect();
-    if rounds == 0 {
-        let mut read = || it.next().unwrap().parse::<usize>().unwrap();
-        let (price, passes, allowance) = (read(), read(), read());
-        for path in &mut routes {
-            for _ in 0..read() {
-                let e = Edge {
-                    kind: read(),
-                    from: read(),
-                    to: read(),
-                };
-                g.resources(e, &mut path.resources);
-                path.edges.push(e);
-            }
-            for &k in &path.resources {
-                assert!(!g.slots[k].blocked && g.slots[k].usage == 0);
-                g.slots[k].usage = 1;
-            }
-        }
-        g.bend = it.next().map_or(0, |v| v.parse::<i32>().unwrap());
-        let exchanges = it.next().map_or(0, |v| v.parse::<usize>().unwrap());
-        g.minimize_hardware(
-            &nets,
-            &mut routes,
-            price as i32,
-            passes,
-            allowance,
-            exchanges,
-        );
-        let mut result = String::new();
-        for path in routes {
-            for e in path.edges {
-                write!(result, "{} {} {} ", e.kind, e.from, e.to).unwrap();
-            }
-            result.push('\n');
-        }
-        return result;
-    }
-    let bend = it.next().map_or(0, |v| v.parse::<i32>().unwrap());
-    let preview = it.next().is_some_and(|s| s == "1");
-    let relax = it.next().is_some_and(|s| s == "1");
-    let early_bend = it.next().map_or(0, |v| v.parse::<i32>().unwrap());
-    let limit = it.next().map_or(0, |v| v.parse::<usize>().unwrap().min(64));
-    // Only solid obstacles guarantee a tunnel can stay underground. Expanding
-    // a clear span over a belt's open end would create an unintended side load.
-    let patience = it.next().map_or(0, |v| v.parse::<usize>().unwrap());
-    let reservations = it.next().map_or(0, |v| v.parse::<usize>().unwrap());
-    for _ in 0..reservations {
-        let id: usize = it.next().unwrap().parse().unwrap();
-        g.slots[id].reserved = true;
-        g.slots[id].belt_end = it.next() == Some("1");
+    let mut routes = vec![Route::default(); nets.len()];
+    let patience=request.patience;
+    for &(id,end) in &request.reservations {
+        g.slots[id].reserved=true;
+        g.slots[id].belt_end=end;
     }
     let mut archive = Archive {
         paths: vec![Vec::new(); nets.len()],
@@ -1749,7 +1842,7 @@ pub(crate) fn solve(
             let path = match &nets[i] {
                 Net::Belt(a, b, c, d) => {
                     g.bend = early_bend;
-                    g.belt(*a, *b, *c, *d)
+                    g.connect(*a, *b, *c, *d, domains[i])
                 }
                 Net::Pipe(ps) => {
                     g.bend = 0;
@@ -1765,7 +1858,7 @@ pub(crate) fn solve(
                     }
                     continue;
                 }
-                return format!("NO {} {}\n", i, round);
+                return Solution::Missing(i);
             };
             for &p in &path.resources {
                 g.slots[p].usage += 1;
@@ -1796,7 +1889,7 @@ pub(crate) fn solve(
                 let path = match &nets[i] {
                     Net::Belt(a, b, c, d) => {
                         g.bend = early_bend;
-                        g.belt(*a, *b, *c, *d)
+                        g.connect(*a, *b, *c, *d, domains[i])
                     }
                     Net::Pipe(ps) => {
                         g.bend = 0;
@@ -1863,16 +1956,21 @@ pub(crate) fn solve(
                 .enumerate()
                 .filter_map(|(p, s)| (s.usage > 1).then_some(p % g.n))
                 .collect();
-            let estimates = routes.iter().map(|r| r.estimate(&g)).collect::<Vec<_>>();
-            return format!(
-                "PROBE {} [{:?},{:?},{:?}]\n",
-                round + 1,
-                used,
-                hot,
-                estimates
-            );
+            let estimates = routes.iter().enumerate().map(|(i,r)| {
+                let mut stats=r.estimate(&g);
+                if let (Some(domain),Some((k,_)))=(domains[i],r.choice) {
+                    let active=domain.options[k].length;
+                    stats[0]=(stats[0]+active).saturating_sub(domain.original);
+                }
+                stats
+            }).collect::<Vec<_>>();
+            let launches=routes.iter().filter_map(|r|r.edges.first())
+                .filter(|e|e.from%g.w==1 && matches!(e.kind,5|14))
+                .map(|e|[e.from,e.to]).collect::<Vec<_>>();
+            return Solution::Preview { occupied:used, hot, estimates, launches };
         }
         if count == 0 {
+            let choices=g.commit_terminals(&request.domains,&mut routes,&mut nets);
             g.bend = bend;
             if tax > 0 {
                 g.tidy(&nets, &mut routes, &protected, tax);
@@ -1880,23 +1978,23 @@ pub(crate) fn solve(
             if polish_pipes > 0 {
                 g.polish_pipes(&nets, &mut routes, &protected, polish_pipes);
             }
+            if let Some(cfg) = hardware {
+                g.exchange_menu(&nets, &mut routes, cfg, &protected);
+            }
             if tax > 0
                 && !crate::inserters::allowed(crate::board::STACK)
                 && crate::inserters::allowed(crate::inserters::LONG)
             {
                 g.shorten_detours(&nets, &mut routes, &protected);
                 g.flip_lanes(merges, &mut nets, &mut routes, &mut archive, true);
-                g.merge_trunks(&nets, &mut routes, merges, installed);
+                g.merge_trunks(&nets, &mut routes, merges, &mut installed);
             }
-            let mut buf = String::new();
-            writeln!(buf, "OK {} {}", round + 1, routes.len()).unwrap();
-            for route in routes {
-                for e in route.edges {
-                    write!(buf, "{} {} {} ", e.kind, e.from, e.to).unwrap();
-                }
-                buf.push('\n');
-            }
-            return buf;
+            return Solution::Routed {
+                rounds: round+1,
+                paths: routes.into_iter().map(|r|r.edges).collect(),
+                merges: installed,
+                choices,
+            };
         }
         if count < best {
             last_gain = round;
@@ -1926,12 +2024,36 @@ pub(crate) fn solve(
             }
         }
     }
-    format!("CONFLICT {} [{:?},{:?}]\n", best, best_nets, conflicts)
+    Solution::Conflict { count: best, nets: best_nets, resources: conflicts }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_departures_match_the_union_of_individual_searches() {
+        for blocked in 0..64{
+            let mut g=Grid::new(8,6,false);
+            let (a,z)=(2*8+2,3*8+6);
+            g.slots[a].blocked=true;
+            g.slots[z].blocked=true;
+            for (i,p) in [a-8,a+1,a+8,a-1,z-1,z-8].into_iter().enumerate(){
+                g.slots[p].blocked=blocked&(1<<i)!=0;
+            }
+            let individual=(0..4).map(|d|g.belt(a,d,z,1).is_some()).collect::<Vec<_>>();
+            for mask in 1u8..16 {
+                let d=mask.trailing_zeros() as usize;
+                g.departures[a]=mask;
+                let combined=g.belt(a,d,z,1);
+                assert_eq!(combined.is_some(),(0..4).any(|i|mask&(1<<i)!=0 && individual[i]));
+                if let Some(path)=combined{
+                    let first=path.edges[0].from;
+                    assert!((0..4).any(|i|mask&(1<<i)!=0 && g.step(a,i)==Some(first)));
+                }
+            }
+        }
+    }
 
     #[test]
     fn integer_frontier_preserves_ties_and_overflow_across_resets() {
@@ -2085,6 +2207,38 @@ mod tests {
         assert_eq!((g.slots[1].usage, g.slots[3].usage), (2, 1));
         assert!(pool.combine(&mut g, &mut routes, &[], 2));
         assert_eq!(routes[2].resources, [4]);
+    }
+
+    #[test]
+    fn isolated_mouths_are_an_alternate_for_the_complete_negotiation() {
+        let mut request = Request {
+            w: 6,
+            h: 3,
+            rounds: 1,
+            nets: vec![Net::Pipe(vec![7, 10])],
+            wet: vec![(8, 2), (9, 2)],
+            costs: Costs {
+                polish: 0,
+                pipe_passes: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for p in [0, 5, 6, 7, 10, 11].into_iter().chain(12..18) {
+            request.blocked.insert(p);
+        }
+        let surface = negotiate_faces(&request, false);
+        let isolated = negotiate_faces(&request, true);
+        assert!(matches!(&surface, Solution::Routed { paths, .. }
+            if paths[0].iter().all(|e| e.kind == 8)));
+        assert!(matches!(&isolated, Solution::Routed { paths, .. }
+            if paths[0].iter().any(|e| e.kind >= 9)));
+        assert_eq!(negotiate(&request), surface);
+        for p in 1..5 {
+            request.blocked.insert(p);
+        }
+        assert!(matches!(negotiate_faces(&request, false), Solution::Missing(0)));
+        assert_eq!(negotiate(&request), isolated);
     }
 
     #[test]

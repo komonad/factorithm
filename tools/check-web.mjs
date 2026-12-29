@@ -91,22 +91,25 @@ assert.deepEqual(bootstrap.examples, examples.map(({ result, ...entry }) => {
 }));
 assert.equal(new Set(examples.map((e) => e.id)).size, examples.length);
 const comparisons = new Map();
-for (const { comparison, config, id, result, hidden } of examples) {
+for (const { comparison, comparison_axis: axis, config, id, result, hidden } of examples) {
   if (!comparison) continue;
   assert.ok(!hidden && result, id);
   const { placement, attempts, keep, seed, constraints, ...production } = config;
   const { max_depth, max_interface_width, ...rules } = constraints ?? {};
-  const task = { production, rules };
+  assert.ok(axis == null || axis === "objective", id);
+  const { objective, optimize, ...equipment } = production;
+  const task = axis === "objective" ? { axis, equipment, constraints } : { production, rules };
+  const selection = axis === "objective" ? [objective, optimize] : [max_depth, max_interface_width];
   if (!comparisons.has(comparison)) comparisons.set(comparison, { task, limits: new Set(), shapes: new Set() });
   const group = comparisons.get(comparison);
   assert.deepEqual(group.task, task, id + " · layout comparison must preserve production constraints");
-  group.limits.add(JSON.stringify([max_depth, max_interface_width]));
+  group.limits.add(JSON.stringify(selection));
   group.shapes.add(JSON.stringify([result.metrics.depth, result.metrics.interface_width]));
   if (max_depth) assert.ok(result.metrics.depth <= max_depth, id);
   if (max_interface_width) assert.ok(result.metrics.interface_width <= max_interface_width, id);
 }
 for (const [key, { limits, shapes }] of comparisons)
-  assert.ok(limits.size >= 2 && shapes.size >= 2, key + " · expected distinct limits and layouts");
+  assert.ok(limits.size >= 2 && shapes.size >= 2, key + " · expected distinct search goals and layouts");
 function bounds(entities) {
   const box = [Infinity, Infinity, -Infinity, -Infinity];
   for (const [x, y, w, h] of entities) {
@@ -141,6 +144,10 @@ for (const { id, result, config, evidence } of examples) {
   assert.ok(Number.isSafeInteger(job.period) && job.period > 0 && job.seconds % job.period === 0, id);
   assert.equal(job.period, record.period_s, id);
   assert.equal(record.products.length, Object.keys(result.outputs_s).length, id);
+  if (result.recovery?.feed) {
+    assert.equal(record.recovery.feed, result.recovery.feed, id);
+    assert.ok(record.recovery.consumed > 0 && result.inputs_s[record.recovery.feed] > 0, id);
+  }
   for (const { product, target, withdrawn } of record.products) {
     assert.equal(result.outputs_s[product], target, id + " " + product);
     assert.ok(Math.abs(withdrawn - target * record.window_s) < 1e-6, id + " " + product);

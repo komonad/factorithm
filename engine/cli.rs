@@ -226,18 +226,24 @@ fn experiment(args: &Args) -> Result<u8> {
         args.options.is_some() || args.runtime != json!({}),
     )?;
     let mut options = files::options(args, base)?;
-    if matches!(args.op.as_str(), "probe" | "phase") {
+    if matches!(args.op.as_str(), "probe" | "relay" | "belt-transfer" | "phase") {
         let csv = args
             .output
             .as_deref()
             .and_then(Path::extension)
             .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"));
-        if csv && args.op != "probe" {
+        if csv && args.op == "phase" {
             return Err("phase 输出应为 JSON 或目录".into());
         }
         let report = validation::arm_experiment(&args.op, &options)?;
-        if args.op == "probe" && (csv || files::directory(args).is_some()) {
-            files::plain(args, "probe.csv", &validation::probe_csv(&report)?)?;
+        if args.op!="phase" && (csv || files::directory(args).is_some()) {
+            if args.op=="belt-transfer" {
+                files::plain(args,"belt-transfers.csv",&validation::transfer_csv(&report)?)?;
+            }else if args.op=="relay" {
+                files::plain(args,"relays.csv",&validation::relay_csv(&report)?)?;
+            }else{
+                files::plain(args,"probe.csv",&validation::probe_csv(&report)?)?;
+            }
             if csv {
                 return Ok(ACCEPTED);
             }
@@ -332,6 +338,11 @@ fn run(args: Args) -> Result<u8> {
             )?;
         }
         "recipes" | "plan" | "generate" => return design(&args),
+        "sweep" => {
+            let request = files::source(args.at_most_one()?, "sweep.json", false)?;
+            let result = fbg_core::sweep(&request.to_string(), args.threads.unwrap_or(1))?;
+            files::plain(&args, "sweep.json", &result)?;
+        }
         "network" | "verify-network" => {
             return network(
                 &args,
@@ -340,7 +351,7 @@ fn run(args: Args) -> Result<u8> {
         }
         "validate" | "verify" | "measure" | "benchmark" => return measurement(&args),
         "audit" | "review" => return replay(&args),
-        "coverage" | "microbenchmark" | "probe" | "phase" => return experiment(&args),
+        "coverage" | "microbenchmark" | "probe" | "relay" | "belt-transfer" | "phase" => return experiment(&args),
         "regularize" => return archive::regularize(&args),
         "rank" => return archive::rank(&args),
         "book" => return archive::book(&args),

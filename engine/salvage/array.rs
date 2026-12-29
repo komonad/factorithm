@@ -16,6 +16,11 @@ use crate::{
 };
 use serde_json::json;
 
+mod columns;
+mod contacts;
+pub(crate) use columns::{proposals, validate_columns};
+pub(super) use columns::balance;
+
 struct Shape {
     banks: i32,
     rows: i32,
@@ -35,14 +40,19 @@ pub(super) struct Plant<'a> {
     pub beacons: usize,
     pub faces: usize,
     returns: Vec<super::distribution::Blend>,
+    take: Vec<Option<String>>,
     pub branches: Vec<Branch>,
     blocks: Vec<Block>,
+    column_groups: Vec<Vec<usize>>,
+    column_head: std::cell::OnceCell<(Rack, Vec<P>,i32)>,
+    routed_columns: std::cell::RefCell<std::collections::BTreeMap<Vec<(i32,String)>,Answer<Rack>>>,
     pub rack: Rack,
     retry_bands: Vec<i32>,
     pub draw_limits: Map<std::ops::RangeInclusive<f64>>,
     sinks: Sinks,
     compact: bool,
     sorters: std::collections::BTreeMap<Vec<usize>, Outlet>,
+    common: Option<Outlet>,
     taps: Vec<Option<Sorter>>,
     detached: bool,
 }
@@ -71,6 +81,10 @@ impl<'a> Plant<'a> {
         trial: usize,
         detached: bool,
     ) -> Answer<Self> {
+        if let Some(raw) = job.floor.get("recovery_columns") {
+            let shape = columns::shape(raw, job, &net, trial, detached)?;
+            return Self::build(job, net, shape);
+        }
         let beacons = if job.beacons { 2 } else { 0 };
         let faces = net.faces(beacons, job);
         let take = net.machine_rate(beacons) * faces as f64;
@@ -97,7 +111,10 @@ impl<'a> Plant<'a> {
         let body = upper.1 - lower.1;
         super::stacks::support(&mut bounds, net.root, beacons)?;
         let (lo, hi) = bounds.bounds();
-        let choices = super::shape::rank(job, &net, graph, total as i32, banks as i32, hi - lo);
+        let mut choices = super::shape::rank(job, &net, graph, total as i32, banks as i32, hi - lo);
+        if let Some(rows) = job.floor.get("recovery_rows").and_then(|v| v.as_i64()) {
+            choices.retain(|&(_, n)| i64::from(n) == rows);
+        }
         let branch = crate::search::branch_index(trial);
         let mut failure = None;
         for step in 0..choices.len() {
@@ -113,7 +130,10 @@ impl<'a> Plant<'a> {
                 shape_height: hi.1 - lo.1,
             };
             match Self::build(job, net.clone(), shape) {
-                Ok(plant) => return Ok(plant),
+                Ok(mut plant) => {
+                    plant.choose_band(job)?;
+                    return Ok(plant)
+                },
                 Err(e) => {
                     failure.get_or_insert(e);
                 }
@@ -133,8 +153,13 @@ impl<'a> Plant<'a> {
             trial,
             shape_height,
         } = shape;
-        let faces = net.faces(beacons, job);
-        let take = net.machine_rate(beacons) * faces as f64;
+        let columns = job.floor.contains_key("recovery_columns");
+        let faces = if columns { 1 } else { net.faces(beacons, job) };
+        let take = if columns {
+            columns::pair_rate(&net, beacons, rows)
+        } else {
+            net.machine_rate(beacons) * faces as f64
+        };
         let capacity = take * job.utilization.min(0.95);
         let headroom = job.utilization.min(0.93);
         let mut branches = Vec::new();
@@ -145,14 +170,21 @@ impl<'a> Plant<'a> {
             .collect::<Vec<_>>();
         let first = products(net.root, take);
         let mode = Mode::select(job);
-        let merged = rows == 2
-            && mode == Mode::Flow
+        let merged = columns || rows == 2
+            && mode.mixed()
             && first.values().sum::<f64>() <= super::production::lane_rate() + crate::plan::EPS;
         let collectors = if merged { 1 } else { rows };
         let streaming = mode != Mode::Arms && collectors == 1;
+        let sorted_hands = (columns || detached) && streaming && super::production::unstacked()
+            && job.floor.get("recovery_contacts").is_some_and(|v|v=="hybrid" || v=="pickup");
+        let mut withdrawals=Vec::new();
         let mut secondary = Vec::new();
         let mut taps = Vec::new();
-        let inlets = net.inlets(job, rows, banks);
+        let inlets = if job.floor.get("recovery_columns").is_some_and(|s| s["independent"] == true) {
+            2 * banks
+        } else {
+            net.inlets(job, if columns { 2 } else { rows }, banks)
+        };
         let per_bank = if inlets == net.input_belts() {
             net.bank_capacity(take, rows, banks)
         } else {
@@ -195,8 +227,13 @@ impl<'a> Plant<'a> {
             let mut outlet = Sorter::default();
             let mut steady = Rates::new();
             let incoming = net.root.outputs[feed] * net.root.runs_s / f64::from(banks);
-            let full = streaming
-                && mode == Mode::Flow
+            let take = sorted_hands.then(||contacts::take_product(op,&net.factory.inputs_s,n,branch)).flatten();
+            withdrawals.push(take.cloned());
+            // A receiver may block even when the recycler has spare crafting
+            // capacity. Only an independently drained branch may own the
+            // entire incoming stream at a filtered splitter.
+            let full = take.is_none() && streaming
+                && mode.mixed()
                 && op.outputs.len() > 1
                 && branch.rate * headroom >= first[feed] * f64::from(rows);
             let processed = if full { incoming.min(cap) } else { nominal };
@@ -217,7 +254,12 @@ impl<'a> Plant<'a> {
             } else {
                 rates
             };
-            secondary.push(super::distribution::Blend::new(rates, steady));
+            let mut residue=super::distribution::Blend::new(rates, steady);
+            if let Some(selected)=take {
+                residue.peak.remove(selected);
+                residue.available.remove(selected);
+            }
+            secondary.push(residue);
             taps.push((mode != Mode::Arms && op.outputs.len() > 1).then_some(outlet));
             if op.outputs.len() == 1 {
                 let low = nominal * super::distribution::MIN_DRAW;
@@ -230,7 +272,7 @@ impl<'a> Plant<'a> {
                 active[id].push(i);
                 target[id].insert(
                     feed.into(),
-                    if op.outputs.len() == 1 {
+                    if take.is_some() || op.outputs.len() == 1 {
                         op.runs_s / n as f64
                     } else {
                         cap
@@ -308,6 +350,30 @@ impl<'a> Plant<'a> {
         } else {
             None
         };
+        let pooled=job.floor.get("recovery_columns").filter(|s|s["common_output"]==true)
+            .map(|s|columns::community(&net,s["dominant_output"]==true)).unwrap_or_default();
+        let common = if !pooled.is_empty() {
+            let rate=(f64::from(inlets)*crate::catalog::data().belt_rate(net.feed))
+                .min(take*f64::from(rows*banks));
+            let flow=|r:f64|pooled.iter().map(|k|(k.clone(),net.root.outputs[k]*r)).collect::<Rates>();
+            let limit=flow(rate);
+            if limit.values().sum::<f64>()>2.*super::production::lane_rate()+crate::plan::EPS {
+                return Err("共用出料带超过双车道容量".into());
+            }
+            let mut line=Outlet::new(limit,flow(net.root.runs_s),true);
+            for item in &pooled {
+                if let Some(&draw)=net.factory.inputs_s.get(item) {
+                    line.divert(mode,item,draw,false);
+                } else if let Some((id,(_,op)))=net.branches.iter().enumerate().find(|(_,t)|t.0==item) {
+                    if active.iter().filter(|g|g.contains(&id)).count()!=1 {
+                        return Err("共用出料带需要可集中供料的回收支路".into());
+                    }
+                    line.divert(mode,item,op.runs_s,false);
+                }
+            }
+            sinks.provision(&line.residue.peak,&line.residue.available,job)?;
+            Some(line)
+        } else { None };
         let mut sorters = std::collections::BTreeMap::new();
         if selection.is_none() {
             for ((group, split), sum) in active.iter().zip(&mut splits).zip(&target) {
@@ -338,14 +404,20 @@ impl<'a> Plant<'a> {
                     };
                     let mut outlet = Outlet::new(peak, steady, streaming);
                     if super::production::unstacked() || streaming {
+                        for k in &pooled {
+                            outlet.residue.peak.remove(k);
+                            outlet.residue.available.remove(k);
+                        }
                         for k in &net.direct {
+                            if pooled.contains(k) {continue;}
                             let draw = net.factory.inputs_s[k] / f64::from(banks * collectors);
                             outlet.divert(mode, k, draw, false);
                         }
                         for &i in group.iter().rev() {
                             let (k, op) = net.branches[i];
+                            if pooled.iter().any(|item|item==k) {continue;}
                             let n = active.iter().filter(|g| g.contains(&i)).count();
-                            let drain = op.outputs.len() > 1
+                            let drain = withdrawals[i].is_none() && op.outputs.len() > 1
                                 && branches[i].rate * headroom >= first[k] * f64::from(rows);
                             outlet.divert(
                                 mode,
@@ -375,17 +447,26 @@ impl<'a> Plant<'a> {
             beacons,
             faces,
             returns: secondary,
+            take:withdrawals,
             branches,
             sinks,
             compact,
             sorters,
+            common,
             taps,
             detached,
             blocks: Vec::new(),
+            column_groups: Vec::new(),
+            column_head:Default::default(),
+            routed_columns:Default::default(),
             rack: Rack::default(),
             retry_bands: Vec::new(),
             draw_limits,
         };
+        if columns {
+            plant.stack_columns(job, &active)?;
+            return Ok(plant);
+        }
         let physical = shape_height
             .max(plant.sinks.height())
             .max(selection.as_ref().map_or(0, |s| s.max_height()));
@@ -393,7 +474,10 @@ impl<'a> Plant<'a> {
         let order = (0..active.len()).collect::<Vec<_>>();
         // A separate unobstructed track per remaining inlet supplies a
         // physical bound on row pitch when no underground passage fits.
-        for pitch in body.max(plant.sinks.height()).max(banks)..=physical + banks - 1 {
+        // A shared collector has one terminal bank between the two rows.
+        // Its height constrains the outer envelope, not the inlet spacing.
+        let sink_pitch = if merged { 0 } else { plant.sinks.height() };
+        for pitch in body.max(sink_pitch).max(banks)..=physical + banks - 1 {
             plant.pitch = pitch;
             if let Some(plan) = &selection {
                 let name = plant.net.feed;
@@ -448,6 +532,16 @@ impl<'a> Plant<'a> {
         }
         Err(err)
     }
+    pub(super) fn feed_capacity(&self, machines: usize) -> f64 {
+        let pair = if self.column_groups.is_empty() {
+            self.net.machine_rate(self.beacons)
+        } else {
+            columns::pair_rate(&self.net, self.beacons, self.rows)
+        };
+        let supply = crate::catalog::data().belt_rate(self.net.feed) * f64::from(self.inlets);
+        (pair * machines as f64 / 2.).min(supply)
+    }
+
     pub fn arrange(&mut self, graph: &crate::synthesis::Graph, offsets: &[P], edge: i32) {
         use super::ordering::{self, Origin};
         let origins = self
@@ -473,6 +567,28 @@ impl<'a> Plant<'a> {
             self.rack = rack;
         }
     }
+    pub(super) fn choose_band(&mut self,job:&Job)->Answer<()>{
+        if let Some(band)=job.floor.get("recovery_band").and_then(|v|v.as_i64()).filter(|_| !self.detached){
+            let band=i32::try_from(band).map_err(|_|"进料带编号超出范围")?;
+            if !(0..self.pitch).contains(&band){return Err("进料带编号超出行距".into())}
+            let order=(0..self.blocks.len()).collect::<Vec<_>>();
+            self.rack=Rack::in_band(&self.blocks,&order,self.rows,self.pitch,self.net.feed,band)?;
+            self.retry_bands.clear();
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn feed_state(&self)->(Rack,Vec<i32>){
+        (self.rack.clone(),self.retry_bands.clone())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn reset_feed(&mut self,initial:&(Rack,Vec<i32>)){
+        self.rack.clone_from(&initial.0);
+        self.retry_bands.clone_from(&initial.1);
+    }
+
     pub fn retry_feed(&mut self) -> bool {
         let order = (0..self.blocks.len()).collect::<Vec<_>>();
         while let Some(above) = self.retry_bands.pop() {
@@ -520,13 +636,15 @@ impl<'a> Plant<'a> {
             let high = net.branches[c.target].0;
             for row in (0..self.rows).rev() {
                 let base = start.step(d ^ 2, row * self.pitch);
+                let q = base + P(11, 0);
+                let outlet = q.step(d, 3);
                 let discharge = super::stacks::discharge(
                     b,
                     base,
                     net.root,
                     net.feed,
                     self.beacons,
-                    Some(&c.owners),
+                    Some((&c.owners, outlet.step(d, 1))),
                 )?;
                 crossings.extend(discharge.crossings);
                 let mix = &c.discharges[row as usize];
@@ -535,8 +653,6 @@ impl<'a> Plant<'a> {
                 let turn = base + P(9, 0);
                 b.belt(turn, d)?;
                 b.underground(turn.step(d, 1), turn.step(d, 6), d, 1)?;
-                let q = base + P(11, 0);
-                let outlet = q.step(d, 3);
                 b.add(
                     super::junction::SPLITTER,
                     q + P(0, i32::from(d == S)),
@@ -683,8 +799,9 @@ impl<'a> Plant<'a> {
         &self,
         graph: &mut crate::synthesis::Graph,
         inputs: &mut Rates,
+        domains:Option<(&Job,bool)>,
     ) -> Answer<()> {
-        use crate::synthesis::{Block as ProcessBlock, Endpoint};
+        use crate::synthesis::{forms,Block as ProcessBlock, Endpoint};
         for (i, &(k, op)) in self.net.branches.iter().enumerate() {
             let n = self
                 .blocks
@@ -698,23 +815,43 @@ impl<'a> Plant<'a> {
             for item in op.outputs.keys() {
                 inputs.remove(item);
             }
+            let policy = domains.and_then(|(j,_)| j.floor.get("recovery_contacts"))
+                .and_then(|s|s.as_str()).unwrap_or("belt");
+            if policy!="belt" && n == 1 && domains.is_some_and(|(job,_)|
+                self.fit_consumer(graph,i,job,policy)) {
+                continue;
+            }
+            let separated = self.take[i].as_deref().map(|item| self.separate(i,item)
+                .ok_or_else(||format!("回收机直取产物缺少独立出口 · {item}"))).transpose()?;
             for _ in 0..n {
-                let mut block = ProcessBlock::new("recovery", 0);
-                let branch = self.branch(i, N, 1)?;
-                block.cell.board = branch.board;
-                block.inlet(k, op.runs_s / n as f64, Pin::new(P(0, 0), E), false);
-                for (product, p) in branch.exits {
-                    block.outlet(
-                        &product,
-                        self.net.factory.inputs_s[&product] / n as f64,
-                        Pin::new(p, N),
-                    );
+                let make=|branch:Block|{
+                    let mut block=ProcessBlock::new("recovery",0);
+                    block.cell.board=branch.board;
+                    block.inlet(k,op.runs_s/n as f64,Pin::new(P(0,0),E),false);
+                    for (product,p) in branch.exits {
+                        block.outlet(&product,self.net.factory.inputs_s[&product]/n as f64,Pin::new(p,N));
+                    }
+                    block.finish()
+                };
+                let mut block=make(match &separated {
+                    Some(branch) => branch.clone(),
+                    None => self.branch(i,N,1)?,
+                })?;
+                if let Some((job,probe))=domains.filter(|_|op.outputs.len()>1 && separated.is_none()) {
+                    let wanted=forms::selected(job);
+                    for (code,mode) in [(forms::RECOVERY,"shallow"),(forms::RECOVERY+1,"narrow"),
+                                       (forms::RECOVERY+2,"return"),(forms::RECOVERY_PICKUP,"pickup")] {
+                        if !probe && !wanted.contains(&code){continue;}
+                        if let Ok(alt)=self.processor(i,N,1,Some((job,mode))).and_then(make) {
+                            block.offer(code,alt.cell);
+                        }
+                    }
                 }
                 let owner = graph.blocks.len();
                 graph
                     .supply
                     .extend((0..block.cell.outputs.len()).map(|port| Endpoint { owner, port }));
-                graph.blocks.push(block.finish()?);
+                graph.blocks.push(block);
                 graph.external.push(Endpoint { owner, port: 0 });
             }
         }
@@ -729,7 +866,7 @@ impl<'a> Plant<'a> {
         plan: &mut crate::plan::Plan,
     ) -> Answer<()> {
         use crate::synthesis::{Block as Producer, Endpoint};
-        self.processors(graph, &mut plan.inputs_s)?;
+        self.processors(graph, &mut plan.inputs_s,None)?;
         let rate = self.net.root.runs_s / (self.blocks.len() as f64 * f64::from(self.rows));
         let mut count = Map::<usize>::new();
         for item in self.blocks.iter().flat_map(|b| b.exits.keys()) {
@@ -776,6 +913,10 @@ impl<'a> Plant<'a> {
     }
 
     fn branch(&self, i: usize, d: u8, side: i32) -> Answer<Block> {
+        self.processor(i,d,side,None)
+    }
+
+    fn processor(&self, i:usize,d:u8,side:i32,form:Option<(&Job,&str)>)->Answer<Block>{
         let (k, op) = self.net.branches[i];
         let mut unit = Block::default();
         let b = &mut unit.board;
@@ -814,7 +955,11 @@ impl<'a> Plant<'a> {
         }
         if op.outputs.len() > 1 {
             let mix = &self.returns[i];
-            self.sinks.install(b, to, &mix.peak, &mix.available)?;
+            if let Some((job,mode))=form{
+                b.append(&self.sinks.alternate(mix,job,mode)?,to)?;
+            }else{
+                self.sinks.install(b, to, &mix.peak, &mix.available)?;
+            }
         }
         unit.seal();
         Ok(unit)
@@ -837,8 +982,11 @@ pub(super) fn process(
     for side in [first, -first].into_iter().take(branch.sides) {
         let d = if side < 0 { S } else { N };
         let at = base + P(3, if side < 0 { -2 } else { 3 });
-        b.machine(op, at, E)?;
-        let chute = at + P(2, -1);
+        let pose = super::stacks::receiver(b, at, E, base.1, |p| {
+            [p.step(E, 1), p.step(E, 2)].into_iter()
+                .all(|q| b.get(q).is_none() && !b.reserved.contains(&q))
+        })?;
+        let chute = pose.process(b, op)?;
         let bin = super::stacks::buffered_intake(b, op, k, chute, base + P(1, side), d, contacts)?;
         let tip = chute + P(1, 0);
         if op.outputs.len() == 1 {

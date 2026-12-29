@@ -22,20 +22,25 @@ pub(crate) enum Target {
     Source(P),
 }
 
+#[derive(Clone)]
 pub(crate) struct Net {
     pub start: End,
     pub to: Target,
     pub weight: i32,
 }
 
-#[derive(Default)]
+#[derive(Default,Clone)]
 pub(crate) struct Shape {
     pub code: u8,
     pub local_cost: i32,
+    pub west: i32,
     pub size: P,
     pub body: Vec<P>,
     pub clear: Vec<P>,
     pub inputs: Vec<Pin>,
+    /// Raw material ordinal and fraction of an external belt for each input.
+    pub intake: Vec<Option<(usize,f64)>>,
+    pub pickup_rows:Vec<Vec<P>>,
     pub outputs: Vec<Pin>,
     pub pipes: Vec<P>,
     pub wet: Vec<(P, usize)>,
@@ -45,7 +50,22 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
-    pub(super) fn at(&self, port: Port, origin: P) -> Pin {
+    /// A movable merge or a pin with several arrival headings can use a
+    /// different approach. Each pin releases one claim. A second reservation
+    /// for another device at that tile remains in force.
+    pub(super) fn fixed_clearances(&self)->Vec<P>{
+        let mut clear=self.clear.clone();
+        for pin in &self.inputs {
+            if pin.arrivals!=0 || self.inputs.iter().any(|other|other.p==pin.p && other.d==pin.d^2) {
+                if let Some(i)=clear.iter().position(|&q|q==pin.before()){
+                    clear.swap_remove(i);
+                }
+            }
+        }
+        clear
+    }
+
+    pub(crate) fn at(&self, port: Port, origin: P) -> Pin {
         let pin = match port {
             Port::In(i) => self.inputs[i],
             Port::Out(i) => self.outputs[i],
@@ -55,16 +75,39 @@ impl Shape {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Unit {
     pub id: usize,
     pub at: P,
     pub shapes: Vec<Shape>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Floor {
     pub size: P,
     pub units: Vec<Unit>,
     pub nets: Vec<Net>,
+}
+
+impl Floor {
+    /// The contact router reassigns conditional arrivals after repositioning.
+    /// Retain the original masks as a separate set of conservative proposals.
+    pub(crate) fn with_movable_inlets(&self,job:&crate::plan::Job)->Option<Self>{
+        if self.size!=P::default() || !(job.design.contains_key("assembly") ||
+            crate::fabric::lanes::flexible_feeds(job)) {return None;}
+        let mut alternate=self.clone();
+        let mut changed=false;
+        for unit in &mut alternate.units {
+            for s in &mut unit.shapes {
+                let fixed=s.fixed_clearances();
+                if fixed.len()!=s.clear.len() {
+                    changed=true;
+                    s.clear=fixed;
+                }
+            }
+        }
+        changed.then_some(alternate)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -102,7 +145,7 @@ pub(crate) struct Prices {
     pub movement: i32,
 }
 
-pub(super) fn wire(a: Pin, b: Pin) -> i32 {
+pub(crate) fn wire(a: Pin, b: Pin) -> i32 {
     let d = b.p - a.p;
     let forward = |face| {
         let f = P::default().step(face, 1);
@@ -130,15 +173,19 @@ pub(super) struct Footprint {
 }
 impl Footprint {
     pub(super) fn new(shape: &Shape) -> Self {
+        Self::with_clearances(shape,&shape.clear)
+    }
+
+    pub(super) fn with_clearances(shape:&Shape,clear:&[P])->Self{
         let mut low = P::default();
         let mut high = shape.size;
-        for p in &shape.clear {
+        for p in clear {
             low = P(low.0.min(p.0), low.1.min(p.1));
             high = P(high.0.max(p.0 + 1), high.1.max(p.1 + 1));
         }
         let size = high - low;
         let mut tiles = vec![0; size.area() as usize];
-        for &p in &shape.clear {
+        for &p in clear {
             tiles[(p - low).index(size.0)] = 1;
         }
         for &p in &shape.body {
@@ -175,7 +222,20 @@ impl Footprint {
         lo.0 >= 1 && lo.1 >= 0 && hi.0 < size.0 && hi.1 <= size.1
     }
 
-    fn mixes(&self, other: &Self, delta: P) -> bool {
+    /// The machine stays inside the build area. Only the approach tile of
+    /// an input/output may coincide with an unassigned interface loader.
+    pub(super) fn fits_boundary(&self,p:P,shape:&Shape,size:P)->bool {
+        let end=p+shape.size;
+        p.0>=1 && p.1>=0 && end.0<size.0 && end.1<=size.1
+            && (p+self.low).inside(size)
+            && (p+self.high-P(1,1)).inside(size)
+    }
+
+    pub(super) fn raster(&self)->(P,P,&[u8]) {
+        (self.low,self.size,&self.tiles)
+    }
+
+    pub(super) fn mixes(&self, other: &Self, delta: P) -> bool {
         !self.contacts.is_empty()
             && other
                 .wet
@@ -228,10 +288,17 @@ impl Floor {
     pub fn compile(
         &self,
         size: P,
-        mut domains: Vec<Vec<Placement>>,
+        domains: Vec<Vec<Placement>>,
         prices: Prices,
         heat: &[(P, i32)],
     ) -> Option<Region> {
+        self.compile_from(size,domains,prices,heat,None)
+    }
+
+    pub(super) fn compile_from(
+        &self,size:P,mut domains:Vec<Vec<Placement>>,prices:Prices,heat:&[(P,i32)],
+        reference:Option<&[Placement]>
+    )->Option<Region>{
         if self.units.len() != domains.len() || self.units.is_empty() {
             return None;
         }
@@ -264,7 +331,12 @@ impl Floor {
         let mut ranges = Vec::new();
         let mut problem = Model::default();
         for (i, d) in domains.iter_mut().enumerate() {
-            d.retain(|c| footprints[i][c.shape].fits(c.at, size));
+            d.retain(|c| {
+                let m=&footprints[i][c.shape];
+                if reference.is_some() && self.size==P::default() {
+                    m.fits_boundary(c.at,&self.units[i].shapes[c.shape],size)
+                }else{m.fits(c.at,size)}
+            });
             if d.is_empty() {
                 return None;
             }
@@ -280,7 +352,9 @@ impl Floor {
                     let (a, b) = (pick.at + mask.low, pick.at + mask.high);
                     lo = P(lo.0.min(a.0), lo.1.min(a.1));
                     hi = P(hi.0.max(b.0), hi.1.max(b.1));
-                    let mut cost = if self.size == P::default() {
+                    let mut cost = if let Some(prev)=reference {
+                        prices.movement * (pick.at.distance(prev[i].at) + i32::from(pick.shape!=prev[i].shape))
+                    }else if self.size == P::default() {
                         0
                     } else {
                         prices.movement

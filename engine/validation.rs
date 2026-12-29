@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 mod arms;
-pub use arms::{arm_experiment, probe_csv};
+pub use arms::{arm_experiment, probe_csv,relay_csv,transfer_csv};
 pub(crate) mod audit;
 pub use audit::{audit, review};
 pub(crate) mod benchmark;

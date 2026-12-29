@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>同条件基准 · Factorithm</title>
+<link rel="icon" href="data:image/svg+xml;base64,__ICON__">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#172c45;--muted:#5c7087;--blue:#2658d5;--teal:#057461;--edge:#dbe4ef;--paper:#f2f5f9}
+body{margin:0;font:14px/1.5 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;color:var(--ink);background:var(--paper);font-variant-numeric:tabular-nums}
+header{background:#fff;border-bottom:1px solid var(--edge)}
+header>div,main{margin:auto;max-width:1500px;padding:0 clamp(14px,3.6vw,60px)}
+header>div,header a,.tools,.title{display:flex;align-items:center;gap:20px}
+header>div{height:52px}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+header a:first-child{margin-right:auto;font-size:18px;font-weight:700;gap:9px;color:var(--ink)}
+img{width:28px}
+.title{margin:22px 0 14px;gap:14px;flex-wrap:wrap}
+h1{font-size:22px;line-height:1.3;margin:0}
+small,footer,.title span,#count{color:var(--muted);font-size:13px}
+#numbers{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--edge);border-radius:12px;background:#fff;padding:15px 0}
+#numbers div{padding:0 20px;border-left:1px solid var(--edge)}#numbers div:first-child{border:0}
+#numbers b{font-size:24px;display:inline-block;margin-right:8px}
+#numbers small{display:block}
+.tools{margin:20px 0 10px;gap:9px;flex-wrap:wrap}#count{margin-left:auto}
+button,select,input{border-radius:7px;background:#fff;color:var(--ink);border:1px solid #cddaea;font:inherit;padding:6px 12px;min-height:35px}
+button,select{cursor:pointer}button:hover,select:hover{border-color:var(--blue)}button[aria-pressed=true]{background:var(--blue);border-color:var(--blue);color:#fff}
+.list{border-radius:12px;border:1px solid var(--edge);background:white;overflow:auto;max-height:calc(100vh - 326px);min-height:340px}
+table{border-collapse:separate;border-spacing:0;width:100%;white-space:nowrap}
+thead th{position:sticky;top:0;z-index:2;background:#f9fbff;color:var(--muted);font-weight:500;font-size:13px}
+th,td{text-align:right;padding:10px 16px;border-bottom:1px solid #e7edf5}
+th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:#fff;z-index:1}thead th:first-child{background:#f9fbff;z-index:3}
+tbody tr:last-child td{border:0}
+tbody tr:hover td{background:#f7faff}
+td:first-child{font-weight:600}
+td:first-child small{display:block;font-weight:400;font-size:12px;margin-top:2px}
+td span{color:#73869b}td i{font-size:12px;font-style:normal;display:inline-block;min-width:60px;text-align:right}
+.good{color:var(--teal)}.loss{color:#b14c28}.quiet{color:var(--muted)}
+.pill{display:inline-block;border-radius:5px;background:#edf2f8;font-size:12px;padding:3px 7px}
+.pill.good{background:#e0f4ed}.pill.loss{background:#ffede5}
+footer{padding:12px 0 22px}
+#nothing{padding:40px 16px;text-align:center}
+@media(max-width:840px){#numbers{grid-template-columns:repeat(2,1fr);gap:12px 0}#numbers div:nth-child(3){border:0}.list{max-height:none}.tools{gap:6px}#count{width:100%}header>div{gap:12px}header a:first-child{font-size:16px}th,td{padding:9px 12px}.title{gap:6px}.title span{width:100%}#numbers b{font-size:19px}}
+@media(max-width:560px){body{font-size:13px}header img{width:22px}header>div{gap:10px}th:first-child,td:first-child{white-space:normal;min-width:145px;max-width:155px}#numbers div{padding:0 10px}#numbers small{font-size:12px}input{min-width:120px;width:42%}select,button{padding:5px 8px}}
+#interpretation{font-size:14px;color:var(--muted);line-height:1.7;margin:12px 0}
+#interpretation strong{color:var(--ink)}
+#composition{display:flex;gap:3px;overflow:hidden;height:7px;border-radius:6px;margin:14px 0 12px}
+#composition i{min-width:1px}
+td.verdict{font-weight:600;text-align:left}
+th:nth-child(3){text-align:left}
+@media(max-width:680px){header a:nth-child(3){display:none}.tools{margin-top:12px}#interpretation{font-size:13px}}
+</style>
+</head>
+<body>
+<header><div><a href="index.html"><img src="data:image/svg+xml;base64,__ICON__" alt="">Factorithm</a><a href="stages.html">建造条件</a><a href="index.html">蓝图对比</a><a href="coverage/index.html">求解空间检查 ↗</a></div></header>
+<main>
+<div class="title"><h1>同条件基准</h1><span id="version"></span></div>
+<section id="numbers" aria-label="验收结果"></section>
+<p id="interpretation"></p>
+<div id="composition" aria-hidden="true"></div>
+<div class="tools">
+<button data-set="all" aria-pressed="true">全部</button><button data-set="better">改善</button><button data-set="flat">持平</button><button data-set="mixed">有取舍</button><button data-set="worse">退步</button><button data-set="pending">未通过或待测</button>
+<input id="filter" type="search" placeholder="搜索示例" aria-label="搜索示例">
+<select id="sort" aria-label="排列顺序"><option value="base">示例顺序</option><option value="area">按面积降幅</option><option value="routing_tiles">按走线降幅</option><option value="close_poles">按近杆减少数</option><option value="cost_index">按造价降幅</option></select>
+<span id="count" aria-live="polite"></span>
+</div>
+<div class="list"><table><thead><tr><th>示例 · 主体尺寸</th><th>验收</th><th>面积与走线</th><th>面积</th><th>带与管线长度</th><th title="中心距不超过 2 格的电杆或变电站对数">近杆对数</th><th>电杆与变电站</th><th>造价指数</th></tr></thead><tbody></tbody></table><div hidden id="nothing">没有符合条件的示例</div></div>
+<footer>左侧为版本基准，右侧为同配置的自动搜索结果。面积计入电网，近杆按中心距不超过 2 格计对数。走线计入地下跨度，测试用进出料口不计入主体。汇总只统计通过相同产量、预热时长、计量窗口与交付周期的蓝图。蓝色名称可打开并排视图。</footer>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const {cases,version}=JSON.parse(document.getElementById("data").textContent);
+const $=id=>document.getElementById(id);
+const count=(rows,fn)=>rows.filter(fn).length;
+const checked=r=>["passed","identical"].includes(r.status);
+const valid=cases.filter(checked);
+const rate=(r,k)=>r.b[k]/Math.max(1,r.a[k])-1;
+function classify(r){
+ if(!checked(r))return "pending";
+ const a=Math.sign(r.b.area-r.a.area), b=Math.sign(r.b.routing_tiles-r.a.routing_tiles);
+ if(!a&&!b)return "flat";
+ if(a*b<0)return "mixed";
+ return a+b<0?"better":"worse";
+}
+const verdict={better:"改善",flat:"持平",mixed:"有取舍",worse:"退步",pending:"未通过或待测"};
+const colours={better:"#137b70",flat:"#adc0d4",mixed:"#ba790a",worse:"#b73d24",pending:"#67788d"};
+const tests={all:()=>true,area:r=>checked(r)&&rate(r,"area")<0,route:r=>checked(r)&&rate(r,"routing_tiles")<0};
+for(const [key,label] of Object.entries(verdict)){
+ tests[key]=r=>classify(r)===key;
+ const n=count(cases,tests[key]);
+ const tab=document.querySelector('[data-set="'+key+'"]');
+ tab.textContent=label+" "+n;
+ if(n){
+  const bar=document.createElement("i");bar.style.background=colours[key];bar.style.flex=n;
+  $("composition").append(bar);
+ }
+}
+const names={passed:"按时交付",checking:"等待复测",running:"生成中",identical:"蓝图相同",failed:"交付未通过",unsolved:"未生成"};
+const fmt=n=>n.toLocaleString("zh-CN",{maximumFractionDigits:1});
+const metrics=[
+ [valid.length+"/"+cases.length,"验收通过",count(cases,r=>r.status==="failed")+" 项交付未通过"],
+ [count(valid,tests.area),"面积减小",count(valid,r=>r.b.area>r.a.area)+" 项面积增加"],
+ [count(valid,tests.route),"走线缩短",count(valid,r=>r.b.routing_tiles>r.a.routing_tiles)+" 项走线增加"],
+ [count(valid,r=>r.b.close_poles<r.a.close_poles),"近杆减少",count(valid,r=>r.b.close_poles>r.a.close_poles)+" 项近杆增加"]];
+$("version").textContent=version;
+$("numbers").innerHTML=metrics.map(([x,y,z])=>'<div><b>'+x+'</b>'+y+'<small>'+z+'</small></div>').join("");
+const both=count(valid,r=>tests.area(r)&&tests.route(r));
+const median=k=>{
+ const values=valid.map(r=>rate(r,k)*100).sort((a,b)=>a-b);
+ if(!values.length)return "—";
+ const n=values.length;
+ const m=(values[(n-1)>>1]+values[n>>1])/2;
+ return (m>0?"+":"")+fmt(m)+"%";
+};
+$("interpretation").innerHTML='<strong>面积和走线同时下降 '+both+' 项</strong>。面积变化中位数 '+median("area")+'，走线变化中位数 '+median("routing_tiles")+'。改善指两项都没变差，至少一项下降。电网、造价单列。<br>原配置保留各自的科技、设备和原料。按游戏阶段调整的示例，见<a href="stages.html">建造条件</a>。';
+let current="all";
+function show(){
+  let rows=cases.filter(tests[current]);
+  const key=$("sort").value, term=$("filter").value.toLowerCase().trim();
+  rows=rows.filter(r=>[r.id,r.title,r.stage].join(" ").toLowerCase().includes(term));
+  if(key!=="base")rows.sort((a,b)=>score(a)-score(b));
+  function score(r){return !checked(r)?Infinity:key==="close_poles"?r.b[key]-r.a[key]:rate(r,key)}
+  $("count").textContent="显示 "+rows.length+" 项";
+  $("nothing").hidden=rows.length!==0;
+  const root=document.querySelector("tbody");root.replaceChildren();
+  for(const r of rows){
+    const tr=root.insertRow();
+    const title=tr.insertCell(),name=document.createElement(r.link?"a":"span");
+    if(r.link)name.href=r.link;
+    name.textContent=r.title+(r.link?" ↗":"");title.append(name);
+    const size=o=>o.width+" × "+o.height;
+    const sub=document.createElement("small");
+    sub.textContent=size(r.a)+(r.b?" → "+size(r.b):"")+" · "+r.period+" 秒周期";title.append(sub);
+    const status=tr.insertCell();
+    const label=names[r.status];
+    status.innerHTML='<span class="pill '+(checked(r)?"good":r.status==="failed"?"loss":"quiet")+'">'+label+'</span>';
+    if(r.status==="failed")status.append(document.createElement("br"),r.debt?"欠交 "+fmt(r.debt):r.late?"延误 "+fmt(r.late)+" 刻":"验收未通过");
+    const category=classify(r);
+    const grade=tr.insertCell();grade.className="verdict";
+    grade.style.color=category==="flat"?"#607389":colours[category];
+    grade.textContent=checked(r)?verdict[category]:"—";
+    for(const k of ["area","routing_tiles","close_poles","poles","cost_index"]){
+      const td=tr.insertCell();
+      if(!r.b){td.textContent="—";continue}
+      const a=r.a[k],b=r.b[k],cls=!checked(r)||a===b?"quiet":a<b?"loss":"good";
+      const delta=100*rate(r,k);
+      td.innerHTML=a===b?'<span>'+fmt(b)+'</span>':'<span>'+fmt(a)+' → </span><b class="'+cls+'">'+fmt(b)+'</b>';
+      if(["area","routing_tiles"].includes(k))td.innerHTML+='<i class="'+cls+'">'+(delta===0?"—":(delta>0?"+":"−")+fmt(Math.abs(delta))+"%")+'</i>';
+    }
+  }
+}
+for(const b of document.querySelectorAll("button[data-set]"))b.onclick=()=>{
+  current=b.dataset.set;
+  for(const c of document.querySelectorAll("button[data-set]"))c.setAttribute("aria-pressed",c===b);
+  show();
+};
+$("sort").onchange=show;$("filter").oninput=show;
+const initial=new URLSearchParams(location.search).get("show");
+if(initial&&Object.hasOwn(verdict,initial))document.querySelector('[data-set="'+initial+'"]').click();
+else show();
+</script>
+</body>
+</html>

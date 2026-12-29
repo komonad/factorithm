@@ -314,7 +314,7 @@ impl Ledger {
             operations.insert(name.clone(), detail);
         }
         json!({"game":job.game,"version":db.version,"surface":site,"levels":job.levels,"quality":job.quality,"modules":job.modules,
-            "towers":job.towers,"beacons":job.beacons,"machine_modules":job.machine_modules,"alternatives":job.recipes,
+            "towers":job.towers,"beacons":job.beacons,"machine_modules":job.machine_modules,"fill_machine_slots":job.fill_machine_slots,"alternatives":job.recipes,
             "targets":floats(&self.targets),"inputs":floats(&self.inputs),
             "materials":self.materials(job),"startup_blocked":self.blocked(self.inputs.keys().cloned().collect()),
             "surplus_s":floats(&self.surplus),"minimum_machines":minimum,"operations":operations})

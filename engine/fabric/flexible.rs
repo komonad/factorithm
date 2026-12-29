@@ -5,11 +5,16 @@ use crate::plan::Job;
 pub(super) struct Rules {
     pub share: bool,
     pub swap_lanes: bool,
+    pub movable_inputs: bool,
+    pub inventory_contacts: bool,
     pub compact: bool,
     pub rounds: usize,
     pub turns: bool,
+    pub source_turns:bool,
+    pub bury_belts: bool,
+    pub hull_price: i32,
     pub express: f64,
-    pub options: [usize; 10],
+    pub costs: router::Costs,
 }
 
 impl Rules {
@@ -28,27 +33,38 @@ impl Rules {
             .clamp(1, 100_000) as usize;
         let swap_lanes = flag("swap_lanes", false) != 0;
         Self {
-            share: !probe && (swap_lanes || job.is_some_and(lanes::flexible_feeds)),
+            share: swap_lanes || job.is_some_and(lanes::flexible_feeds),
             swap_lanes,
+            movable_inputs: flag("movable_inputs",false)!=0,
+            inventory_contacts: flag("inventory_contacts",false)!=0,
             compact: job
                 .and_then(|j| j.design.get("compact"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
             rounds: if probe { 7 } else { rounds },
             turns: flag("turns", true) != 0,
+            source_turns: flag("source_turns",false)!=0,
+            bury_belts: false,
+            hull_price:num("hull_price",0).min(64) as i32,
             express: value("express").and_then(|v| v.as_f64()).unwrap_or(72.),
-            options: [
-                if probe { 0 } else { num("polish", 105) },
-                flag("lock", true),
-                flag("branch", false),
-                if probe { 1 } else { flag("legalize", true) },
-                if probe { 0 } else { num("pipe_passes", 6) },
-                if probe { 0 } else { num("bend_price", 50) },
-                usize::from(probe),
-                usize::from(!probe && num("previews", 1) != 0),
-                num("early_bend", 9),
-                if probe { 0 } else { num("archive", 24) },
-            ],
+            costs: router::Costs {
+                polish: if probe { 0 } else { num("polish", 105) as i32 },
+                lock: flag("lock", true) != 0,
+                branch: flag("branch", false) != 0,
+                legalize: probe || flag("legalize", true) != 0,
+                pipe_passes: if probe { 0 } else { num("pipe_passes", 6) },
+                bend: if probe { 0 } else { num("bend_price", 50) as i32 },
+                preview: probe,
+                relax: !probe && num("previews", 1) != 0,
+                early_bend: num("early_bend", 9) as i32,
+                archive: if probe { 0 } else { num("archive", 24).min(64) },
+                hardware: (!probe && (num("shorten",0)>0 || num("exchanges",0)>0)).then(||router::Hardware{
+                    price:num("belt_price",62).clamp(1,1024) as i32,
+                    passes:num("shorten",0).min(32),
+                    extra_pairs:num("extra_pairs",0),
+                    exchanges:num("exchanges",0).min(32),
+                }),
+            },
         }
     }
 }
@@ -56,30 +72,22 @@ impl Rules {
 /// A movable arm keeps its machine, direction, belt tier and material contact.
 pub(crate) fn hand_pools(b: &Board) -> Vec<(Vec<P>, Vec<P>)> {
     let mut taken = BTreeSet::new();
+    if !b.hands.is_empty() {
+        for &[a, _, z, _] in &b.wires {
+            for id in [a, z] {
+                taken.extend(b.entities[id-1].tiles());
+            }
+        }
+    }
     let mut result = Vec::new();
     for (used, slots) in &b.hands {
         let Some(&p) = used.first() else { continue };
         let Some(first) = b.get(p).filter(|e| e.name.ends_with("inserter")) else {
             continue;
         };
-        let d = first.d;
-        let sign = if b.get(p.step(d, 1)).is_some_and(|e| !e.recipe.is_empty()) {
-            1
-        } else {
-            -1
-        };
-        let Some(&machine) = b.occ.get(&p.step(d, sign)) else {
+        let Some(station) = crate::contacts::Station::at(b, first) else {
             continue;
         };
-        if b.entities[machine].recipe.is_empty() {
-            continue;
-        }
-        let belt = |q: P| {
-            b.get(q.step(d, -sign))
-                .filter(|e| e.name.ends_with("belt"))
-                .and_then(|e| e.name.split('-').next())
-        };
-        let Some(tier) = belt(p) else { continue };
         let contacts = slots
             .iter()
             .copied()
@@ -87,15 +95,17 @@ pub(crate) fn hand_pools(b: &Board) -> Vec<(Vec<P>, Vec<P>)> {
                 !b.reserved.contains(&q)
                     && !taken.contains(&q)
                     && (b.get(q).is_none() || used.contains(&q))
-                    && b.occ.get(&q.step(d, sign)) == Some(&machine)
-                    && belt(q) == Some(tier)
+                    && station.permits(b, q)
             })
             .collect::<Vec<_>>();
         if contacts.len() <= used.len()
             || !used.iter().all(|p| {
                 contacts.contains(p)
                     && b.get(*p)
-                        .is_some_and(|e| e.d == d && e.name.ends_with("inserter"))
+                        .is_some_and(|e| e.d == first.d && e.stroke().is_some_and(|s| {
+                            [s.pickup.tile, s.drop.tile].contains(&station.contact(*p))
+                                && [s.pickup.tile, s.drop.tile].contains(&station.machine(*p))
+                        }))
             })
         {
             continue;
@@ -111,6 +121,7 @@ pub(super) fn relocate(
     pools: &[(Vec<P>, Vec<P>)],
     mut mobile: BTreeMap<P, usize>,
 ) -> Answer<()> {
+    let mut moved = BTreeMap::new();
     for (old, slots) in pools {
         for &p in old {
             let pos = if b.get(p).is_none() {
@@ -125,7 +136,64 @@ pub(super) fn relocate(
             let id = mobile.remove(&p).ok_or("机械臂接触点重复")?;
             b.entities[id].pos = pos;
             b.occ.insert(pos, id);
+            if pos != p {
+                moved.insert(p, pos);
+            }
         }
     }
+    b.move_anchors(&moved);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inserters::LONG;
+    use serde_json::json;
+
+    fn reach(direction: u8) -> Board {
+        let mut board = Board::default();
+        let target = board.add("assembling-machine-3", P(5, 7), N, json!({})).unwrap();
+        board.entities[target].recipe = "iron-gear-wheel".into();
+        for x in 4..=6 {
+            board.belt(P(x, 2), E).unwrap();
+            board.belt(P(x, 3), W).unwrap();
+        }
+        board.add(LONG, P(4, 4), direction, json!({})).unwrap();
+        board.hands.push((vec![P(4,4)], (4..=6).map(|x|P(x,4)).collect()));
+        board
+    }
+
+    #[test]
+    fn a_long_swing_crosses_the_inner_belt_without_taking_its_tier() {
+        for d in [N,S] {
+            let mut b = reach(d);
+            assert_eq!(hand_pools(&b), b.hands);
+            let index = b.occ[&P(5, 3)];
+            b.entities[index].name = EXPRESS.into();
+            assert_eq!(hand_pools(&b), b.hands);
+            let id = b.occ[&P(5, 2)];
+            b.entities[id].name = EXPRESS.into();
+            assert_eq!(hand_pools(&b)[0].1, [P(4, 4), P(6, 4)]);
+            b.entities[id].name = TURBO.into();
+            b.entities[id].d = W;
+            assert_eq!(hand_pools(&b)[0].1, [P(4, 4), P(6, 4)]);
+            b.wires.push([b.occ[&P(4,4)]+1, 1, 1, 1]);
+            assert!(hand_pools(&b).is_empty());
+        }
+    }
+
+    #[test]
+    fn rerouting_updates_the_anchor_before_grid_clearance() {
+        let mut b=reach(N);
+        let pools=hand_pools(&b);
+        let p=P(4,4);
+        let id=b.occ.remove(&p).unwrap();
+        b.belt(p,E).unwrap();
+        relocate(&mut b,&pools,BTreeMap::from([(p,id)])).unwrap();
+        assert_eq!(b.hands[0].0,[P(5,4)]);
+        assert_eq!(b.entities[id].stroke().unwrap().pickup.tile,P(5,2));
+        let options=hand_pools(&b);
+        assert_eq!(options[0].1,[P(5,4),P(6,4)]);
+    }
 }

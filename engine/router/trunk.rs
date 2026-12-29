@@ -38,7 +38,7 @@ impl Probe {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Merge {
     pub inputs: [usize; 2],
     pub heading: usize,
@@ -69,16 +69,15 @@ impl Leg {
         }
     }
     fn bound(&self, g: &Grid) -> i32 {
-        let start = g.step(self.start, self.dir).unwrap();
-        if start == self.end {
-            return 0;
-        }
+        if g.step(self.start,self.dir)==Some(self.end){return 0;}
         let goal = if self.arrival & 4 == 0 {
             g.step(self.end, (self.arrival % 4) ^ 2).unwrap_or(self.end)
         } else {
             self.end
         };
-        g.distance(start, goal) + i32::from(self.arrival & 4 == 0)
+        (0..4).filter(|&d|d==self.dir || g.departures[self.start]&(1<<d)!=0)
+            .filter_map(|d|g.step(self.start,d)).map(|start|g.distance(start,goal))
+            .min().unwrap_or(0) + i32::from(self.arrival & 4 == 0)
     }
 }
 

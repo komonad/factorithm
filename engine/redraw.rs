@@ -146,12 +146,9 @@ pub(crate) fn redraw(text: &str, rect: [i32; 4]) -> Answer<String> {
                 g.fixed.insert(end);
             }
         } else if e.name.ends_with("inserter") {
-            let n = if e.name == "long-handed-inserter" {
-                2
-            } else {
-                1
-            };
-            g.fixed.extend([p.step(e.d, n), p.step(e.d, -n)]);
+            if let Some(hand)=e.stroke(){
+                g.fixed.extend([hand.pickup.tile,hand.drop.tile]);
+            }
         } else if e.name != "pipe" {
             for q in e.tiles() {
                 if e.name.ends_with("splitter")

@@ -16,7 +16,7 @@ pub(super) struct Pickup {
     pub peak: f64,
 }
 
-fn choose(mode: &str, loads: &[(&str, f64)], available: usize, policy: &Policy) -> Option<Pickup> {
+pub(super) fn choose(mode: &str, loads: &[(&str, f64)], available: usize, policy: &Policy) -> Option<Pickup> {
     if available == 0 {
         return None;
     }
@@ -26,7 +26,9 @@ fn choose(mode: &str, loads: &[(&str, f64)], available: usize, policy: &Policy) 
         let cap = crate::inserters::hand_capacity(arm);
         let economical = policy.objective == "cost" && !crate::inserters::allowed(STACK);
         if !crate::inserters::allowed(arm)
-            || (mixed && arm == STACK)
+            || data().inserters.get(arm).is_none_or(|spec|
+                spec.reach()!=Some(1) || (mixed && spec.wait_for_full_hand)
+                || (mode=="feed-filtered" && spec.filters==0))
             || (mode == "extract"
                 && !economical
                 && arm != crate::inserters::output(loads.first()?.0))

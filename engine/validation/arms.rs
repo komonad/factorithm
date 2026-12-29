@@ -5,6 +5,10 @@ use serde_json::{json, Value};
 
 mod phase;
 mod probe;
+mod relay;
+mod transfer;
+pub use transfer::transfer_csv;
+pub use relay::relay_csv;
 pub use probe::probe_csv;
 
 #[derive(Deserialize)]
@@ -52,6 +56,8 @@ pub fn arm_experiment(kind: &str, options: &Value) -> Result<Value> {
         serde_json::from_value(options.clone()).map_err(|e| format!("机械臂实验参数无效 · {e}"))?;
     match kind {
         "probe" => probe::run(cfg.window(kind, 10)?),
+        "relay"=>relay::run(cfg.window(kind,10)?),
+        "belt-transfer"=>transfer::run(cfg.window(kind,10)?),
         "phase" => phase::run(cfg.window(kind, 100)?),
         _ => Err(format!("未知的机械臂实验 {kind}")),
     }
@@ -68,7 +74,7 @@ mod tests {
             json!({"seconds":u64::MAX}),
             json!({"seconds":-1}),
         ] {
-            for kind in ["probe", "phase"] {
+            for kind in ["probe","phase","relay","belt-transfer"] {
                 assert!(arm_experiment(kind, &opt).is_err());
             }
         }

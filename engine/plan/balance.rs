@@ -437,7 +437,7 @@ impl Scope<'_> {
         false
     }
 
-    pub(super) fn melt_balance(&self, sink: &str) -> Answer<ResultPlan> {
+    pub(super) fn balance_with_sink(&self, sink: &str) -> Answer<ResultPlan> {
         self.optimize_with_sink(
             &self.system_with_target(
                 self.job.planner == "fixed",

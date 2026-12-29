@@ -21,6 +21,7 @@ struct Moves {
 
 pub(crate) struct Clearance {
     belts: Crossings,
+    fluids: Option<crate::normalize::pipes::Detours>,
     pools: Vec<Pool>,
     arms: BTreeSet<P>,
 }
@@ -77,6 +78,7 @@ impl Clearance {
         if links.is_some() {
             return Self {
                 belts: index(&pins),
+            fluids:None,
                 pools,
                 arms,
             };
@@ -86,25 +88,20 @@ impl Clearance {
                 continue;
             }
             let e = b.get(old[0]).unwrap();
-            let offset = if b
-                .get(e.pos.step(e.d, 1))
-                .is_some_and(|t| !t.recipe.is_empty())
-            {
-                -1
-            } else {
-                1
+            let Some(station) = crate::contacts::Station::at(b, e) else {
+                continue;
             };
             let slots = slots
                 .into_iter()
                 .filter(|q| !b.reserved.contains(q) && !pins.contains(q))
-                .map(|q| (q, q.step(e.d, offset)))
+                .map(|q| (q, station.contact(q)))
                 .collect::<Vec<_>>();
             if slots.len() <= old.len() {
                 continue;
             }
             if !flexible {
                 for &(q, _) in &slots {
-                    pins.extend([q.step(e.d, 1), q.step(e.d, -1)]);
+                    pins.extend([station.machine(q), station.contact(q)]);
                 }
             }
             arms.extend(&old);
@@ -115,13 +112,23 @@ impl Clearance {
         }
         Self {
             belts: index(&pins),
+            fluids:None,
             pools,
             arms,
         }
     }
 
+    #[cfg(not(target_arch="wasm32"))]
+    pub(crate) fn has_fluids(&self)->bool {self.fluids.is_some()}
+
+    pub(crate) fn detours(&mut self,b:&Board) -> bool {
+        self.fluids=crate::normalize::pipes::Detours::new(b);
+        self.fluids.is_some()
+    }
+
     pub fn allows(&self, p: P) -> bool {
         self.belts.allows(p) || self.arms.contains(&p)
+            || self.fluids.as_ref().is_some_and(|f|f.allows(p))
     }
 
     fn moves(&self, cuts: &BTreeSet<P>) -> Result<Moves, P> {
@@ -146,7 +153,8 @@ impl Clearance {
         match self.moves(cuts) {
             Ok(moves) => self
                 .belts
-                .conflict_exposing(&moves.claimed(cuts), &moves.exposed),
+                .conflict_exposing(&moves.claimed(cuts), &moves.exposed)
+                .or_else(||self.fluids.as_ref()?.conflict(&moves.claimed(cuts))),
             Err(p) => Some(p),
         }
     }
@@ -157,6 +165,9 @@ impl Clearance {
             .map_err(|p| format!("机械臂接触点不足 {p:?}"))?;
         self.belts
             .apply_exposing(b, &moves.claimed(cuts), &moves.exposed)?;
+        if let Some(fluids)=&self.fluids{
+            fluids.apply(b,&moves.claimed(cuts))?;
+        }
         let moves = moves.arms;
         for (&p, &q) in &moves {
             if let Some(e) = b.get(q) {
@@ -166,15 +177,7 @@ impl Clearance {
             b.entities[id].pos = q;
             b.occ.insert(q, id);
         }
-        if !moves.is_empty() {
-            for (old, _) in &mut b.hands {
-                for p in old {
-                    if let Some(&q) = moves.get(p) {
-                        *p = q;
-                    }
-                }
-            }
-        }
+        b.move_anchors(&moves);
         Ok(())
     }
 }

@@ -149,7 +149,7 @@ pub(super) fn solve(
             continue;
         }
         if valid(p, incoming) {
-            if old.pieces - cost.pieces > budget {
+            if old.pieces.saturating_sub(cost.pieces) > budget {
                 return None;
             }
             return trace(&seen, key);

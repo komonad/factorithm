@@ -2,7 +2,8 @@
 //! production units and the beacon pads that couple them. The relative order
 //! along the other axis is free to change in a separate pose neighbourhood.
 use super::domain::Stats;
-use super::finite::BLOCKED;
+use super::finite::{BLOCKED, WIDTH};
+use super::pressure::Pressure;
 use super::floor::{Floor, Placement, Prices, Region, Shape};
 use crate::{board::P, plan::Job};
 
@@ -107,7 +108,11 @@ impl Floor {
 
     fn cut(&self, job: &Job, delta: P, pads: &[P], lock: &[P]) -> Option<Region> {
         let size = self.size - delta;
-        if size.0 < 4 || size.1 < 3 {
+        // A support variable enumerates the Cartesian product of the
+        // offsets on both axes in a single finite-domain bit mask.
+        if size.0 < 4 || size.1 < 3 || delta.0 < 0 || delta.1 < 0
+            || (i64::from(delta.0)+1)*(i64::from(delta.1)+1)>WIDTH as i64
+        {
             return None;
         }
         let options = self
@@ -172,16 +177,19 @@ impl Floor {
     pub fn restore_access(
         &self,
         job: &Job,
-        size: P,
+        proposal: &super::floor::Proposal,
         pads: &[P],
-        lock: &[P],
+        pressure: &Pressure,
         stats: &mut Stats,
     ) -> Vec<super::floor::Proposal> {
-        if size == self.size {
+        if proposal.size == self.size {
             return Vec::new();
         }
-        let Some(r) = self.cut(job, self.size - size, pads, lock) else {
-            return Vec::new();
+        let lock=pressure.focus.iter().copied().collect::<Vec<_>>();
+        let Some(r) = self.cut(job, self.size - proposal.size, pads, &lock) else {
+            // A large resize can still be repaired around the actual
+            // incident contacts. The tower allocator owns unpinned pads.
+            return self.repair(job, proposal, pressure, stats);
         };
         self.solve_region(job, &r, stats)
     }
@@ -211,5 +219,33 @@ impl Floor {
             results.extend(self.solve_region(job, &r, stats));
         }
         results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solver::floor::{Proposal,Unit};
+
+    #[test]
+    fn wide_two_axis_cut_reopens_contact_window_without_a_wide_pad_mask() {
+        let at=P(8,5);
+        let floor=Floor{
+            size:P(60,48),nets:vec![],
+            units:vec![Unit{id:0,at,shapes:vec![Shape{
+                size:P(1,1),body:vec![P::default()],..Shape::default()
+            }]}],
+        };
+        let job=Job::parse(r#"{"per_min":{"iron-plate":30}}"#).unwrap();
+        let pads=[P(20,17)];
+        let mut pressure=Pressure::default();
+        pressure.focus.insert(at);
+        let base=Proposal{size:P(48,40),changes:vec![],cost:0,pads:vec![]};
+        assert!(floor.cut(&job,P(7,7),&pads,&[]).is_some());
+        assert!(floor.cut(&job,floor.size-base.size,&pads,&[]).is_none());
+        let mut stats=Stats::default();
+        let next=floor.restore_access(&job,&base,&pads,&pressure,&mut stats);
+        assert!(!next.is_empty());
+        assert!(next.iter().all(|p|p.size==base.size && !p.changes.is_empty()));
     }
 }

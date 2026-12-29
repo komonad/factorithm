@@ -55,6 +55,94 @@ fn pitches(grid: &Grid) -> Vec<P> {
     values
 }
 
+fn compatible(grid: &Grid, points: &[P]) -> Vec<Lattice> {
+    let Some(&origin) = points.first() else {
+        return vec![];
+    };
+    pitches(grid)
+        .into_iter()
+        .map(|pitch| Lattice { pitch, origin })
+        .filter(|l| points.iter().all(|&p| l.contains(p)))
+        .collect()
+}
+
+pub(super) fn extension(grid: &Grid, b: &Board) -> impl Fn(P) -> bool {
+    let points: Vec<_> = b
+        .entities
+        .iter()
+        .filter(|e| e.is_pole())
+        .map(|e| e.pos)
+        .collect();
+    let grids = compatible(grid, &points);
+    move |p| grids.iter().any(|l| l.contains(p))
+}
+
+/// On each occupied row and column the nearest reachable neighbor is
+/// sufficient. A longer collinear wire can only bypass an existing edge.
+fn edges(grid: &Grid, nodes: &[(P, usize)]) -> Answer<BTreeSet<(usize, usize)>> {
+    let mut wires = BTreeSet::new();
+    if nodes.is_empty() {
+        return Ok(wires);
+    }
+    let mut groups = crate::solver::Components::new(nodes.len());
+    let mut order: Vec<_> = (0..nodes.len()).collect();
+    for axis in [|p: P| (p.0, p.1), |p: P| (p.1, p.0)] {
+        order.sort_unstable_by_key(|&i| axis(nodes[i].0));
+        for pair in order.windows(2) {
+            let (i, j) = (pair[0], pair[1]);
+            let ((p, a), (q, z)) = (nodes[i], nodes[j]);
+            if axis(p).0 == axis(q).0 && grid.linked(p, q) {
+                groups.join(i, j);
+                wires.insert((a.min(z), a.max(z)));
+            }
+        }
+    }
+    let root = groups.root(0);
+    if (1..nodes.len()).any(|i| groups.root(i) != root) {
+        return Err("等距电网不连通".into());
+    }
+    Ok(wires)
+}
+
+pub(super) fn mesh(b: &mut Board, grid: &Grid, nodes: &[(P, usize)]) -> Answer<()> {
+    let edges = edges(grid, nodes)?;
+    let ids: BTreeSet<_> = nodes.iter().map(|&(_, i)| i + 1).collect();
+    b.wires
+        .retain(|&[i, k, j, t]| !(k == 5 && t == 5 && ids.contains(&i) && ids.contains(&j)));
+    for (a, z) in edges {
+        b.wire(a, z, 5);
+    }
+    Ok(())
+}
+
+pub(super) fn check(b: &Board, grid: &Grid) -> Answer<()> {
+    let nodes: Vec<_> = b
+        .entities
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| e.is_pole().then_some((e.pos, i)))
+        .collect();
+    if nodes.is_empty() {
+        return Ok(());
+    }
+    let positions: Vec<_> = nodes.iter().map(|&(p, _)| p).collect();
+    if compatible(grid, &positions).is_empty() {
+        return Err("电杆没有共同的等距网格".into());
+    }
+    let copper: BTreeSet<_> = b
+        .wires
+        .iter()
+        .filter_map(|&[a, k, z, t]| {
+            (k == 5 && t == 5 && b.entities[a - 1].is_pole() && b.entities[z - 1].is_pole())
+                .then_some((a.min(z) - 1, a.max(z) - 1))
+        })
+        .collect();
+    if edges(grid, &nodes)? != copper {
+        return Err("等距电网的相邻杆站未按行列连接".into());
+    }
+    Ok(())
+}
+
 struct Space {
     size: P,
     reach: i32,
@@ -300,7 +388,7 @@ pub(super) fn cover(b: &mut Board, size: P, grid: &Grid) -> Answer<Vec<(P, usize
         grid.put(b, &mut nodes, p)?;
     }
     b.open_spans()?;
-    grid.tree(b, size, &mut nodes)?;
+    mesh(b, grid, &nodes)?;
     if nodes.iter().any(|&(p, _)| !layout.lattice.contains(p)) {
         return Err("供电设备偏离求解网格".into());
     }
@@ -349,11 +437,37 @@ mod tests {
                 .iter()
                 .filter(|e| e.electrical())
                 .all(|e| grid.choices(e).any(|q| poles.iter().any(|&(p, _)| p == q))));
-            assert_eq!(b.wires.len() + 1, poles.len());
+            assert!(b.wires.len() + 1 >= poles.len());
+            check(&b, &grid)?;
             for &[a, _, z, _] in &b.wires {
                 assert!(grid.linked(b.entities[a - 1].pos, b.entities[z - 1].pos));
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn nearest_neighbors_close_every_rectangular_face() -> Answer<()> {
+        let grid = grid("normal");
+        let mut b = Board::default();
+        let mut nodes = Vec::new();
+        for y in [1, 10] {
+            for x in [2, 11, 20] {
+                grid.put(&mut b, &mut nodes, P(x, y))?;
+            }
+        }
+        mesh(&mut b, &grid, &nodes)?;
+        assert_eq!(b.wires.len(), 7);
+        assert!(b
+            .wires
+            .iter()
+            .all(|&[a, _, z, _]| b.entities[a - 1].pos.distance(b.entities[z - 1].pos) == 9));
+        check(&b, &grid)?;
+        let legal = extension(&grid, &b);
+        assert!(legal(P(29, 1)));
+        assert!(!legal(P(21, 1)));
+        b.wires.pop();
+        assert!(check(&b, &grid).is_err());
         Ok(())
     }
 

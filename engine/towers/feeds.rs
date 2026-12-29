@@ -248,7 +248,7 @@ mod tests {
                 .iter()
                 .map(|&pos| Consumer {
                     pos,
-                    side: 3,
+                    size: P(3,3),
                     group: 0,
                     limit: f64::INFINITY,
                 })

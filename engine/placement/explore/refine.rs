@@ -223,8 +223,8 @@ impl Refinement {
             Some((_, Self::Crop { .. })) if !oversized && gap > 0 => {
                 Some(Self::Slide { distance: gap })
             }
-            Some((area, Self::Slide { distance }))
-                if candidate.metrics["area"].as_u64()? < area =>
+            Some((footprint, Self::Slide { distance }))
+                if candidate.metrics[base.footprint_key()].as_u64()? < footprint =>
             {
                 Some(Self::Slide {
                     distance: *distance,
@@ -241,8 +241,8 @@ impl Refinement {
                     price: price * (gap - 1) as f64 / gap as f64,
                 })
             }
-            Some((area, Self::Contract { .. } | Self::Reflow { .. }))
-                if candidate.metrics["area"].as_u64()? < area =>
+            Some((footprint, Self::Contract { .. } | Self::Reflow { .. }))
+                if candidate.metrics[base.footprint_key()].as_u64()? < footprint =>
             {
                 // Reclaim one more column and the edge with fewer tall footprints.
                 // The lost perimeter also reduces the supply of beacon pads.

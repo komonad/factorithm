@@ -22,11 +22,11 @@ mod transfer;
 pub(crate) use compact::place as assign_compact;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use routing::quote;
-pub(crate) use routing::{coverage, estimated_coverage, route, DEFAULT_PRICE};
+pub(crate) use routing::{coverage, estimated_coverage, margin, project, route, DEFAULT_PRICE};
 
 struct Consumer {
     group: usize,
-    side: i32,
+    size: P,
     pos: P,
     limit: f64,
 }
@@ -37,17 +37,22 @@ impl Consumer {
     }
 
     fn sites(&self) -> impl Iterator<Item = P> {
-        let lo = self.pos - P(self.side / 2, self.side / 2);
-        rect(lo - P(4, 4), lo + P(self.side + 4, self.side + 4))
+        let lo=self.pos-P(self.size.0/2,self.size.1/2);
+        let r=data().beacon.reach+1;
+        rect(lo-P(r,r),lo+self.size+P(r,r))
     }
 }
 
 pub(crate) fn coverage_at(b: &Board, pos: P, side: i32) -> usize {
+    coverage_on(b, pos, P(side,side))
+}
+
+pub(crate) fn coverage_on(b:&Board,pos:P,size:P)->usize {
     Consumer {
         group: 0,
         limit: f64::INFINITY,
         pos,
-        side,
+        size,
     }
     .sites()
     .filter(|&p| b.get(p).is_some_and(|e| e.name == BEACON && e.pos == p))
@@ -55,15 +60,8 @@ pub(crate) fn coverage_at(b: &Board, pos: P, side: i32) -> usize {
 }
 
 pub(crate) fn commissioned_capacity(b: &Board, op: &Process, pos: P) -> f64 {
-    let size = b.get(pos).map(|e| e.size);
-    let count = if let Some(d) = size.filter(|d| d.0 != d.1) {
-        let lo = pos - P(d.0 / 2, d.1 / 2);
-        rect(lo - P(4, 4), lo + d + P(4, 4))
-            .filter(|&p| b.get(p).is_some_and(|e| e.name == BEACON && e.pos == p))
-            .count()
-    } else {
-        coverage_at(b, pos, data().machines[&op.machine].size)
-    };
+    let size=b.get(pos).map_or_else(||data().machines[&op.machine].size_at(0),|e|e.size);
+    let count=coverage_on(b,pos,size);
     op.capacity(count).min(transfer::limit(b, pos, op, true))
 }
 
@@ -190,7 +188,7 @@ fn targets(b: &Board, groups: &[Group], plan: &Plan) -> Vec<Consumer> {
             g.positions.iter().map(move |&pos| Consumer {
                 group: i,
                 limit: g.limit(b, plan, pos),
-                side,
+                size:b.get(pos).map_or(P(side,side),|e|e.size),
                 pos,
             })
         })
@@ -546,7 +544,7 @@ pub fn capacity(
                     pos,
                     group: 0,
                     limit: f64::INFINITY,
-                    side: data().machines[&base.machine].size,
+                    size:b.get(pos).map_or_else(||data().machines[&base.machine].size_at(0),|e|e.size),
                 };
                 m.sites().filter(|p| beacons.contains(p)).count()
             })

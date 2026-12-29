@@ -3,6 +3,7 @@
 use super::*;
 
 fn trace(b: &Board) -> Answer<BTreeMap<P, [Option<&str>; 2]>> {
+    b.check_belt_pairs()?;
     let mouths = b
         .tunnels
         .iter()
@@ -42,26 +43,11 @@ fn trace(b: &Board) -> Answer<BTreeMap<P, [Option<&str>; 2]>> {
             if from.d == e.d ^ 2 {
                 return Err(format!("进料带反向对接 {p:?}"));
             }
-            let end = if e.name.ends_with("underground-belt") {
-                // A side entry admits just one lane. Folded rows need both.
-                if from.d != e.d {
-                    return Err(format!("供料带侧入地下带 {p:?}"));
-                }
-                *mouths
-                    .get(&p)
-                    .ok_or_else(|| format!("非直通地下带 {p:?}"))?
-            } else {
-                // A lone perpendicular predecessor is a corner. With another
-                // predecessor (including two opposing feeds), it side-loads.
-                if from.d != e.d
-                    && DIRS
-                        .into_iter()
-                        .any(|d| d != from.d && access::feeds(b, p.step(d, -1), d))
-                {
-                    lane = Lane::deposited(e.d, from.d).ok_or("进料方向冲突")?;
-                }
-                p
-            };
+            let Some(admitted) = b.entrance(e, from.d, lane) else {continue};
+            lane = admitted;
+            let end = if e.attrs["type"] == "input" {
+                *mouths.get(&p).ok_or_else(||format!("地下带缺少出口 {p:?}"))?
+            } else {p};
             for q in [p, end] {
                 let slot = &mut lanes.entry(q).or_default()[lane as usize];
                 if slot.is_some_and(|other| other != item) {
@@ -90,13 +76,9 @@ pub(crate) fn check(b: &Board, inputs: &crate::catalog::Rates) -> Answer<()> {
     }
     let lanes = trace(b)?;
     for arm in b.entities.iter().filter(|e| e.name.ends_with("inserter")) {
-        let r = if arm.name == crate::inserters::LONG {
-            2
-        } else {
-            1
-        };
-        let pickup = arm.pos.step(arm.d, r);
-        let drop = arm.pos.step(arm.d, -r);
+        let stroke=arm.stroke().ok_or("机械臂缺少取放位置")?;
+        let pickup=stroke.pickup.tile;
+        let drop=stroke.drop.tile;
         if b.get(drop).is_some_and(|e| !e.recipe.is_empty()) {
             if !matches!(lanes.get(&pickup), Some([Some(a),Some(z)]) if a!=z) {
                 return Err(format!("取料点缺少分道双料 {pickup:?}"));

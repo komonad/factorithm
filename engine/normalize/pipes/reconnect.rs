@@ -3,6 +3,8 @@
 use super::*;
 use std::collections::VecDeque;
 mod field;
+mod detours;
+pub(crate) use detours::Detours;
 mod search;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
@@ -15,14 +17,13 @@ struct Cost {
 }
 
 impl Cost {
-    // An 11-tile tunnel costs at least 42 points. Three points per remaining
-    // tile is an admissible A* estimate for every allowed step.
+    // Each tile costs at least three points. On an unobstructed span the
+    // two mouths cost more than a full row of surface pipe, even at reach.
     fn score(self) -> usize {
-        6 * self.pieces + 8 * self.pairs + 4 * self.bends + 2 * self.length + 4 * self.bare
+        2 * self.pieces + 8 * self.pairs + 4 * self.bends + 3 * self.length + 16 * self.bare
     }
     fn fits(self, limit: Self) -> bool {
-        self.pieces <= limit.pieces
-            && self.pairs <= limit.pairs
+        self.pairs <= limit.pairs
             && self.bends <= limit.bends
             && self.length <= limit.length
             && self.bare <= limit.bare
@@ -61,11 +62,13 @@ impl Cost {
 #[derive(Clone, Copy, Default)]
 struct Tile {
     occupied: bool,
+    excluded: bool,
     keep: bool,
     contacts: u8,
     axes: u8,
     stamp: usize,
 }
+#[derive(Clone)]
 struct Field {
     lo: P,
     size: P,
@@ -118,8 +121,7 @@ fn worth(b: &Board, job: &Job, spans: &[usize], old: Cost, route: &Route) -> boo
             .entry(format!("{tier}transport-belt@normal"))
             .or_default() += t.a.distance(t.b) as usize + 1;
     }
-    after.values().sum::<usize>() <= before.values().sum::<usize>()
-        && crate::report::cost(&after, &job.build_prices).0
+    crate::report::cost(&after, &job.build_prices).0
             <= crate::report::cost(&before, &job.build_prices).0 + 1e-6
 }
 
@@ -270,7 +272,7 @@ impl Work<'_> {
                     continue;
                 }
                 unfold = true;
-            } else if !self.job.build_prices.is_empty() && !worth(b, self.job, &[], old, &route) {
+            } else if (!self.job.build_prices.is_empty() || route.tiles.len() > old.pieces) && !worth(b, self.job, &[], old, &route) {
                 continue;
             }
             // A movable junction can turn into an elbow when the branch leaves.
@@ -284,7 +286,7 @@ impl Work<'_> {
                 continue;
             }
             let cargo = b.get(path[1]).unwrap().cargo[0].clone();
-            budget -= inside.len() - route.tiles.len();
+            budget -= inside.len().saturating_sub(route.tiles.len());
             changes.retired.extend(inside.iter().copied());
             changes.removed.extend(
                 inside

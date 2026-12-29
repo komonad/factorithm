@@ -242,8 +242,8 @@ fn proposals(b: &Board, plan: &Plan, model: &mut Model) -> Vec<(usize, Meter)> {
     for (machine, m) in model.machines.iter().enumerate() {
         for &hand in &m.contacts.feed {
             let arm = &b.entities[hand];
-            let reach = if arm.name == inserters::LONG { 2 } else { 1 };
-            let Some(&tile) = b.occ.get(&arm.pos.step(arm.d, reach)) else {
+            let Some(stroke)=arm.stroke()else{continue};
+            let Some(&tile) = b.occ.get(&stroke.pickup.tile) else {
                 continue;
             };
             if mixed.contains_key(&tile) {

@@ -5,7 +5,6 @@ use crate::catalog::{data, label};
 use crate::plan::Answer;
 use crate::router;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write;
 
 /// Each cell owns nine routing slots and four directed distance states.
 pub(crate) const GRID_TILES: i64 = 120_000;
@@ -25,11 +24,12 @@ pub(crate) fn check_grid(P(w, h): P) -> Answer<()> {
 
 pub(crate) mod access;
 mod flexible;
+pub(crate) mod terminals;
 pub(crate) mod lanes;
 pub(crate) use flexible::hand_pools;
 use flexible::Rules;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Link {
     pub from: Pin,
     pub to: Pin,
@@ -42,7 +42,7 @@ pub(crate) fn express_lane_capacity(item: &str) -> f64 {
     data().belt_rate(item) * crate::inserters::tiers().auxiliary_fraction() * 0.5
 }
 
-fn wet_sites(b: &Board, size: P, conflict: &mut Conflict) -> Answer<BTreeMap<P, usize>> {
+fn wet_sites(b: &Board, size: P, conflict: &mut Conflict, released: Option<&crate::heat::Crossings>) -> Answer<BTreeMap<P, usize>> {
     let ids: BTreeMap<_, _> = b
         .pipes
         .keys()
@@ -61,7 +61,7 @@ fn wet_sites(b: &Board, size: P, conflict: &mut Conflict) -> Answer<BTreeMap<P, 
             *conflict = Conflict::Contact(p);
             return Err(format!("不同流体在 {p:?} 接触"));
         }
-        if p.inside(size) && !b.occ.contains_key(&p) {
+        if p.inside(size) && (!b.occ.contains_key(&p) || released.is_some_and(|r|r.allows(p))) {
             let slot = wet.entry(p).or_insert(k);
             if *slot != k {
                 *slot = isolated;
@@ -70,11 +70,30 @@ fn wet_sites(b: &Board, size: P, conflict: &mut Conflict) -> Answer<BTreeMap<P, 
         Ok(())
     };
     for (&p, &id) in &terminals {
-        for next in p.neighbors() {
-            allow(next, id)?;
+        for d in [N, E, S, W] {
+            let q = p.step(d, 1);
+            if [(p,d),(q,d ^ 2)].into_iter().any(|(point,dir)| {
+                b.get(point).is_some_and(|e| e.name == "pipe-to-ground" && e.d != dir)
+            }) {
+                continue;
+            }
+            allow(q, id)?;
         }
     }
     for (&p, k) in &b.openings {
+        // An unused socket shares a fluid box with another contact. A
+        // buried mouth at its tile only connects through its surface face.
+        if let Some(mouth)=b.get(p).filter(|e|e.name=="pipe-to-ground"){
+            let mut ports=Vec::new();
+            for d in [N,E,S,W]{
+                let Some(machine)=b.get(p.step(d,1)).filter(|e|!e.recipe.is_empty())else{continue;};
+                if machine.sockets()?.iter().any(|s|s.fluid==*k && s.direction==d^2
+                    && machine.pos+P(s.dx,s.dy)==p){
+                    ports.push(d);
+                }
+            }
+            if !ports.is_empty() && !ports.contains(&mouth.d){continue;}
+        }
         allow(p, ids.get(k).copied().unwrap_or(isolated))?;
     }
     Ok(wet)
@@ -82,7 +101,7 @@ fn wet_sites(b: &Board, size: P, conflict: &mut Conflict) -> Answer<BTreeMap<P, 
 
 /// Fixed pipe contacts cannot be separated by rerouting a free segment.
 pub(crate) fn check_fluids(b: &Board, size: P) -> Answer<()> {
-    wet_sites(b, size, &mut Conflict::default()).map(drop)
+    wet_sites(b, size, &mut Conflict::default(), None).map(drop)
 }
 
 /// A pipe shared by several sockets or by a fixed branch needs more than
@@ -120,19 +139,19 @@ pub fn priced(
     prices: &BTreeMap<P, i32>,
 ) -> Answer<usize> {
     match solve(b, size, links, seed, prices, None)? {
-        Run::Routed(rounds) => Ok(rounds),
+        Run::Routed(rounds,_) => Ok(rounds),
         Run::Preview(..) => Err("正式布线没有返回几何路径".into()),
     }
 }
 
 enum Run {
-    Routed(usize),
+    Routed(usize,BTreeSet<P>),
     Preview(Preview),
 }
 
 /// Physical evidence from a routing attempt. A failed path describes
 /// congestion in one embedding, not an incompatibility of the recipes.
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Default, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Conflict {
     #[default]
     Unknown,
@@ -146,6 +165,30 @@ pub(crate) enum Conflict {
     Capacity(Vec<P>),
 }
 
+/// Entry assignment, path finding and capacity negotiation can fail at
+/// different stages for the same placement. Prefer evidence from the most
+/// complete stage and break ties by recurrence across independent attempts.
+#[derive(Default)]
+struct Failures(BTreeMap<Conflict,(usize,String)>);
+impl Failures {
+    fn record(&mut self, evidence:Conflict,reason:String){
+        self.0.entry(evidence).or_insert((0,reason)).0+=1;
+    }
+    fn strongest(self)->(Conflict,String){
+        let (evidence,(_,reason))=self.0.into_iter().max_by_key(|(failure,(count,_))|{
+            let phase=match failure {
+                Conflict::Unknown=>0,
+                Conflict::Boundary(_)|Conflict::Contact(_)=>1,
+                Conflict::Access{..}=>2,
+                Conflict::Path(_)=>3,
+                Conflict::Capacity(_)=>4,
+            };
+            (phase,*count)
+        }).expect("each failed survey records its initial attempt");
+        (evidence,reason)
+    }
+}
+
 pub(crate) fn probe(
     b: &Board,
     size: P,
@@ -156,7 +199,69 @@ pub(crate) fn probe(
 ) -> Answer<Preview> {
     let opts = Rules::new(Some(job), true);
     *conflict = Conflict::Unknown;
-    estimate(b, size, links, &BTreeMap::new(), seed, opts, conflict)
+    let first=estimate(b,size,links,&BTreeMap::new(),seed,opts,conflict);
+    if first.is_err() && reopen_departures(b,size,links,job) {
+        let mut free=Rules::new(Some(job),true);
+        free.source_turns=true;
+        let mut other=Conflict::default();
+        let result=estimate(b,size,links,&BTreeMap::new(),seed,free,&mut other);
+        if result.is_ok() || !matches!(other,Conflict::Unknown|Conflict::Boundary(_)|Conflict::Access{..}){
+            *conflict=other;
+            return result;
+        }
+    }
+    first
+}
+
+/// Test alternate arrivals before treating one blocked service pose as
+/// evidence against a floor. A changed junction may introduce a trunk,
+/// so this summary is for placement pricing, not per-link capacities.
+pub(crate) fn survey(
+    b:&Board,size:P,links:&[Link],seed:u32,job:&crate::plan::Job,conflict:&mut Conflict,
+)->Answer<Preview>{
+    let first=probe(b,size,links,seed,job,conflict);
+    if first.as_ref().is_ok_and(|r|r.hot.is_empty()) ||
+        (!lanes::flexible_feeds(job) && !job.design.contains_key("assembly") && !job.allocation.get("handoffs").is_some_and(|v|v==true)) {
+        return first;
+    }
+    let draft=crate::floor::Draft{b:b.clone(),size,links:links.to_vec(),offsets:Vec::new()};
+    let trial=job.floor.get("variant").and_then(|v|v.as_u64()).unwrap_or_default() as usize;
+    let mut alts=lanes::approaches(&draft,trial,job);
+    if first.is_err() || job.allocation.get("handoffs").is_some_and(|v|v==true){
+        alts.extend(lanes::handoffs(&draft,job));
+    }
+    let mut adjusted=draft.clone();
+    lanes::prepare(&mut adjusted);
+    if adjusted.links.len()!=links.len(){
+        alts.insert(0,adjusted);
+        lanes::distinct(&draft,&mut alts);
+    }
+    let mut failures=Failures::default();
+    let mut best=match first {
+        Ok(v)=>Some(v),
+        Err(reason)=>{
+            failures.record(std::mem::take(conflict),reason);
+            None
+        }
+    };
+    let rank=|r:&Preview|(r.hot.len(),r.belts.iter().map(|v|v[0]).sum::<usize>()+r.pipe_tiles);
+    for alt in alts{
+        let mut evidence=Conflict::default();
+        match probe(&alt.b,size,&alt.links,seed,job,&mut evidence){
+            Ok(mut v)=>{
+                v.occupied.extend(alt.b.occ.keys().filter(|p|!b.occ.contains_key(*p)).copied());
+                if best.as_ref().is_none_or(|old|rank(&v)<rank(old)){best=Some(v);}
+                if best.as_ref().is_some_and(|v|v.hot.is_empty()){break;}
+            }
+            Err(reason) if best.is_none()=>failures.record(evidence,reason),
+            Err(_)=>{}
+        }
+    }
+    best.ok_or_else(||{
+        let (evidence,reason)=failures.strongest();
+        *conflict=evidence;
+        reason
+    })
 }
 
 pub(crate) struct Preview {
@@ -164,6 +269,7 @@ pub(crate) struct Preview {
     pub hot: BTreeSet<P>,
     pub pipe_tiles: usize,
     pub belts: Vec<[usize; 4]>,
+    pub inlet_spans:Vec<(P,P)> ,
 }
 
 pub(crate) fn preview(
@@ -202,18 +308,28 @@ pub(crate) fn congestion(
     seed: u32,
     job: &crate::plan::Job,
 ) -> Answer<usize> {
+    priced_probe(b, size, links, seed, job, &BTreeMap::new()).map(|p| p.hot.len())
+}
+
+pub(crate) fn priced_probe(
+    b: &Board,
+    size: P,
+    links: &[Link],
+    seed: u32,
+    job: &crate::plan::Job,
+    prices: &BTreeMap<P,i32>,
+) -> Answer<Preview> {
     let mut opts = Rules::new(Some(job), true);
     opts.rounds = 18;
     estimate(
         b,
         size,
         links,
-        &BTreeMap::new(),
+        prices,
         seed,
         opts,
         &mut Conflict::default(),
     )
-    .map(|p| p.hot.len())
 }
 
 fn estimate(
@@ -225,18 +341,17 @@ fn estimate(
     opts: Rules,
     conflict: &mut Conflict,
 ) -> Answer<Preview> {
-    match solve_report(
-        &mut b.clone(),
-        size,
-        links,
-        seed,
-        prices,
-        Some(&opts),
-        conflict,
-    )? {
+    // A preview stops before committed row ends can require rollback.
+    match solve_once(Surface::Read(b),size,links,seed,prices,Some(&opts),conflict)? {
         Run::Preview(view) => Ok(view),
-        Run::Routed(_) => Err("预布线没有返回占用图".into()),
+        Run::Routed(..) => Err("预布线没有返回占用图".into()),
     }
+}
+
+fn reopen_departures(b:&Board,size:P,links:&[Link],job:&crate::plan::Job)->bool{
+    !job.allocation.contains_key("source_turns")
+        && (lanes::flexible_feeds(job) || job.design.contains_key("assembly"))
+        && lanes::headings(b,size,links).iter().any(|&mask|mask!=0)
 }
 
 pub(crate) fn negotiated(
@@ -247,10 +362,23 @@ pub(crate) fn negotiated(
     prices: &BTreeMap<P, i32>,
     job: &crate::plan::Job,
 ) -> Answer<usize> {
-    let opts = Rules::new(Some(job), false);
+    let mut opts = Rules::new(Some(job), false);
     let mut draft = b.clone();
-    match solve(&mut draft, size, links, seed, prices, Some(&opts))? {
-        Run::Routed(rounds) => {
+    let mut result=solve(&mut draft,size,links,seed,prices,Some(&opts));
+    if result.is_err() && reopen_departures(b,size,links,job) {
+        draft.clone_from(b);
+        opts.source_turns=true;
+        result=solve(&mut draft,size,links,seed,prices,Some(&opts));
+    }
+    if result.is_err() && links.is_empty() && !b.terminals.is_empty()
+        && b.tails.is_empty() && b.hands.is_empty()
+    {
+        draft.clone_from(b);
+        opts.bury_belts=true;
+        result=solve(&mut draft,size,links,seed,prices,Some(&opts));
+    }
+    match result? {
+        Run::Routed(rounds,_) => {
             *b = draft;
             Ok(rounds)
         }
@@ -258,8 +386,8 @@ pub(crate) fn negotiated(
     }
 }
 
-/// The tile beyond a pickup belt is empty in the source cell. A perpendicular
-/// route there would accept items from that belt even without an explicit link.
+/// Every emitting tile has its own downstream contact. A priority
+/// splitter can use its idle outlet whenever the preferred outlet stalls.
 fn open_ends(b: &Board, size: P, links: &[Link]) -> Vec<Pin> {
     let outgoing = links
         .iter()
@@ -267,13 +395,10 @@ fn open_ends(b: &Board, size: P, links: &[Link]) -> Vec<Pin> {
         .collect::<BTreeSet<_>>();
     b.entities
         .iter()
-        .filter(|e| {
-            e.name.ends_with("belt")
-                && e.attrs["type"] != "input"
-                && !outgoing.contains(&(e.pos, e.d))
-        })
-        .map(|e| Pin::new(e.pos, e.d))
-        .filter(|p| p.next().inside(size) && !b.occ.contains_key(&p.next()))
+        .filter(|e| e.emits_belt())
+        .flat_map(|e| e.tiles().map(move |p| Pin::new(p, e.d)))
+        .filter(|p| !outgoing.contains(&(p.p, p.d))
+            && p.next().inside(size) && !b.occ.contains_key(&p.next()))
         .collect()
 }
 
@@ -303,9 +428,7 @@ pub(crate) fn pickup_turn(b: &Board, pin: Pin) -> Option<u8> {
         if straight && !mixed {
             turn = sides.into_iter().find(|&d| {
                 b.get(pin.p.step(d, 1)).is_some_and(|e| {
-                    e.name.ends_with("inserter")
-                        && e.name != "long-handed-inserter"
-                        && e.d == (d + 2) % 4
+                    e.stroke().is_some_and(|stroke|stroke.pickup.tile==pin.p)
                 })
             });
         }
@@ -316,17 +439,16 @@ pub(crate) fn pickup_turn(b: &Board, pin: Pin) -> Option<u8> {
 fn isolate_ends(b: &mut Board, ends: &[Pin]) -> BTreeSet<P> {
     let mut cuts = BTreeSet::new();
     for &pin in ends {
-        if b.get(pin.p).is_some_and(|e| e.d != pin.d) {
+        if b.get(pin.p).is_none_or(|e| !e.emits_belt() || e.d != pin.d) {
             continue;
         }
         let contact = pin.next();
         let Some(downstream) = b.get(contact) else {
             continue;
         };
-        if !(downstream.name.ends_with("belt") || downstream.name.ends_with("splitter")) {
-            continue;
-        }
-        if downstream.d == (pin.d + 2) % 4 {
+        if [crate::contacts::Lane::Left, crate::contacts::Lane::Right]
+            .into_iter().all(|lane| b.entrance(downstream, pin.d, lane).is_none())
+        {
             continue;
         }
         let turn = pickup_turn(b, pin);
@@ -369,16 +491,20 @@ fn solve_report(
 ) -> Answer<Run> {
     let ends = open_ends(b, size, links);
     if ends.is_empty() {
-        return solve_once(b, size, links, seed, prices, rules, conflict);
+        return solve_once(Surface::Write(b), size, links, seed, prices, rules, conflict);
     }
     let mut draft = b.clone();
     let mut reserved = b.reserved.clone();
     loop {
-        let run = solve_once(&mut draft, size, links, seed, prices, rules, conflict)?;
+        let run = solve_once(Surface::Write(&mut draft), size, links, seed, prices, rules, conflict)?;
         if let Run::Preview(..) = run {
             return Ok(run);
         }
-        let cuts = isolate_ends(&mut draft, &ends);
+        // A new track may pass through a released cell. Only outlets
+        // belonging to the retained part of the original board survive.
+        let Run::Routed(_,released)=&run else{unreachable!()};
+        let active=ends.iter().copied().filter(|pin|!released.contains(&pin.p)).collect::<Vec<_>>();
+        let cuts = isolate_ends(&mut draft, &active);
         if cuts.is_empty() {
             *b = draft;
             return Ok(run);
@@ -394,8 +520,14 @@ fn solve_report(
     }
 }
 
+/// Preview and failed negotiations leave the input board untouched.
+enum Surface<'a> {
+    Read(&'a Board),
+    Write(&'a mut Board),
+}
+
 fn solve_once(
-    b: &mut Board,
+    surface: Surface<'_>,
     size: P,
     links: &[Link],
     seed: u32,
@@ -403,11 +535,17 @@ fn solve_once(
     rules: Option<&Rules>,
     conflict: &mut Conflict,
 ) -> Answer<Run> {
+    let b = match &surface {
+        Surface::Read(b) => *b,
+        Surface::Write(b) => &**b,
+    };
     let P(w, h) = size;
     check_grid(size)?;
     let cells = size.area() as usize;
+    let flex=terminals::Terminals::collect(b,size,links,rules.is_some_and(|r|r.movable_inputs),
+        rules.is_some_and(|r|r.inventory_contacts));
     let pools = if rules.is_some() {
-        hand_pools(b)
+        hand_pools(b).into_iter().filter(|(used,_)|used.iter().all(|p|!flex.free.contains(p))).collect()
     } else {
         Vec::new()
     };
@@ -415,13 +553,20 @@ fn solve_once(
         .iter()
         .flat_map(|(used, _)| used.iter().map(|&p| (p, b.occ[&p])))
         .collect::<BTreeMap<_, _>>();
-    let mut blocked = BTreeSet::new();
+    let mut blocked = router::Obstacles::default();
+    // A fixed belt can yield a temporary surface socket. Price that choice
+    // and commit all resulting tunnel intervals in the same transaction.
+    let yielding = (links.is_empty() && mobile.is_empty() && rules.is_some_and(|r|r.bury_belts))
+        .then(||crate::heat::Crossings::new(b,&access::protected(b)));
+    let mut movable = BTreeSet::new();
     for &p in b.occ.keys().chain(&b.reserved) {
         if !p.inside(size) {
             *conflict = Conflict::Boundary(p);
             return Err(format!("端点超出网格 {p:?}"));
         }
-        if !mobile.contains_key(&p) {
+        if yielding.as_ref().is_some_and(|r|r.allows(p)) && !b.reserved.contains(&p) {
+            movable.insert(p);
+        } else if !mobile.contains_key(&p) && !flex.free.contains(&p) {
             blocked.insert(p.index(w));
         }
     }
@@ -441,7 +586,6 @@ fn solve_once(
         blocked.insert(P(0, y).index(w));
         blocked.insert(P(w - 1, y).index(w));
     }
-    let mut spec = String::new();
     let large =
         prices.is_empty() && links.len() >= 256 && !b.entities.iter().any(|e| e.name == TOWER);
     let rounds = if large {
@@ -452,34 +596,54 @@ fn solve_once(
         24
     };
     let rounds = rules.map_or(rounds, |r| r.rounds);
-    let compact = usize::from(rules.is_none_or(|r| r.compact));
-    write!(spec, "{w} {h} {rounds} {compact} {seed} {} ", blocked.len()).unwrap();
-    for id in &blocked {
-        write!(spec, "{id} ").unwrap();
-    }
-    write!(spec, "{} ", prices.len()).unwrap();
+    let mut spec=router::Request {
+        w:w as usize, h:h as usize, rounds, seed,
+        compact:rules.is_none_or(|r|r.compact), blocked,
+        costs:rules.map_or_else(router::Costs::default, |opts|opts.costs),
+        ..Default::default()
+    };
     for (&p, &penalty) in prices {
         if !p.inside(size) || penalty < 0 {
             return Err("布线代价超出范围".into());
         }
-        write!(spec, "{} {} ", p.index(w), penalty.min(10000)).unwrap();
+        spec.prices.push((p.index(w),penalty.min(10000)));
+    }
+    for p in &movable {
+        let penalty=prices.get(p).copied().unwrap_or(0).saturating_add(90);
+        spec.prices.push((p.index(w),penalty.min(10000)));
     }
     let terminals = if rules.is_some() && !b.terminals.is_empty() {
         &b.terminals
     } else {
         &b.pipes
     };
-    write!(spec, "{} ", terminals.len() + links.len()).unwrap();
+    spec.nets.reserve(terminals.len() + links.len());
     let mut names = Vec::new();
+    let headers = crate::pipeline::headers(b)?;
     for (k, ps) in terminals {
-        let points: BTreeSet<_> = ps.iter().collect();
+        let points: BTreeSet<_> = ps.iter()
+            .filter(|&&p| b.get(p).is_none_or(|e| e.name != "pipe-to-ground")).collect();
+        for header in &headers {
+            let mut group = header.taps.iter().filter(|p| points.contains(p))
+                .map(|p| p.index(w)).collect::<Vec<_>>();
+            if group.is_empty() { continue; }
+            for port in &header.ports {
+                let outside = port.inside.step(port.direction, 1);
+                if port.fluid != *k || !outside.inside(size) || spec.blocked.contains(outside.index(w)) {
+                    continue;
+                }
+                let inside = port.inside.index(w);
+                group.push(inside);
+                spec.through.push((inside, port.direction));
+            }
+            if group.len() >= 2 {
+                spec.headers.push(group);
+            }
+        }
         if points.len() < 2 {
             return Err(format!("{} 缺少流体连接端点", label(k)));
         }
-        write!(spec, "1 {} ", points.len()).unwrap();
-        for p in points {
-            write!(spec, "{} ", p.index(w)).unwrap();
-        }
+        spec.nets.push(router::Net::Pipe(points.into_iter().map(|p|p.index(w)).collect()));
         names.push(k.clone());
     }
     let fluid_count = terminals.len();
@@ -487,9 +651,10 @@ fn solve_once(
     for l in links {
         *approaches.entry(l.to.p).or_default() |= 1 << l.to.d;
     }
-    for link in links {
-        b.tag(link.from.p, &link.item);
-        b.tag(link.to.p, &link.item);
+    let departures=if rules.is_some_and(|r|r.source_turns){
+        lanes::headings(b,size,links)
+    }else{vec![0;links.len()]};
+    for (i,(link,&depart)) in links.iter().zip(&departures).enumerate() {
         let (a, z) = (link.from, link.to);
         let trunk = b
             .get(z.p)
@@ -497,9 +662,9 @@ fn solve_once(
         let others = approaches[&z.p] & !(1 << z.d);
         let mask = z.arrivals;
         let turns = mask != 0 || trunk && others == 0 && rules.is_some_and(|r| r.turns);
-        if a.next() != z.p {
-            for p in std::iter::once(a.next()).chain((!turns).then_some(z.before())) {
-                if !p.inside(size) || blocked.contains(&p.index(w)) {
+        if a.next() != z.p && !flex.active(i) {
+            for p in (depart==0).then_some(a.next()).into_iter().chain((!turns).then_some(z.before())) {
+                if !p.inside(size) || spec.blocked.contains(p.index(w)) {
                     *conflict = Conflict::Access {
                         blocked: p,
                         endpoint: if p == a.next() { a.p } else { z.p },
@@ -513,36 +678,19 @@ fn solve_once(
                 .map_or(f64::INFINITY, |r| r.express)
                 .min(express_lane_capacity(&link.item))
                 + 1e-8;
-        write!(
-            spec,
-            "0 {} {} {} {} ",
-            a.p.index(w),
-            a.d,
-            z.p.index(w),
-            z.d + 4 * u8::from(turns) + 8 * u8::from(express) + 16 * mask
-        )
-        .unwrap();
+        if depart!=0 {
+            spec.departures.push((a.p.index(w),depart));
+        }
+        let arrival=usize::from(z.d + 4 * u8::from(turns) + 8 * u8::from(express) + 16 * mask);
+        flex.register(&mut spec,i,link,arrival);
+        spec.nets.push(router::Net::Belt(
+            a.p.index(w),usize::from(a.d),z.p.index(w),arrival,
+        ));
         names.push(link.item.clone());
     }
-    let wet = wet_sites(b, size, conflict)?;
-    write!(spec, "{} ", pools.len()).unwrap();
-    for (used, slots) in &pools {
-        write!(spec, "{} {} ", used.len(), slots.len()).unwrap();
-        for &p in slots {
-            write!(spec, "{} ", p.index(w)).unwrap();
-        }
-    }
-    write!(spec, "{} ", wet.len()).unwrap();
-    for (p, id) in wet {
-        write!(spec, "{} {id} ", p.index(w)).unwrap();
-    }
-    if let Some(opts) = rules {
-        for v in opts.options {
-            write!(spec, "{v} ").unwrap();
-        }
-    } else {
-        spec.push_str("30 1 1 1 1 2 0 0 0 8");
-    }
+    spec.hands=pools.iter().map(|(used, slots)|
+        (used.len(),slots.iter().map(|p|p.index(w)).collect())).collect();
+    spec.wet=wet_sites(b,size,conflict,yielding.as_ref())?.into_iter().map(|(p,k)|(p.index(w),k)).collect();
     if rules.is_none() && (large || !b.reserved.is_empty()) {
         let reserved = b
             .reserved
@@ -552,24 +700,22 @@ fn solve_once(
         // An empty reservation cannot keep a tunnel underground. Crossing
         // an open belt end there may feed the expanded surface span.
         let patience = if rules.is_none() && large { 18 } else { 0 };
-        write!(spec, " {patience} {}", reserved.len()).unwrap();
+        spec.patience=patience;
         for &p in reserved {
             let end = [N, E, S, W].into_iter().any(|d| {
-                b.get(p.step(d, -1)).is_some_and(|e| {
-                    e.d == d && e.name.ends_with("belt") && e.attrs["type"] != "input"
-                })
+                b.feeds_belt(p.step(d, -1), d)
             });
-            write!(spec, " {} {}", p.index(w), usize::from(end)).unwrap();
+            spec.reservations.push((p.index(w),end));
         }
     }
     // Provisional routes discard appended entities by index. Their original
     // pipe terminals must survive that rollback unchanged.
-    let sockets = if rules.is_some() {
+    spec.sockets = if rules.is_some() {
         socket_launches(b, w)
     } else {
         Vec::new()
     };
-    let merges = if rules.is_some_and(|r| r.share) {
+    spec.merges = if rules.is_some_and(|r| r.share) {
         let mut sites = lanes::shareable(b, size, links, fluid_count);
         if !rules.is_some_and(|r| r.swap_lanes) {
             for site in &mut sites {
@@ -580,48 +726,29 @@ fn solve_once(
     } else {
         Vec::new()
     };
-    let mut installed = Vec::new();
-    let out = router::solve(&spec, &sockets, &merges, &mut installed);
-    for m in installed {
-        let [a, z] = m.inputs;
-        if let Some(far) = m.far {
-            let start = links[a - fluid_count].to.p;
-            let end = P(far as i32 % w, far as i32 / w);
-            let d = m.heading as u8;
-            for k in 0..=start.distance(end) {
-                let p = start.step(d, k);
-                b.entities[b.occ[&p]].d = d ^ 2;
-            }
-            b.reserved.remove(&end.step(d, 1));
-            b.reserved.insert(start.step(d, -1));
-        }
-        names.push(format!("{}|{}", names[a], names[z]));
-    }
-    let mut lines = out.lines();
-    let mut head = lines.next().unwrap_or_default().split_ascii_whitespace();
-    let code = head.next().unwrap_or_default();
-    let n: usize = head
-        .next()
-        .and_then(|x| x.parse().ok())
-        .ok_or("布线返回值缺失")?;
+    spec.hull = if let Some(rate) = rules.map(|s|s.hull_price).filter(|&v|v>0) {
+        crate::report::hull::marginal(b,size).into_iter()
+            .map(|tiles| tiles.saturating_mul(rate).min(128) as u8).collect::<Vec<_>>()
+    } else { vec![] };
+    let sockets=spec.sockets.clone();
     let point = |i: usize| P(i as i32 % w, i as i32 / w);
-    if code == "PROBE" {
-        let body = head.collect::<String>();
-        type Packet = (Vec<usize>, Vec<usize>, Vec<[usize; 4]>);
-        let (occupied, hot, mut loads) =
-            serde_json::from_str::<Packet>(&body).map_err(|e| format!("无效的预布线占用图 {e}"))?;
+    spec.merges.retain(|m|m.inputs.iter().all(|&n|!flex.active(n-fluid_count)));
+    let (n,paths,installed,choices)=match router::solve(spec) {
+        router::Solution::Routed {rounds,paths,merges,choices} => (rounds,paths,merges,choices),
+        router::Solution::Preview { occupied,hot,estimates:mut loads,launches } => {
         if loads.len() != fluid_count + links.len() {
             return Err("预布线网络数量不一致".into());
         }
         let belts = loads.split_off(fluid_count);
         return Ok(Run::Preview(Preview {
             occupied: occupied.into_iter().map(point).collect(),
+            inlet_spans:launches.into_iter().map(|[a,b]|(point(a),point(b))).collect(),
             hot: hot.into_iter().map(point).collect(),
             pipe_tiles: loads.iter().map(|t| t[0]).sum(),
             belts,
         }));
     }
-    if code == "NO" {
+        router::Solution::Missing(n) => {
         *conflict = Conflict::Path(
             match n.checked_sub(fluid_count).and_then(|i| links.get(i)) {
                 Some(l) => vec![l.from.next(), l.to.before()],
@@ -635,9 +762,7 @@ fn solve_once(
             .unwrap_or_default();
         return Err(format!("{} 找不到可用的连接路径{pin}", label(&names[n])));
     }
-    if code != "OK" {
-        let body = head.collect::<String>();
-        let [nets, resources] = serde_json::from_str::<[Vec<usize>; 2]>(&body).unwrap_or_default();
+        router::Solution::Conflict { count: n, nets, resources } => {
         *conflict = Conflict::Capacity(resources.iter().map(|i| point(i % cells)).collect());
         let sites = resources
             .iter()
@@ -661,17 +786,56 @@ fn solve_once(
             "布线剩余 {n} 处冲突，位置和层号 {sites:?}，涉及 {offenders}"
         ));
     }
+    };
+    let Surface::Write(b)=surface else {return Err("预布线返回了完整路径".into());};
+    if let Some(relief)=yielding {
+        let pads=paths.iter().flatten().flat_map(|e|[point(e.from),point(e.to)])
+            .filter(|p|movable.contains(p)).collect::<BTreeSet<_>>();
+        relief.apply(b,&pads)?;
+        b.check_belt_pairs()?;
+    }
+    let mut selected;
+    let mut released=BTreeSet::new();
+    let mut mobile=mobile;
+    let links=if choices.is_empty(){links}else{
+        selected=links.to_vec();
+        released=flex.install(b,&mut selected,&choices,fluid_count,w)?;
+        for (point,id) in &mut mobile{*id=b.occ[point];}
+        &selected
+    };
+    for link in links {
+        b.tag(link.from.p,&link.item);
+        b.tag(link.to.p,&link.item);
+    }
+    for m in installed {
+        let [a, z] = m.inputs;
+        if let Some(far) = m.far {
+            let start = links[a - fluid_count].to.p;
+            let end = P(far as i32 % w, far as i32 / w);
+            let d = m.heading as u8;
+            for k in 0..=start.distance(end) {
+                let p = start.step(d, k);
+                b.entities[b.occ[&p]].d = d ^ 2;
+            }
+            b.reserved.remove(&end.step(d, 1));
+            b.reserved.insert(start.step(d, -1));
+        }
+        names.push(format!("{}|{}", names[a], names[z]));
+    }
     for p in mobile.keys() {
         b.occ.remove(p);
     }
-    for k in names {
-        let line = lines.next().ok_or("网络数量不一致")?;
-        let ids = line
-            .split_ascii_whitespace()
-            .map(|v| v.parse::<usize>().unwrap())
-            .collect::<Vec<_>>();
-        for e in ids.chunks_exact(3) {
-            let (kind, a, z) = (e[0], point(e[1]), point(e[2]));
+    if names.len()!=paths.len() {return Err("网络数量不一致".into());}
+    for (i,(k,path)) in names.into_iter().zip(paths).enumerate() {
+        if let Some(j)=i.checked_sub(fluid_count).filter(|&j|departures.get(j).is_some_and(|&m|m!=0)){
+            let start=links[j].from.p;
+            let first=point(path.first().ok_or("可转向的出料带缺少首段")?.from);
+            let d=[N,E,S,W].into_iter().find(|&d|start.step(d,1)==first && departures[j]&(1<<d)!=0)
+                .ok_or("出料方向与允许的接触不一致")?;
+            lanes::turn(b, start, d)?;
+        }
+        for edge in path {
+            let (kind, a, z) = (edge.kind, point(edge.from), point(edge.to));
             match kind {
                 0..=3 => {
                     b.belt(a, kind as u8)?;
@@ -709,12 +873,33 @@ fn solve_once(
         }
     }
     flexible::relocate(b, &pools, mobile)?;
-    Ok(Run::Routed(n))
+    Ok(Run::Routed(n,released))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn underground_mouth_only_touches_the_machine_on_its_exposed_side() -> Answer<()> {
+        let check=|d:u8|->Answer<()>{
+            let mut b=Board::default();
+            let mut e=Entity::new("assembling-machine-3",P(5,7),N,serde_json::json!({}));
+            e.recipe="rocket-fuel".into();
+            let socket=e.sockets()?.into_iter().find(|v|v.fluid=="light-oil" && v.direction==N).unwrap();
+            let p=e.pos+P(socket.dx,socket.dy);
+            b.insert(e)?;
+            b.openings.insert(p,socket.fluid);
+            let end=p.step(d,3);
+            b.underground(p,end,d,3)?;
+            b.pipes.insert("water".into(),vec![p,end]);
+            check_fluids(&b,P(14,12))
+        };
+        check(E)?;
+        check(W)?;
+        assert!(check(N).is_err());
+        Ok(())
+    }
 
     fn blocked_socket() -> Board {
         let mut b = Board::default();
@@ -778,6 +963,23 @@ mod tests {
             BTreeSet::from([end.next()])
         );
         assert_eq!(mixed.get(p).unwrap().d, E);
+    }
+
+    #[test]
+    fn unused_splitter_output_isolates_a_crossing_tunnel_mouth() -> Answer<()> {
+        let mut b = Board::default();
+        b.add("fast-splitter", P(6, 5), E, serde_json::json!({"output_priority":"right"}))?;
+        let link = Link { from: Pin::new(P(6, 5), E), to: Pin::new(P(10, 5), E),
+            item: "stone".into(), rate: 1. };
+        let ends = open_ends(&b, P(12, 10), &[link]);
+        assert_eq!(ends, vec![Pin::new(P(6, 4), E)]);
+        let q = P(7, 4);
+        let mut cross = b.clone();
+        cross.underground(P(7, 7), q, N, 1)?;
+        assert_eq!(isolate_ends(&mut cross, &ends), BTreeSet::from([q]));
+        b.belt(q, W)?;
+        assert!(isolate_ends(&mut b, &ends).is_empty());
+        Ok(())
     }
 
     #[test]

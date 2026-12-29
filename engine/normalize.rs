@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod pipes;
+pub(crate) mod patterns;
+pub(crate) mod periods;
 
 pub(crate) fn board(doc: &Value) -> Answer<Board> {
     let bp = doc.get("blueprint").ok_or("请选择一个单独的蓝图")?;
@@ -422,7 +424,7 @@ fn restore_cargo(b: &mut Board, layout: &Value) {
 
 // An EE sink discards anything on its belt. Its product name belongs to
 // the layout contract and is absent from the entity's blueprint filters.
-fn restore_outlets(b: &mut Board, layout: &Value) {
+pub(crate) fn restore_outlets(b: &mut Board, layout: &Value) {
     let (lo, _) = b.bounds();
     let declarations = layout["ports"].as_array();
     let mut outlets = b
@@ -459,6 +461,13 @@ pub(crate) fn validate_radius(radius: usize) -> Answer<()> {
     Ok(())
 }
 
+/// Each position has the same recipients, heat contacts and electrical
+/// networks as its current anchor. Simultaneous moves may exchange tiles.
+pub(crate) fn service_positions(b:&Board)->BTreeMap<usize,Vec<P>>{
+    choices(b, 6, false).into_iter().filter(|e|e.options.len()>1)
+        .map(|e|(e.id,e.options)).collect()
+}
+
 pub(crate) fn align(b: &mut Board, radius: usize, platform: bool) -> Vec<(usize, P)> {
     let beacons = choices(b, radius as i32, platform);
     let sites = optimize(b, &beacons);
@@ -467,20 +476,24 @@ pub(crate) fn align(b: &mut Board, radius: usize, platform: bool) -> Vec<(usize,
         .zip(sites)
         .filter_map(|(e, p)| (e.old != p).then_some((e.id, p)))
         .collect::<Vec<_>>();
+    apply_moves(b,&moves);
+    moves
+}
+
+pub(crate) fn apply_moves(b:&mut Board,moves:&[(usize,P)]){
     // Joint exchanges may occupy footprints released by another participant.
-    for &(id, _) in &moves {
+    for &(id, _) in moves {
         for q in b.entities[id].tiles() {
             b.occ.remove(&q);
         }
     }
-    for &(id, p) in &moves {
+    for &(id, p) in moves {
         b.entities[id].pos = p;
         for q in b.entities[id].tiles() {
             let old = b.occ.insert(q, id);
             debug_assert!(old.is_none());
         }
     }
-    moves
 }
 
 /// Return a layout from a generated result, exchange string or decoded blueprint.
@@ -534,6 +547,7 @@ pub fn regularize(input: &Value, radius: usize) -> Answer<Value> {
             "passed",
             "strict_passed",
             "timing",
+            "construction_blueprint",
             "blueprint_sha256",
             "sha256",
             "validation",
@@ -568,6 +582,7 @@ pub fn regularize(input: &Value, radius: usize) -> Answer<Value> {
             "cost_breakdown",
             "input_index",
             "input_belt_minimum",
+            "saturated_feeds",
         ] {
             if !layout["metrics"][k].is_null() {
                 metrics[k] = layout["metrics"][k].clone();

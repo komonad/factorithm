@@ -2,7 +2,22 @@ use super::*;
 use crate::plan::Job;
 
 fn with_rows(test: impl FnOnce(&Plan, &Policy)) -> Answer<()> {
-    let mut job = Job::parse(include_str!("../../../examples/rocket-90.json"))?;
+    let mut spec: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/rocket-90.json")).unwrap();
+    for machine in spec["buildings"].as_object_mut().unwrap().values_mut() {
+        if machine == "assembling-machine-2" {
+            *machine = json!("assembling-machine-3");
+        }
+    }
+    spec["inserter_capacity_level"]=json!(5);
+    spec["machine_modules"]=json!(false);
+    spec.as_object_mut().unwrap().remove("productivity_modules");
+    spec.as_object_mut().unwrap().remove("fill_machine_slots");
+    spec["inserters"]=json!(["inserter", LONG, "fast-inserter", "bulk-inserter"]);
+    spec["belts"]["allowed"] = json!(["basic","fast"]);
+    spec["belts"]["input"]["tier"]=json!("fast");
+    let mut job = Job::parse(&spec.to_string())?;
+    job.design.insert("dense".to_owned(), json!(true));
     job.design.insert("reserve".to_owned(), json!(0.));
     job.design.insert("hand_use".to_owned(), json!(0.72));
     let plan = crate::plan::for_layout(&job)?;

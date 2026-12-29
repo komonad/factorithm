@@ -2,10 +2,10 @@
 //! Trial identifiers and rankings are independent of worker completion order.
 
 #[cfg(test)]
-use super::Refinement;
+use super::{Refinement, Pending};
 use super::{
     round::{evaluate, Outcome},
-    Answer, Candidate, Pending, Search,
+    Answer, Candidate, Branch, Search,
 };
 use std::collections::BTreeMap;
 
@@ -14,7 +14,7 @@ const MAX_THREADS: usize = 128;
 struct Task {
     id: u64,
     trial: usize,
-    parent: Option<Pending>,
+    parent: Option<Branch>,
 }
 
 /// Independent roots are enumerated lazily. A completed trial unblocks

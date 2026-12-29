@@ -8,8 +8,12 @@ use serde_json::{json, Value};
 use std::sync::OnceLock;
 
 mod description;
+mod construction;
 pub(crate) mod detour;
+pub(crate) mod hull;
 pub(crate) mod physical;
+mod spacing;
+pub(crate) mod pattern;
 
 pub(crate) fn cost(bill: &Map<usize>, overrides: &Rates) -> (f64, Rates) {
     static PRICES: OnceLock<Map<Rates>> = OnceLock::new();
@@ -48,7 +52,11 @@ pub(crate) fn cost(bill: &Map<usize>, overrides: &Rates) -> (f64, Rates) {
 
 /// Return the top-left tile and extent of a largest empty rectangle.
 pub(crate) fn largest_void(b: &Board, start: P, end: P) -> (P, P) {
-    let n = (end.0 - start.0) as usize;
+    rectangle(start,end, |p| b.get(p).is_none_or(|e|e.external() || e.name==POWER))
+}
+
+fn rectangle(start:P, end:P, mut empty:impl FnMut(P)->bool)->(P,P) {
+    let n = (end.0 - start.0).max(0) as usize;
     let mut best = (start, P::default());
     let mut heights = vec![0; n + 1];
     for y in start.1..end.1 {
@@ -56,11 +64,7 @@ pub(crate) fn largest_void(b: &Board, start: P, end: P) -> (P, P) {
         for i in 0..=n {
             if i < n {
                 let p = P(start.0 + i as i32, y);
-                heights[i] = if b.get(p).is_some_and(|e| !e.external() && e.name != POWER) {
-                    0
-                } else {
-                    heights[i] + 1
-                };
+                heights[i] = if empty(p) { heights[i] + 1 } else { 0 };
             }
             while stack.last().is_some_and(|&j| heights[j] > heights[i]) {
                 let top = stack.pop().unwrap();
@@ -98,6 +102,21 @@ pub(crate) fn estimate(b: &Board, job: &Job, plan: &Plan, heating: &Value) -> Va
         .sum::<u64>();
     m["input_belt_minimum"] = json!(minimum);
     m["input_index"] = json!(index);
+    m["saturated_feeds"] = json!(crate::contacts::paths::Paths::saturated_feeds(b, plan));
+    let mut counts = std::collections::BTreeMap::new();
+    for op in &plan.processes {
+        let Some(required) = op.fueled_population(job.utilization, 1) else {
+            continue;
+        };
+        if counts.is_empty() {
+            for e in b.entities.iter().filter(|e| !e.recipe.is_empty()) {
+                *counts.entry((&e.recipe, &e.name)).or_insert(0usize) += 1;
+            }
+        }
+        let installed = counts.get(&(&op.recipe, &op.machine)).copied().unwrap_or(0);
+        let gap = required.saturating_sub(installed) as f64 / required as f64;
+        m["fuel_load_excess"] = json!(gap.max(m["fuel_load_excess"].as_f64().unwrap_or(0.)));
+    }
     m
 }
 
@@ -110,6 +129,12 @@ pub(crate) fn body(b: &Board, prices: &Rates, platform: bool) -> Value {
     let mut machines = 0;
     let mut machine_tiles = 0;
     let mut direct = 0;
+    let mut automatic = 0;
+    let mut inventory_arms=0;
+    let mut factory_chutes=0;
+    let mut sorting_sources=std::collections::BTreeSet::new();
+    let mut multiple = Vec::new();
+    let mut storage = 0;
     for e in b
         .entities
         .iter()
@@ -139,20 +164,26 @@ pub(crate) fn body(b: &Board, prices: &Rates, platform: bool) -> Value {
             machines += 1;
             machine_tiles += e.size.area();
         }
-        if e.name.ends_with("inserter")
-            && [-1, 1].iter().all(|&n| {
-                b.get(e.pos.step(
-                    e.d,
-                    if e.name == "long-handed-inserter" {
-                        n * 2
-                    } else {
-                        n
-                    },
-                ))
-                .is_some_and(machine)
-            })
-        {
-            direct += 1;
+        storage+=e.open_slots().unwrap_or_default();
+        if e.name == "recycler" {
+            if let Some(op) = data().recipes.get(&e.recipe).filter(|r|r.outputs.len() > 1) {
+                multiple.push((e, op));
+            }
+        }
+        if e.ejection().is_some_and(|p|b.get(p.tile).is_some_and(machine)) {
+            automatic+=1;
+            if e.name=="recycler" && b.get(e.recycler_drop()).is_some_and(|z|z.name!="recycler") {
+                factory_chutes+=1;
+            }
+        }
+        if let Some(h)=e.stroke() {
+            if let Some(from)=b.get(h.pickup.tile).filter(|e|machine(e)){
+                if b.get(h.drop.tile).is_some_and(machine){ direct+=1; }
+                if from.name=="recycler" && !from.recipe.is_empty(){
+                    inventory_arms+=1;
+                    if e.attrs["use_filters"]==true {sorting_sources.insert(from.pos);}
+                }
+            }
         }
         for P(x, y) in e.tiles() {
             used += 1;
@@ -191,15 +222,40 @@ pub(crate) fn body(b: &Board, prices: &Rates, platform: bool) -> Value {
         "underground_ends":total("underground-belt"),"belt_entities":total("belt")+total("splitter"),
         "pipe_entities":count("pipe")+count("pipe-to-ground"),"heat_sources":count(TOWER),"heat_pipes":count(HEAT),
         "regularity":crate::regularity::from_board(b),
+        "automatic_transfers":automatic,"open_chest_slots":storage,
         "diagonal_wires":diagonal,"input_belts":external,"direct":direct,"entities":counts.values().sum::<usize>(),
         "counts":counts,"bill":bill,"cost_index":cost_index,"cost_breakdown":breakdown});
+
     let (pairs, loose) = crate::regularity::output_arms(b);
+    let (chutes, paired, opposed) = crate::contacts::pairing::measure(b);
+    m["recycler_pickups"]=json!(inventory_arms);
+    m["recycler_receivers"]=json!(factory_chutes);
+    // A filtered pickup covers the source only if the entire co-product
+    // set is partitioned across independent inventory contacts.
+    let sorted = multiple.iter().filter(|(e, op)| {
+        if !sorting_sources.contains(&e.pos) { return false; }
+        let sink = b.get(e.recycler_drop()).and_then(|dest|data().recipes.get(&dest.recipe));
+        crate::contacts::recycling::extractions(b, e, op, sink).is_some_and(|arms| {
+            let Some(first) = arms.first() else {return false};
+            arms.iter().any(|a|a.arm.attrs["use_filters"] == true && !a.products.is_empty())
+                && (sink.is_some() || arms.iter().any(|a|a.destination.pos != first.destination.pos))
+        })
+    }).count();
+    m["sorting_recyclers"]=json!(sorted);
+    m["multi_product_recyclers"]=json!(multiple.len());
+    m["recycler_sorting"]=json!(100. * sorted as f64 / multiple.len().max(1) as f64);
+    m["belt_chutes"] = json!(chutes);
+    m["paired_chutes"] = json!(paired);
+    m["opposed_discharge_pairs"] = json!(opposed);
+    m["unpaired_chutes"] = json!(chutes - paired);
     m["output_arm_pairs"] = json!(pairs);
     m["unpaired_output_arms"] = json!(loose);
     for key in ["arm_pairs", "unpaired_arms"] {
         m[key] = m["regularity"][key].clone();
     }
     physical::extend(b, lo, hi, &mut m, platform);
+    spacing::measure(b,lo,hi,&mut m);
+    pattern::measure(b, &mut m);
     // Each visible change is counted once. Straight extensions have zero
     // marginal benefit. Long rows retain their separate alignment score.
     let changes = [
@@ -281,16 +337,22 @@ impl Candidate {
     }
 
     fn check_with(&self, job: &Job, plan: &Plan, soft: bool) -> Answer<()> {
+        crate::power::check_lattice(&self.b, job)?;
+        if !job.platform() && self.b.entities.iter().any(|e|e.is_pole()){
+            crate::power::check_consumers(&self.b)?;
+        }
         if let Some(p) = crate::fabric::access::curved_meter(&self.b) {
             return Err(format!("出口计量带必须为直线，位置 {p:?}"));
         }
         if job.recycle_overflow && !self.b.ports.is_empty() {
             crate::import::check_edges(&self.b)?;
             for e in self.b.entities.iter().filter(|e| e.name == "recycler") {
-                let p = crate::recovery::ejection(e.pos, e.d);
+                let p = e.recycler_drop();
                 if !self.b.get(p).is_some_and(|t| {
                     matches!(t.name.as_str(), "recycler" | "steel-chest")
-                        || crate::recovery::belt_drop(t, e.d)
+                        || e.ejection().and_then(|p|p.on_belt(t)).is_some()
+                        || crate::contacts::recycling::fixed_contact(&self.b,e,t)
+                        || crate::recovery::pickup_receiver(&self.b, e).is_some()
                 }) {
                     return Err(format!("回收机出料落点无效 · {p:?}"));
                 }
@@ -345,12 +407,12 @@ impl Candidate {
                 "min" if got >= limit => (),
                 "max" | "min" => {
                     return Err(match k {
-                        "occupancy" | "machine_occupancy" => format!(
+                        "occupancy" | "machine_occupancy" | "non_routing_occupancy" => format!(
                             "{} {:.1}% 未达到要求的 {:.1}%",
-                            if k == "machine_occupancy" {
-                                "生产建筑占地率"
-                            } else {
-                                "地面利用率"
+                            match k {
+                                "machine_occupancy" => "生产建筑占地率",
+                                "non_routing_occupancy" => "非管带占地率",
+                                _ => "地面利用率",
                             },
                             got * 100.,
                             limit * 100.
@@ -407,18 +469,42 @@ pub(crate) fn column(key: &str) -> &str {
 pub(crate) fn score(m: &Value, key: &str) -> Answer<f64> {
     let n = |k: &str| m[k].as_f64().unwrap_or_default();
     Ok(match key {
+        "saturated_feeds" | "unpaired_chutes" | "equipment_gaps" => n(key),
+        "route_shape" => {
+            // Count the two legs adjacent to each turn. A backward step
+            // consumes length and an additional tile to recover its progress.
+            // A lost pair creates two separate discharge positions.
+            n("routing_tiles") + 2. * n("turns") + n("belt_backtrack")
+                + 4. * n("underground_pairs") + 0.5 * n("unpaired_output_arms")
+        }
         "balanced" => {
-            let base =
-                n("area") + 30. * n("arms") + 0.009 * n("cost_index") + 4. * n("underground_pairs");
+            let base = n("area") + n("routing_tiles")
+                + 4. * (n("arms") + n("underground_pairs")) + 0.009 * n("cost_index");
             let mean = n("alignment");
             // Keep the discount linear up to ten equivalent neighbors per
             // entity. Longer lines can save at most 20% of the base.
             let reward = if mean <= 10. { mean } else { 20. - 100. / mean };
             base * (1. - 0.01 * reward)
         }
-        "used_fraction" | "occupancy" | "machine_occupancy" | "direct" | "shared_rows"
-        | "across_rows" | "beacon_joins" | "beacon_run_score" | "machine_run_score"
-        | "arm_run_score" | "row_score" | "alignment" => -n(column(key)),
+        "non_routing_occupancy" => -m[key].as_f64().ok_or_else(||format!("缺少优化指标 {key}"))?,
+        "used_fraction"
+        | "occupancy"
+        | "machine_occupancy"
+        | "direct"
+        | "shared_rows"
+        | "across_rows"
+        | "beacon_joins"
+        | "beacon_run_score"
+        | "beacon_periodic_links"
+        | "beacon_periodic_sites"
+        | "longest_periodic_run"
+        | "machine_run_score"
+        | "arm_run_score"
+        | "row_score"
+        | "arm_symmetry"
+        | "recycler_sorting"
+        | "pattern_score"
+        | "alignment" => -n(column(key)),
         _ => m[column(key)]
             .as_f64()
             .ok_or_else(|| format!("未知优化指标 {key}"))?,
@@ -455,19 +541,17 @@ impl Candidate {
         let ports = ports(b);
         let stock = crate::catalyst::initial_stock(b);
         let description = description::usage(p, &inputs, &ports, &self.heating, stock.as_ref());
-        let blueprint = {
+        let (blueprint, construction) = {
             // Move the full entity array into the exchange document and
             // release it before allocating another array for the preview.
             let mut doc = json!({"blueprint":{"item":"blueprint","version":version,
                 "label":title,"description":description,"entities":null,"wires":b.wires,"icons":icons}});
             doc["blueprint"]["entities"] = Value::Array(entities);
-            exchange::encode(&doc)
+            let original = exchange::encode(&doc);
+            let build = construction::encode(doc, b, p);
+            (original, build)
         };
-        let fluids = b
-            .pipes
-            .iter()
-            .flat_map(|(k, ps)| ps.iter().map(move |q| json!([q.0, q.1, k])))
-            .collect::<Vec<_>>();
+        let fluids = fluid_probes(b);
         let mut search =
             json!({"trial":self.trial,"rounds":self.rounds,"attempts":attempts,"solved":solved});
         if let Some(round) = self.replay.get("unrestricted_trial") {
@@ -477,6 +561,9 @@ impl Candidate {
             }
         } else if !self.replay.is_null() {
             search["replay"] = self.replay.clone();
+            if self.replay["floor"]["variant"].is_u64() {
+                search["replay"]["floor"]["resolved"] = json!(true);
+            }
         }
         let mut result = json!({"blueprint":blueprint,"guards":crate::switching::guards(b),"recyclers":crate::recovery::probes(b),"layout":null,
           "ports":ports,"metrics":self.metrics,"heating":self.heating,"inputs_s":inputs,"outputs_s":p.outputs_s,"recycle_s":p.recycle_s,
@@ -508,13 +595,23 @@ impl Candidate {
             let mut recovery = crate::salvage::manifest([b], &p.recycle_s, true);
             recovery["feed"] = json!(feed);
             recovery["fixed"] = json!(fixed);
+            let receivers=b.entities.iter().filter_map(|e|b.get(e.ejection()?.tile))
+                .filter(|e|e.name!="recycler" && !e.recipe.is_empty())
+                .map(|e|(e.pos.0,e.pos.1,&e.recipe)).collect::<std::collections::BTreeSet<_>>();
+            if !receivers.is_empty(){recovery["receivers"]=json!(receivers);}
             recovery["expected_surplus_s"] = json!(p.recycle_s);
             result["recovery"] = recovery;
         }
         if !p.fluid_void_s.is_empty() {
             result["fluid_void_s"] = json!(p.fluid_void_s);
         }
+        if let Some(text) = construction {
+            result["construction_blueprint"] = json!(text);
+        }
         result["layout"] = preview(b);
+        if let Some(grades)=crate::belts::grades(b,p){
+            result["layout"]["belt_grades"]=grades;
+        }
         result
     }
 }
@@ -570,8 +667,12 @@ pub(crate) fn preview(b: &Board) -> Value {
                 e.attrs["quality"].as_str().unwrap_or("normal"),
                 e.cargo
             ]);
-            if e.attrs.get("items").is_some() {
+            let mirrored = e.attrs["mirror"] == true;
+            if mirrored || e.attrs.get("items").is_some() {
                 mark.as_array_mut().unwrap().push(json!(module_slots(e)));
+            }
+            if mirrored {
+                mark.as_array_mut().unwrap().push(json!(true));
             }
             mark
         })
@@ -591,6 +692,8 @@ pub(crate) fn preview(b: &Board) -> Value {
         })
         .collect::<Vec<_>>();
     let mut faces = Vec::new();
+    let mut shared=Vec::new();
+    let mut bidirectional=Vec::new();
     let mut heat_ports = Vec::new();
     for e in &b.entities {
         let P(x, y) = e.pos - lo;
@@ -602,9 +705,24 @@ pub(crate) fn preview(b: &Board) -> Value {
             }
         } else if !e.recipe.is_empty() {
             let ports = e.sockets().unwrap_or_default();
+            let mut group = Vec::new();
             for port in ports {
+                if port.primary {
+                    if group.len() > 1 {
+                        shared.push(std::mem::take(&mut group));
+                    } else {
+                        group.clear();
+                    }
+                }
+                if port.bidirectional {
+                    group.push(faces.len());
+                    bidirectional.push(faces.len());
+                }
                 let (u, v) = socket(port.dx, port.dy);
                 faces.push(json!([u, v, port.direction * 4, port.fluid, port.inlet]));
+            }
+            if group.len() > 1 {
+                shared.push(group);
             }
         }
     }
@@ -626,11 +744,40 @@ pub(crate) fn preview(b: &Board) -> Value {
 
     let mut layout = json!({"width":hi.0-lo.0,"height":hi.1-lo.1});
     layout["entities"] = Value::Array(preview);
+    let mut drops = serde_json::Map::new();
+    for (i, e) in b.entities.iter().enumerate() {
+        let Some(point) = e.stroke().map(|s| s.drop).or_else(|| e.ejection()) else { continue };
+        let Some(lane) = b.get(point.tile).and_then(|v| point.landing(b, v)) else { continue };
+        let P(x, y) = point.tile - lo;
+        let side = if lane == crate::contacts::Lane::Left { 1 } else { 2 };
+        drops.insert(i.to_string(), json!([x, y, side]));
+    }
+    if !drops.is_empty() {
+        layout["belt_drops"] = Value::Object(drops);
+    }
+    let drains = crate::synthesis::overflow::drains(b);
+    if !drains.is_empty() {
+        layout["drains"] = json!(drains);
+    }
+    layout["hull_rows"] = json!(hull::preview(b, lo, hi));
+    spacing::annotate(b,lo,hi,&mut layout);
+    pattern::annotate(b, &mut layout);
     layout["links"] = Value::Array(links);
     layout["wires"] = Value::Array(wires);
+    if let Some(service) = crate::power::service(b) {
+        layout["power"] = service;
+    }
     layout["fluid_ports"] = Value::Array(faces);
+    if !shared.is_empty(){layout["fluid_boxes"]=json!(shared);}
+    if layout["fluid_ports"].as_array().is_some_and(|v|!v.is_empty()) {
+        layout["bidirectional_ports"]=json!(bidirectional);
+    }
     layout["heat_ports"] = Value::Array(heat_ports);
     layout
+}
+
+pub(crate) fn fluid_probes(b:&Board)->Vec<Value> {
+    b.pipes.iter().flat_map(|(k, ps)| ps.iter().map(move |q| json!([q.0, q.1, k]))).collect()
 }
 
 pub(crate) fn ports(b: &Board) -> Vec<Value> {
@@ -650,6 +797,27 @@ pub(crate) fn ports(b: &Board) -> Vec<Value> {
 #[cfg(test)]
 mod footprint {
     use super::*;
+
+    #[test]
+    fn hardware_prices_increase_with_belt_speed() {
+        let mut last = [0.; 3];
+        for tier in BeltTier::ALL.into_iter().rev() {
+            for (i, name) in [tier.ground, tier.underground, tier.splitter].iter().enumerate() {
+                let mut bill = Map::new();
+                bill.insert(format!("{name}@normal"), 1);
+                let price = cost(&bill, &Rates::new()).0;
+                assert!(price > last[i], "{name}: {price}");
+                last[i] = price;
+            }
+        }
+    }
+
+    #[test]
+    fn balanced_weights_charge_for_both_space_and_routing() {
+        let short = json!({"area":396,"arms":44,"routing_tiles":74});
+        let long = json!({"area":429,"arms":38,"routing_tiles":152});
+        assert!(score(&short, "balanced").unwrap() < score(&long, "balanced").unwrap());
+    }
 
     #[test]
     fn only_production_geometry_contributes_to_machine_occupancy() -> Answer<()> {

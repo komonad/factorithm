@@ -267,6 +267,9 @@ pub fn result(args: &Args, filename: &str, data: &Value) -> Result<()> {
 fn layout_files(dir: &Path, data: &Value) -> Result<()> {
     let text = data["blueprint"].as_str().ok_or("布局中没有蓝图交换串")?;
     document(&dir.join("layout.json"), data)?;
+    if let Some(build) = data["construction_blueprint"].as_str() {
+        write(&dir.join("construction.txt"), build)?;
+    }
     write(&dir.join("blueprint.txt"), text)
 }
 
@@ -391,6 +394,8 @@ pub fn measured(args: &Args, report: &Value, layouts: &[Value], options: &Value)
         "benchmark" => "benchmark.json",
         "microbenchmark" => "microbenchmark.json",
         "probe" => "probe.json",
+        "relay" => "relay.json",
+        "belt-transfer" => "belt-transfer.json",
         "phase" => "phase.json",
         _ => "measurement.json",
     };

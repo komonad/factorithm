@@ -1,0 +1,312 @@
+[
+  {
+    "name": "起步炼铁",
+    "packs": [
+      "automation"
+    ],
+    "capacity": 0,
+    "layers": 1,
+    "cases": [
+      "stone-smelting",
+      "stone-smelting-depth"
+    ],
+    "chapter": "新地星六瓶"
+  },
+  {
+    "name": "红绿科技 · 基础运量",
+    "packs": [
+      "automation",
+      "logistic"
+    ],
+    "capacity": 0,
+    "layers": 1,
+    "cases": [
+      "early-pair",
+      "early-pair-order",
+      "early-trio"
+    ],
+    "chapter": "新地星六瓶"
+  },
+  {
+    "name": "红绿科技 · 运量 2 级",
+    "packs": [
+      "automation",
+      "logistic"
+    ],
+    "capacity": 2,
+    "layers": 1,
+    "cases": [
+      "green-circuits",
+      "green-circuits-depth",
+      "iron-smelting",
+      "iron-smelting-depth"
+    ],
+    "chapter": "新地星六瓶"
+  },
+  {
+    "chapter": "新地星六瓶",
+    "name": "板材与原油 · 六色起步",
+    "packs": [
+      "automation",
+      "logistic",
+      "chemical"
+    ],
+    "capacity": 2,
+    "layers": 1,
+    "cases": [
+      "plates-six-45"
+    ]
+  },
+  {
+    "chapter": "火箭",
+    "name": "发射补给",
+    "packs": [
+      "automation",
+      "logistic",
+      "chemical",
+      "military",
+      "production",
+      "utility"
+    ],
+    "capacity": 7,
+    "layers": 1,
+    "cases": [
+      "rocket-90"
+    ]
+  },
+  {
+    "chapter": "火箭",
+    "name": "轨道 · 太空科技起步",
+    "packs": [
+      "automation",
+      "logistic",
+      "chemical",
+      "military",
+      "production",
+      "utility"
+    ],
+    "capacity": 2,
+    "layers": 1,
+    "cases": [
+      "platform-90"
+    ]
+  },
+  {
+    "chapter": "火箭",
+    "name": "轨道 · 星间航行",
+    "packs": [
+      "automation",
+      "logistic",
+      "chemical",
+      "military",
+      "production",
+      "utility",
+      "space"
+    ],
+    "capacity": 2,
+    "layers": 1,
+    "cases": [
+      "propellants-600"
+    ]
+  },
+  {
+    "chapter": "三颗星",
+    "name": "祝融星 · 熔融金属制瓶",
+    "packs": [
+      "automation",
+      "logistic",
+      "chemical",
+      "military",
+      "production",
+      "utility",
+      "space"
+    ],
+    "capacity": 7,
+    "layers": 1,
+    "cases": [
+      "metallurgy"
+    ],
+    "planets": [
+      "vulcanus"
+    ]
+  },
+  {
+    "chapter": "三颗星",
+    "name": "雷神星 · 废料开荒",
+    "packs": [
+      "automation",
+      "logistic",
+      "chemical",
+      "military",
+      "production",
+      "utility",
+      "space"
+    ],
+    "capacity": 7,
+    "layers": 1,
+    "cases": [
+      "fulgora-arrival"
+    ],
+    "planets": [
+      "fulgora"
+    ]
+  },
+  {
+    "chapter": "三颗星",
+    "name": "句芒星之后 · 堆叠试验",
+    "packs": [
+      "automation",
+      "logistic",
+      "chemical",
+      "military",
+      "production",
+      "utility",
+      "space",
+      "agricultural"
+    ],
+    "capacity": 7,
+    "layers": 2,
+    "cases": [
+      "iron-smelting-stacked"
+    ],
+    "planets": [
+      "gleba"
+    ]
+  },
+  {
+    "chapter": "三颗星",
+    "name": "三地互通 · 普通品质",
+    "packs": [
+      "automation",
+      "logistic",
+      "chemical",
+      "military",
+      "production",
+      "utility",
+      "space",
+      "metallurgic",
+      "agricultural",
+      "electromagnetic"
+    ],
+    "capacity": 7,
+    "layers": 4,
+    "cases": [
+      "science-pair",
+      "circuit-bus",
+      "circuit-bus-depth"
+    ],
+    "planets": [
+      "vulcanus",
+      "gleba",
+      "fulgora"
+    ]
+  },
+  {
+    "chapter": "玄冥",
+    "name": "玄冥星 · 浮冰扩建",
+    "packs": [
+      "automation",
+      "logistic",
+      "chemical",
+      "military",
+      "production",
+      "utility",
+      "space",
+      "metallurgic",
+      "agricultural",
+      "electromagnetic"
+    ],
+    "capacity": 5,
+    "layers": 1,
+    "cases": [
+      "ice-platform"
+    ],
+    "planets": [
+      "vulcanus",
+      "gleba",
+      "fulgora",
+      "aquilo"
+    ]
+  },
+  {
+    "chapter": "玄冥",
+    "name": "玄冥星 · 低温起步",
+    "packs": [
+      "automation",
+      "logistic",
+      "chemical",
+      "military",
+      "production",
+      "utility",
+      "space",
+      "metallurgic",
+      "agricultural",
+      "electromagnetic"
+    ],
+    "capacity": 7,
+    "layers": 4,
+    "cases": [
+      "aquilo-120"
+    ],
+    "planets": [
+      "vulcanus",
+      "gleba",
+      "fulgora",
+      "aquilo"
+    ]
+  },
+  {
+    "chapter": "玄冥",
+    "name": "玄冥科技 · 普通品质",
+    "packs": [
+      "automation",
+      "logistic",
+      "chemical",
+      "military",
+      "production",
+      "utility",
+      "space",
+      "metallurgic",
+      "agricultural",
+      "electromagnetic",
+      "cryogenic"
+    ],
+    "capacity": 7,
+    "layers": 4,
+    "cases": [
+      "circuits-normal-depth",
+      "circuits-normal",
+      "science-normal"
+    ],
+    "planets": [
+      "vulcanus",
+      "gleba",
+      "fulgora",
+      "aquilo"
+    ]
+  },
+  {
+    "chapter": "传说",
+    "name": "传说品质",
+    "packs": "*",
+    "capacity": 7,
+    "layers": 4,
+    "cases": [
+      "science-legendary",
+      "fulgora-scrap",
+      "science-75",
+      "science-lines",
+      "science-75-legendary",
+      "planet-vulcanus",
+      "cryogenic",
+      "rocket-supplies",
+      "science-legendary-depth",
+      "science-legendary-width",
+      "science-legendary-box",
+      "science-compact",
+      "science-narrow",
+      "science-61"
+    ],
+    "legendary": true
+  }
+]

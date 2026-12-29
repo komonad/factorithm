@@ -185,7 +185,7 @@ fn hardware(b: &Board, m: &mut Value, platform: bool) {
     let mut empty = 0;
     let mut under = 0;
     for t in b.tunnels.iter().filter(|t| t.layer != 3) {
-        if t.inside().all(|p| !b.occ.contains_key(&p)) {
+        if !b.filters_lanes(t) && t.inside().all(|p| !b.occ.contains_key(&p)) {
             empty += 1;
         }
         if t.d % 2 == 1

@@ -1,43 +1,16 @@
 //! Steady-state relaxation of a routed factory. A machine shares its
-//! crafting time across its inputs and outputs. Within each connected
-//! transport component items may move without loss, delay or contention.
+//! crafting time across its inputs and outputs. Balances group producers
+//! with their reachable consumers. Contention and delay remain relaxed.
 use crate::board::{BeltTier, Board, Entity, LOAD};
 use crate::catalog::data;
 use crate::plan::Plan;
 use std::collections::BTreeMap;
 mod priority;
+mod capacity;
 pub(crate) use priority::Meter;
 
-#[derive(Clone)]
-struct Components(Vec<usize>);
-
-impl Components {
-    fn new(n: usize) -> Self {
-        Self((0..n).collect())
-    }
-
-    fn root(&mut self, mut i: usize) -> usize {
-        while self.0[i] != i {
-            self.0[i] = self.0[self.0[i]];
-            i = self.0[i];
-        }
-        i
-    }
-
-    fn join(&mut self, a: usize, b: usize) {
-        let x = self.root(a);
-        let y = self.root(b);
-        self.0[x] = y;
-    }
-
-    fn merge(&mut self, members: &[usize]) {
-        if let Some((&head, tail)) = members.split_first() {
-            for &i in tail {
-                self.join(i, head);
-            }
-        }
-    }
-}
+use crate::contacts::paths::Paths;
+use crate::solver::Components;
 
 #[derive(Default)]
 struct Contacts {
@@ -49,37 +22,35 @@ fn carrier(e: &Entity) -> bool {
     e.name == LOAD || e.name.ends_with("-chest") || BeltTier::component(&e.name).is_some()
 }
 
-fn contacts(b: &Board) -> Option<(Components, BTreeMap<usize, Contacts>)> {
-    let mut lines = Components::new(b.entities.len());
+fn contacts(b: &Board) -> Option<BTreeMap<usize, Contacts>> {
     let mut machines = BTreeMap::<usize, Contacts>::new();
-    for bore in b.tunnels.iter().filter(|t| t.layer != 3) {
-        lines.join(*b.occ.get(&bore.a)?, *b.occ.get(&bore.b)?);
-    }
     for (id, e) in b.entities.iter().enumerate() {
-        if e.attrs["control_behavior"]["set_recipe"] == true {
+        if e.open_slots()==Some(0) || e.attrs["control_behavior"]["set_recipe"] == true {
             return None;
         }
         if e.name == "recycler" {
             if !e.recipe.is_empty() {
-                let dest = *b.occ.get(&crate::recovery::ejection(e.pos, e.d))?;
-                if !carrier(&b.entities[dest]) {
+                let dest = *b.occ.get(&e.recycler_drop())?;
+                if carrier(&b.entities[dest]) {
+                    machines.entry(id).or_default().drop.push(id);
+                } else if crate::contacts::recycling::fixed_contact(b, e, &b.entities[dest]) {
+                    if !b.entities[dest].recipe.is_empty() {
+                        machines.entry(id).or_default().drop.push(id);
+                        machines.entry(dest).or_default().feed.push(id);
+                    }
+                } else {
                     return None;
                 }
-                machines.entry(id).or_default().drop.push(dest);
             }
             continue;
         }
         if e.name.ends_with("inserter") {
-            let n = if e.name == crate::inserters::LONG {
-                2
-            } else {
-                1
-            };
-            for sign in [1, -1] {
-                let endpoint = *b.occ.get(&e.pos.step(e.d, n * sign))?;
-                let host = &b.entities[endpoint];
+            let stroke=e.stroke()?;
+            for (sign,tile) in [(1,stroke.pickup.tile),(-1,stroke.drop.tile)] {
+                let endpoint=*b.occ.get(&tile)?;
+                let host=&b.entities[endpoint];
                 if carrier(host) {
-                    lines.join(id, endpoint);
+                    continue;
                 } else if !host.recipe.is_empty() {
                     let c = machines.entry(endpoint).or_default();
                     if sign == 1 {
@@ -91,23 +62,9 @@ fn contacts(b: &Board) -> Option<(Components, BTreeMap<usize, Contacts>)> {
                     return None;
                 }
             }
-        } else if e.name == LOAD || BeltTier::component(&e.name).is_some() {
-            if e.attrs["type"] == "input" {
-                continue;
-            }
-            for at in e.tiles() {
-                if let Some(&j) = b.occ.get(&at.step(e.d, 1)) {
-                    let dest = &b.entities[j];
-                    if dest.name == LOAD
-                        || (BeltTier::component(&dest.name).is_some() && dest.d != e.d ^ 2)
-                    {
-                        lines.join(id, j);
-                    }
-                }
-            }
         }
     }
-    Some((lines, machines))
+    Some(machines)
 }
 
 // The signature pairs each solid role with its local balance equation.
@@ -120,36 +77,54 @@ struct Material {
     drop: Vec<(usize, Vec<usize>)>,
 }
 
-// A direct hand gets its material set from both recipes. An unfiltered
-// feed from a shared carrier can also have a narrower set on the belt.
+impl Material {
+    fn balances(&self, paths:&mut Paths<'_>, count:usize, item:&str) -> Components {
+        let mut groups=Components::new(count);
+        let mut demand=vec![false;count];
+        for &id in self.sinks.iter().chain(self.feed.iter().flat_map(|(_,v)|v)) {
+            demand[id]=true;
+        }
+        for (_, hands) in self.feed.iter().chain(&self.drop) {
+            groups.merge(hands);
+        }
+        // Only endpoints share a balance. An intersection at an intermediate
+        // tile does not imply that an upstream machine can be supplied.
+        for hands in self.raw.iter().map(std::slice::from_ref)
+            .chain(self.drop.iter().map(|(_,v)|v.as_slice())) {
+            if let Some(&head)=hands.first() {
+                paths.walk(item,hands,|id,_| {
+                    if demand[id] {groups.join(head,id);}
+                });
+            }
+        }
+        groups
+    }
+}
+
+// Direct contacts must satisfy both recipes. The carrier graph determines
+// which products reach a pickup on a shared belt.
 fn eligible(b: &Board, plan: &Plan, hands: &[usize], item: &str, output: bool) -> Vec<usize> {
     hands
         .iter()
         .copied()
         .filter(|&id| {
             let arm = &b.entities[id];
-            if output && carrier(arm) {
-                return true;
+            if let Some(point)=arm.ejection() {
+                let Some(dest)=b.get(point.tile) else{return false};
+                if carrier(dest) {return output;}
+                return data().recipes.get(&arm.recipe).zip(data().recipes.get(&dest.recipe))
+                    .is_some_and(|(a,z)|crate::contacts::accepted_products(a,z).any(|k|k==item));
             }
-            if !crate::inserters::accepts(arm, item) {
+            if !crate::inserters::permits(arm, item) {
                 return false;
             }
-            let reach = if arm.name == crate::inserters::LONG {
-                2
-            } else {
-                1
-            };
-            let p = arm.pos.step(arm.d, if output { -reach } else { reach });
+            let Some(stroke)=arm.stroke() else {return false};
+            let p=if output {stroke.drop.tile}else{stroke.pickup.tile};
             let Some(peer) = b.get(p) else {
                 return false;
             };
             if carrier(peer) {
-                return peer.cargo.is_empty()
-                    || peer
-                        .cargo
-                        .iter()
-                        .flat_map(|k| k.split('|'))
-                        .any(|k| k == item);
+                return true;
             }
             plan.processes.iter().any(|op| {
                 op.recipe == peer.recipe
@@ -184,10 +159,24 @@ struct Model {
 /// Unknown hardware and oversized models stay unscored. Finite buffers
 /// may supply an individual short window even with a steady-state deficit.
 fn model(b: &Board, plan: &Plan) -> Option<Model> {
-    if plan.processes.len() < 2 || plan.outputs_s.keys().any(|k| data().is_fluid(k)) {
+    build(b,plan,None)
+}
+
+#[cfg(not(target_arch="wasm32"))]
+pub(crate) fn transport(b:&Board,plan:&Plan)->serde_json::Value {
+    let mut report=Vec::new();
+    let model=build(b,plan,Some(&mut report));
+    let fraction=model.and_then(|m|m.fraction());
+    let switched=b.entities.iter().filter(|e|e.attrs["control_behavior"]["set_recipe"]==true).count();
+    serde_json::json!({"connected_supply":fraction,"flows":report,"switched":switched})
+}
+
+fn build(b:&Board,plan:&Plan,mut diagnosis:Option<&mut Vec<capacity::Bound>>)->Option<Model>{
+    if (diagnosis.is_none() && plan.processes.len() < 2) || plan.outputs_s.keys().any(|k| data().is_fluid(k)) {
         return None;
     }
-    let (lines, mut links) = contacts(b)?;
+    let mut links = contacts(b)?;
+    let mut lines=Paths::new(b);
     let mut commodities = BTreeMap::<&str, Material>::new();
     for (p, name, out) in &b.ports {
         if !data().is_fluid(name) {
@@ -270,11 +259,14 @@ fn model(b: &Board, plan: &Plan) -> Option<Model> {
     {
         return None;
     }
+    let mut outlet_fraction=1f64;
     for (item, ports) in commodities {
-        let mut c = lines.clone();
-        for (_, hands) in ports.feed.iter().chain(&ports.drop) {
-            c.merge(hands);
+        let limit=if diagnosis.is_some(){1.25}else{1.};
+        if let Some(bound)=capacity::estimate(b,plan,&lines,item,&ports,&machines,limit){
+            outlet_fraction=outlet_fraction.min(bound.fraction);
+            if let Some(ref mut list)=diagnosis {list.push(bound);}
         }
+        let mut c = ports.balances(&mut lines, b.entities.len(), item);
         let mut raw = BTreeMap::new();
         for &id in &ports.raw {
             *raw.entry(c.root(id)).or_insert(0.) += plan.belts.input.rate(data(), item);
@@ -316,10 +308,10 @@ fn model(b: &Board, plan: &Plan) -> Option<Model> {
             demand[eq].0 += plan.outputs_s.get(item)? / ports.sinks.len() as f64;
         }
     }
-    compress(machines, demand)
+    compress(machines, demand,outlet_fraction)
 }
 
-fn compress(mut machines: Vec<Machine>, demand: Vec<(f64, f64)>) -> Option<Model> {
+fn compress(mut machines: Vec<Machine>, demand: Vec<(f64, f64)>,outlet_fraction:f64) -> Option<Model> {
     let mut groups = BTreeMap::new();
     for (id, machine) in machines.iter().enumerate() {
         groups
@@ -342,7 +334,7 @@ fn compress(mut machines: Vec<Machine>, demand: Vec<(f64, f64)>) -> Option<Model
         row[i] = 1.;
         row
     };
-    limits.push((unit(0), 1.));
+    limits.push((unit(0), outlet_fraction));
     for (i, ((_, signature), ids)) in groups.into_iter().enumerate() {
         let column = i + 1;
         for (eq, amount) in signature {

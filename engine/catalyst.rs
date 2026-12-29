@@ -45,8 +45,11 @@ fn cell(b: &mut Board, op: &Process, p: P, shape: Loop) -> Answer<()> {
     let back = shape.to;
     b.add(BULK, p + take.hand, take.dir ^ 2, json!({}))?;
     b.add(BULK, p + back.hand, back.dir, json!({}))?;
-    b.add("steel-chest", p + take.outer, N, json!({}))?;
-    b.add("steel-chest", p + back.outer, N, json!({}))?;
+    let stock=crate::contacts::storage::working_stock(op.outputs.iter().map(|(k,q)|{
+        (k.as_str(),2*(*q).ceil() as usize+hand_capacity(BULK))
+    }));
+    b.add("steel-chest", p + take.outer, N, stock.clone())?;
+    b.add("steel-chest", p + back.outer, N, stock)?;
     let bridge = take.outer.step(shape.transfer, 1);
     b.add(BULK, p + bridge, shape.transfer ^ 2, json!({}))?;
     let feed = shape.supply;

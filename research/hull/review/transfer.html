@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>同参对比 · Factorithm</title><link rel="icon" href="data:image/svg+xml;base64,__ICON__">
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif;background:#f4f7fa;color:#17324a;font-variant-numeric:tabular-nums}
+main{max-width:1320px;margin:auto;padding:20px 28px 80px}nav,.tools,.header{display:flex;align-items:center;gap:16px;flex-wrap:wrap}nav{border-bottom:1px solid #d4dfeb;padding:0 0 15px}nav b{font-size:18px;color:#0c3446}a{color:#1555c0;text-decoration:none}a:hover{text-decoration:underline}
+h1{margin:24px 0 4px;font-size:28px;line-height:1.4}h2{margin:0;font-size:18px}.header{justify-content:space-between}.sub,small,p{color:#536b80}p{margin:4px 0 14px}.kpi{margin:18px 0;display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+article,section{border:1px solid #dbe4eb;border-radius:12px;background:white}article{padding:14px 18px;color:#54708c}article b{display:block;color:#102f50;font-size:26px}article:last-child b{color:#18664f}
+section{margin:16px 0;padding:18px 20px 10px}.scroll{overflow:auto;margin:12px 0}table{border-collapse:collapse;width:100%;text-align:right;white-space:nowrap}
+th,td{padding:10px 13px;border-bottom:1px solid #e8eef3}th{background:#f1f5f9;font-size:12px;color:#516d86}th:first-child,td:first-child{text-align:left}td:first-child{font-weight:600;padding-left:10px}
+tr:hover td{background:#f5f9fb}.ok{color:#06705a}.bad{color:#b94523}.muted{color:#7a8b9e}.pill{display:inline-block;font-size:12px;font-weight:600;color:#096d5c;background:#e4f5ed;border-radius:5px;padding:3px 8px}.pill.bad{color:#af3626;background:#fff0e9}.pill.muted{color:#56677a;background:#ebf0f4}
+button{font:inherit;padding:6px 12px;border:1px solid #cbd8e4;border-radius:7px;background:white;color:#4d637d;cursor:pointer}button[aria-pressed=true]{color:white;border-color:#184b86;background:#184b86}
+.tools{gap:6px}summary{cursor:pointer;color:#1555c0}details{text-align:left;max-width:300px}details[open]{white-space:normal;min-width:195px}details p{margin:7px 0;line-height:1.65;font-size:12px}
+small{font-size:12px}#rules{margin-left:auto}.empty{display:none}.arrow{color:#95a5b8;padding:0 4px}.title{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.title b{color:#698195;font-size:13px;font-weight:500}
+@media(max-width:760px){main{padding:14px}.kpi{grid-template-columns:repeat(2,1fr)}nav{gap:10px}section{padding:14px}#rules{margin-left:0}h1{font-size:23px}.tools{margin-top:8px}article{padding:10px 14px}article b{font-size:22px}th,td{padding:8px}}
+</style></head><body><main>
+<nav><b>Factorithm</b><a href="../banks.html?view=acid#supply-relay">电磁工厂管网</a><a href="#paths" id="pathLink">贯通检查</a><a href="../nesting.html">排布记录</a><a href="../cascades/summary.html">独立蓝板</a><a href="../fuel/summary.html">独立燃料</a><a href="../channels/summary.html#paths">轻油与电解液</a><a href="../transfer/summary.html">综合同参对比</a><small id="rules"></small></nav>
+<div class="header"><h1>同参数实机对比</h1><div class="tools" id="filter"><button data-mode="all" aria-pressed="true">全部</button><button data-mode="change" aria-pressed="false">有变化</button><button data-mode="issue" aria-pressed="false">欠交或面积增加</button><button data-mode="cost" aria-pressed="false">管带或电杆增加</button></div></div>
+<p id="run"></p><div class="kpi" id="counts"></div><div id="sets"></div>
+<section id="startup"><h2>普通带口冷启动</h2><p class="explanation"></p>
+<div class="scroll"></div><p>点火燃料由蓝图请求，取自供热塔的实际燃料槽。预热结束前须烧完启动装料，测量期须有外部补料。迟交按游戏刻计，60 刻等于 1 秒。下游即使在测量结束前补齐，也会保留迟交记录。</p></section>
+<section id="verified"><h2>游戏验收选中的方案</h2>
+<p>上表保留静态排名第一的结果。下表列出相同输入下自动实测选中的候选，单独核对每种产物的交付量。点击场景可并排查看两张图。</p>
+<div class="scroll"></div></section>
+<section id="periods"><h2>同一蓝图的交付周期</h2>
+<p>固体按整件取货。周期内目标量为小数时，按周期交付判定无法通过。表中保留相同蓝图在两种周期下的游戏记录，分别列出实收总量和期末欠量。</p>
+<div class="scroll"></div></section>
+<section id="heat"><h2>四面接管与供热</h2>
+<p>进液和回液分别按同一流体盒的有效管口计数。流体管道长度包括地下跨度，热管另计。可行轮数统计完成全图布线并通过静态约束的搜索轮次。</p>
+<div class="scroll"></div></section>
+<section id="paths"><h2>电磁工厂的供液路径</h2><p class="explanation"></p>
+<div class="scroll"></div>
+<p>双端接管统计有两个有效连接的流体盒。满仓表示整个测量窗口内机器的成品出口一直满载。依赖贯通统计在外部管道不变、取消全部机器内部连通后失去供液的流体盒。此项为静态连通检查，实际产量见交付记录。</p></section>
+<section id="policies"><h2>同一构建，切换求解目标</h2>
+<p>保持原料、科技、机器与插件塔数量、产量和搜索预算相同。面积优先（area）先选最小外框，紧凑优先（compact）同时考虑外框和管带长度。下表单独比较当前构建的两种结果，不计入上述场景总数。</p>
+<div class="scroll"></div></section>
+<section id="merges"><h2>满带合流实验</h2><p class="explanation"></p>
+<div class="scroll"></div><p>两条出料带各从一侧汇入出口。中段换边后，出料抓手能利用两条带道，在汇合前留出缓冲。单独运行的实验不计入同参对比总数。</p></section>
+<section id="long"><h2>施工图连续交付</h2><p id="window"></p><div class="scroll"></div>
+<p>下游每个周期都能取到目标数量，表示按需交付通过。</p></section>
+<p>按需交付按设定周期核对取货量。施工图测试保留普通带口与管口，测试供料和接收设备外移一格。</p>
+<p>地下段按两端之间的完整跨度计数。尺寸与管带均取自动生成的最终布局，排除测试设备。点击名称可查看并排蓝图，展开“记录”可查看测量窗口、欠量和蓝图摘要。</p>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const model=JSON.parse(document.getElementById('data').textContent),rows=model.rows;
+const el=id=>document.getElementById(id),fmt=x=>Number(x).toLocaleString("zh-CN");
+const cadence=t=>t==="auto"?"按自动周期":"每 "+fmt(t)+" 秒";
+const add=(root,tag,txt='',cls='')=>{const node=document.createElement(tag);node.textContent=txt;node.className=cls;root.append(node);return node};
+const stat=(k,v)=>{const a=add(el("counts"),"article",k);add(a,"b",v)};
+const count=f=>rows.filter(f).length;
+const pb=r=>r.b.ok,improved=r=>r.b.ok&&r.b.area<r.a.area,change=r=>r.a.sha!==r.b.sha;
+const issue=r=>!r.b.usable||r.b.area>r.a.area;
+const physical=rows.some(r=>r.b.startup);
+const cold=rows.filter(r=>r.b.startup?.seed);
+stat(physical?"基准测试口通过":"基准按需通过",count(r=>r.a.ok)+" / "+rows.length);
+stat(physical?"当前测试口通过":"当前按需通过",count(pb)+" / "+rows.length);
+if(physical)stat("首选施工图通过",count(r=>r.b.startup?.passed)+" / "+count(r=>r.b.startup));
+else stat("蓝图完全相同",count(r=>!change(r)));
+stat(physical?"面积减小且施工图通过":"面积减小且交付通过",count(r=>improved(r)&&r.b.usable));
+el("run").textContent=model.a+"  →  "+model.b+"　·　每行两侧使用相同原料、产量、科技和测量窗口。不同产量与供电条件单独列出。";
+if(model.probe)el("rules").textContent="Factorio "+model.probe.version+" · "+model.probe.tested+" 组管口实测，"+model.probe.joined+" 组贯通";
+function table(node,names){const t=add(node,"table");const h=t.createTHead().insertRow();for(const n of names)add(h,"th",n);return t.createTBody()}
+function delta(cell,a,b){const v=b-a;cell.textContent=v>0?"+"+fmt(v):v===0?"—":fmt(v);cell.className=v===0?"muted":v>0?"bad":"ok"}
+const title=(r,c)=>{const a=add(c,"a",r.title+" ↗");a.href=r.link};
+const outcome=r=>r.b.startup?.passed===false?["施工迟交","bad"]:!r.b.ok?["欠交","bad"]:!r.a.ok?["恢复交付","ok"]:!change(r)?["相同","muted"]:r.b.area<r.a.area?["面积减小","ok"]:r.b.area>r.a.area?["面积增加","bad"]:r.b.routing_tiles>r.a.routing_tiles?["管带增加","bad"]:r.b.routing_tiles<r.a.routing_tiles?["管带减少","ok"]:["尺寸相同","muted"];
+const flow={independent:"独立供液",from_north:"上侧供液",from_south:"下侧供液"};
+function draw(mode){
+ el("sets").replaceChildren();
+ for(const name of new Set(rows.map(r=>r.section))){
+  const picked=rows.filter(r=>name===r.section&&(mode==="all"||mode==="change"&&change(r)||mode==="issue"&&issue(r)||mode==="cost"&&(r.b.routing_tiles>r.a.routing_tiles||r.b.poles>r.a.poles)));
+  if(!picked.length)continue;
+  const section=add(el("sets"),"section"),heading=add(section,"div","","title");
+  add(heading,"h2",name);add(heading,"b",picked.filter(pb).length+" / "+picked.length+(physical?" 测试口通过":" 按需通过"));
+  const body=table(add(section,"div","","scroll"),["场景","基准外框","当前外框","面积变化","管道 Δ","带长 Δ","管带 Δ","电杆 Δ","结果","明细"]);
+  for(const r of picked){
+   const {a,b}=r, tr=body.insertRow();title(r,tr.insertCell());
+   for(const s of [a,b])add(tr.insertCell(),"span",s.width+" × "+s.height,s===a?"muted":"");
+   const area=(b.area/a.area-1)*100;add(tr.insertCell(),"b",area===0?"—":(area>0?"+":"")+area.toFixed(1)+"%",area===0?"muted":area>0?"bad":"ok");
+   for(const k of ["pipe_tiles","belt_tiles","routing_tiles","poles"])delta(tr.insertCell(),a[k],b[k]);
+   const [txt,cls]=outcome(r);add(tr.insertCell(),"span",txt,"pill "+cls);
+   const details=add(tr.insertCell(),"details");add(details,"summary","记录");
+   add(details,"p","预热 "+fmt(r.window[0])+" 秒，测量 "+fmt(r.window[1])+" 秒，"+cadence(r.window[2])+"核对交付。");
+   for(const [i,v]of [a,b].entries()){
+    const missed=v.output.filter(o=>o.late||o.debt).map(o=>o.name+" 欠 "+fmt(o.debt)+" 件，迟交 "+fmt(o.late)+" tick");
+    const line=add(details,"p",(i?"当前":"基准")+" · "+(v.ok?"按需通过":"未通过")+" · "+v.sha.slice(0,12)+(missed.length?" · "+missed.join("，"):""));
+    line.className=v.ok?"ok":"bad";
+    add(details,"p","实收 "+v.output.map(o=>o.name+" "+fmt(o.taken)).join("，"));
+   }
+   const job=add(details,"a","下载输入参数");
+   const [warmup,seconds,period]=r.window;
+   job.download=r.id+".json";
+   job.href="data:application/json;charset=utf-8,"+encodeURIComponent(JSON.stringify({...r.job,warmup,seconds,period},null,2));
+   if([a,b].every(v=>v.startup)){
+    for(const [i,v] of [a,b].entries()){
+     const s=v.startup;
+     const issues=s.outputs.filter(o=>o.late||o.debt).map(o=>o.item+" 欠 "+fmt(o.debt)+"，迟交 "+fmt(o.late)+" tick");
+     add(details,"p",(i?"当前":"基准")+"施工图 · "+(s.passed?"按需通过":issues.join("，")||"未通过"),s.passed?"ok":"bad");
+    }
+   }
+   if([a,b].every(v=>Number.isFinite(v.equipment_gaps))){
+    add(details,"p","设备内隙 "+fmt(a.equipment_gaps)+" → "+fmt(b.equipment_gaps)+"，最大内隙矩形 "+fmt(a.largest_equipment_gap)+" → "+fmt(b.largest_equipment_gap)+" 格。");
+    add(details,"a","对比设备排布 ↗").href="gallery.html?view=spacing#"+r.id;
+   }
+   if([a,b].every(v=>Number.isFinite(v.splitters)&&Number.isFinite(v.underground_pairs))){
+    add(details,"p","分流器 "+a.splitters+" → "+b.splitters+"，地下带 "+a.underground_pairs+" → "+b.underground_pairs+" 对。");
+   }
+   add(details,"p","同价表造价 "+fmt(a.cost_index)+" → "+fmt(b.cost_index)+"，转弯 "+fmt(a.turns)+" → "+fmt(b.turns)+"。");
+   for(const c of b.channels)if(c.measured){
+    const m=c.measured, fluid=c.label||c.fluid;
+    add(details,"p",fluid+"可达 "+c.supplied+" / "+c.boxes+"，实际完成生产 "+m.running+" / "+m.machines+"，缺液累计 "+fmt(m.shortage_ticks)+" tick。"+(m.blocked?m.blocked+" 台全程成品出口已满。":""));
+   }
+   add(details,"p","管带 "+a.routing_tiles+" → "+b.routing_tiles+"，插件塔 "+a.beacons+" → "+b.beacons+"，电杆 "+a.poles+" → "+b.poles+"。");
+  }
+ }
+ if(!el("sets").children.length)add(el("sets"),"p","当前筛选没有符合条件的场景。");
+}
+for(const button of document.querySelectorAll("button[data-mode]"))button.onclick=()=>{for(const b of el("filter").children)b.setAttribute("aria-pressed",String(b===button));draw(button.dataset.mode)};
+draw("all");
+const acid=s=>s.channels.find(c=>c.fluid==="sulfuric-acid");
+const network=rows.flatMap(r=>r.b.channels.filter(c=>c.view).map(b=>({r,a:r.a.channels.find(c=>c.fluid===b.fluid),b})));
+const heated=rows.filter(r=>r.b.returns?.length&&r.a.returns?.length);
+if(heated.length){
+ const t=table(el("heat").querySelector(".scroll"),["场景","可行轮数","热管","进液管","回液管","进液双端接管","回液双端接管","传送带","测试口实收"]);
+ for(const r of heated){
+  const tr=t.insertRow(),a=r.a,b=r.b;
+  title(r,tr.insertCell());
+  const change=(l,h)=>add(tr.insertCell(),"span",fmt(l)+" → "+fmt(h),h<l?"ok":h>l?"bad":"");
+  const sum=(s,k)=>s.reduce((n,c)=>n+c[k],0);
+  add(tr.insertCell(),"span",a.solved+" → "+b.solved+" / "+b.attempts);
+  change(a.heat,b.heat);
+  for(const k of ["channels","returns"])change(sum(a[k],"length"),sum(b[k],"length"));
+  for(const k of ["channels","returns"])add(tr.insertCell(),"span",sum(a[k],"active")+" → "+sum(b[k],"active")+" / "+sum(b[k],"boxes"));
+  change(a.belt_tiles,b.belt_tiles);
+  add(tr.insertCell(),"span",b.output.map(o=>fmt(o.taken)).join(" / "),b.ok?"ok":"bad");
+ }
+}else el("heat").hidden=true;
+if(model.periods?.length){
+ const t=table(el("periods").querySelector(".scroll"),["场景","交付周期","每周期目标","基准实收","当前实收","当前欠量","基准按需","当前按需"]);
+ for(const alt of model.periods){
+  const main=rows.find(r=>r.id===alt.id);
+  for(const r of [main,alt]){
+   const p=r.window[2],tr=t.insertRow();
+   title(r,tr.insertCell());
+   add(tr.insertCell(),"span",fmt(p)+" 秒");
+   add(tr.insertCell(),"span",r.b.output.map(o=>fmt(o.target*p)).join(" / "));
+   for(const v of [r.a,r.b])add(tr.insertCell(),"span",v.output.map(o=>fmt(o.taken)).join(" / "));
+   add(tr.insertCell(),"span",r.b.output.map(o=>fmt(o.debt)).join(" / "));
+   for(const ok of [r.a.ok,r.b.ok])add(tr.insertCell(),"span",ok?"通过":"未过",ok?"ok":"bad");
+  }
+ }
+}else el("periods").hidden=true;
+if(cold.length){
+ const s=el("startup"),first=cold[0].b.startup;
+ s.querySelector(".explanation").textContent="上表为测试供料结果。以下使用施工蓝图，保留普通带口和管口，预热 "+fmt(first.warmup)+" 秒，随后运行 "+fmt(first.seconds)+" 秒。"+cadence(first.period)+"核对交付，另行检查每个出口的迟交记录。";
+ const t=table(s.querySelector(".scroll"),["场景","外框","点火燃料","就绪时间","最低温度","冻结刻","补入燃料","迟交刻","最大欠量","验收"]);
+ for(const r of cold){
+  const chosen=model.choices.find(c=>c.case===r.id);
+  const variants=chosen?[{...r,title:r.title+" · 首选"},{...r,title:r.title+" · 选中",link:"gallery.html#"+chosen.id,b:chosen.chosen}]:[r];
+  for(const v of variants){
+   const tr=t.insertRow(),p=v.b.startup;
+   title(v,tr.insertCell());
+   add(tr.insertCell(),"span",v.b.width+" × "+v.b.height);
+   add(tr.insertCell(),"span",fmt(p.seed));
+   add(tr.insertCell(),"span",fmt(Math.round(p.ready_tick/6)/10)+" 秒");
+   add(tr.insertCell(),"span",fmt(Math.round(p.minimum_c*10)/10)+" °C");
+   add(tr.insertCell(),"span",fmt(p.frozen),p.frozen?"bad":"ok");
+   add(tr.insertCell(),"span",fmt(Math.round(p.replenished)));
+   const late=p.outputs.reduce((x,o)=>x+o.late,0),peak=Math.max(...p.outputs.map(o=>o.peak||0));
+   add(tr.insertCell(),"span",fmt(late),late?"bad":"ok");
+   add(tr.insertCell(),"span",fmt(peak),peak?"bad":"ok");
+   add(tr.insertCell(),"b",p.passed?"通过":"未通过",p.passed?"ok":"bad");
+  }
+ }
+}else el("startup").hidden=true;
+if(model.choices?.length){
+ const t=table(el("verified").querySelector(".scroll"),["场景","选中顺序","外框","管带","产物","首选实收","选中实收","迟交刻","剩余欠量","按需交付"]);
+ for(const {id,case:key,index,chosen:v,products} of model.choices){
+  const r=rows.find(row=>row.id===key);
+  const outputs=x=>x.startup?x.startup.outputs.map(o=>({...o,name:o.item,taken:o.withdrawn})):x.output;
+  for(const [i,o] of outputs(v).entries()){
+   const previous=outputs(r.b).find(p=>p.name===o.name),tr=t.insertRow();
+   if(i===0){
+    const a=add(tr.insertCell(),"a",r.title+" ↗");a.href="gallery.html#"+id;
+    add(tr.insertCell(),"span","第 "+index+" 个");
+    add(tr.insertCell(),"span",v.width+" × "+v.height);
+    add(tr.insertCell(),"span",r.b.routing_tiles+" → "+v.routing_tiles);
+    for(const c of tr.cells)c.rowSpan=v.output.length;
+   }
+   add(tr.insertCell(),"span",products[v.output.findIndex(p=>p.name===o.name)]);
+   add(tr.insertCell(),"span",fmt(previous.taken),previous.debt||previous.late?"bad":"");
+   add(tr.insertCell(),"b",fmt(o.taken));
+   add(tr.insertCell(),"span",fmt(previous.late)+" → "+fmt(o.late),o.late?"bad":"ok");
+   add(tr.insertCell(),"span",fmt(o.debt),o.debt?"bad":"ok");
+   const ok=o.cycle&&!o.debt&&!o.late;
+   add(tr.insertCell(),"span",ok?"通过":"未过",ok?"ok":"bad");
+  }
+ }
+}else el("verified").hidden=true;
+if(network.length){
+ const h=el("paths"),t=table(h.querySelector(".scroll"),["场景","流体","基准管长","当前管长","地下管对数","双端接管 / 总数","依赖贯通 · 基准 → 当前","实机生产 / 总数","管网数"]);
+ const through=f=>network.filter(n=>n[f].dependent>0).length;
+ h.querySelector(".explanation").textContent="共 "+network.length+" 组场景与流体组合，其中依靠内部贯通供液的从 "+through("a")+" 组变为 "+through("b")+" 组。管长按单种流体计。双端接管按当前蓝图的流体盒计数。实机生产和管网数来自游戏记录。点击依赖贯通列可查看模拟断开后的失供位置。";
+ for(const {r,a,b} of network){
+  const tr=t.insertRow();
+  const link=add(tr.insertCell(),"a",r.title+" ↗");
+  link.href=r.link.replace("#","?view="+b.view+"#");
+  add(tr.insertCell(),"span",b.label);
+  add(tr.insertCell(),"span",fmt(a.length),"muted");
+  add(tr.insertCell(),"b",fmt(b.length),b.length<a.length?"ok":b.length>a.length?"bad":"");
+  add(tr.insertCell(),"span",a.bores+" → "+b.bores);
+  add(tr.insertCell(),"span",b.active+" / "+b.boxes);
+  const dependency=tr.insertCell(),counts=a.dependent+" → "+b.dependent;
+  if(a.dependent||b.dependent){
+   const cut=add(dependency,"a",counts+" ↗");
+   cut.href=r.link.replace("#","?cut=1&view="+b.view+"#");
+   cut.title="保持外管原样，静态检查失供位置";
+  }else add(dependency,"span",counts,"muted");
+  const m=b.measured;
+  if(m){
+   const status=tr.insertCell();
+   add(status,"span",m.running+" / "+m.machines,m.running===m.machines?"ok":"bad");
+   if(m.blocked)add(status,"small"," · "+m.blocked+" 台满仓");
+   add(tr.insertCell(),"span",fmt(m.segments));
+  }else{tr.insertCell().textContent="—";tr.insertCell().textContent="—"}
+ }
+}else {el("paths").hidden=true;el("pathLink").hidden=true;}
+if(model.policies?.length){
+ const t=table(el("policies").querySelector(".scroll"),["场景","目标","外框","管长","带长","管带合计","依赖贯通 / 总数","按需交付","施工图交付"]);
+ for(const r of model.policies){
+  for(const [key,v]of [[r.first,r.a],[r.second,r.b]]){
+   const tr=t.insertRow(), c=v.channels.find(c=>c.view);
+   const link=add(tr.insertCell(),"a",r.title+" ↗");
+   link.href="gallery.html"+(c?"?view="+c.view:"")+"#"+r.id;
+   add(tr.insertCell(),"span",key);
+   add(tr.insertCell(),"span",v.width+" × "+v.height);
+   for(const k of ["pipe_tiles","belt_tiles","routing_tiles"])add(tr.insertCell(),"b",fmt(v[k]));
+   add(tr.insertCell(),"span",v.channels.filter(c=>c.view).map(c=>c.dependent+" / "+c.boxes).join("，")||"—");
+   add(tr.insertCell(),"span",v.ok?"通过":"未通过",v.ok?"ok":"bad");
+   const ok=v.commission?.passed;
+   add(tr.insertCell(),"span",ok==null?"—":ok?"通过":"未通过",ok==null?"muted":ok?"ok":"bad");
+  }
+ }
+}else el("policies").hidden=true;
+if(model.controls.length){
+ const h=el("merges"),t=table(h.querySelector(".scroll"),["抓取上限","挪动出料臂","传送带长度","直行欠交","换边欠交","直行实收","换边实收","换边交付"]);
+ const probe=model.controls[0];
+ h.querySelector(".explanation").textContent="同一 "+probe.b.width+" × "+probe.b.height+" 排布，预热 "+fmt(probe.window[0])+" 秒，测量 "+fmt(probe.window[1])+" 秒。每行均保留两侧实机结果，点击抓取上限查看对应蓝图。";
+ for(const r of model.controls){
+   const tr=t.insertRow(),a=r.a.output[0],b=r.b.output[0];
+   const link=add(tr.insertCell(),"a",r.batch+" 件 ↗");link.href="gallery.html?view=change#"+r.id;
+   add(tr.insertCell(),"span",r.moved);
+   add(tr.insertCell(),"span",r.a.belt_tiles+" → "+r.b.belt_tiles);
+   for(const x of [a,b])add(tr.insertCell(),"b",fmt(x.debt),x.debt?"bad":"ok");
+   for(const x of [a,b])add(tr.insertCell(),"span",fmt(x.taken));
+   add(tr.insertCell(),"span",r.b.ok?"通过":"未通过",r.b.ok?"ok":"bad");
+ }
+}else el("merges").hidden=true;
+const tested=rows.flatMap(r=>{
+ const extra=model.choices?.find(c=>c.case===r.id);
+ const result=r.b.commission?[extra?{...r,title:r.title+" · 首选"}:r]:[];
+ if(extra?.chosen.commission)result.push({...r,b:extra.chosen,title:r.title+" · 验收选中",link:"gallery.html#"+extra.id});
+ return result;
+});
+if(tested.length){
+ const h=el("long"),t=table(h.querySelector(".scroll"),["场景","初始供液","每项交付","按需交付","迟交刻","期末欠量","施工图摘要"]);
+ const c=tested[0].b.commission;
+ el("window").textContent="预热 "+fmt(c.warmup)+" 秒，测量 "+fmt(c.seconds)+" 秒，"+cadence(c.period)+"核对交付。施工接口接入测试供给，按实际取用量核对交付。";
+ if(c.stall?.length===2)el("window").textContent+=" 预热期间，下游从第 "+fmt(c.stall[0])+" 秒到第 "+fmt(c.stall[1])+" 秒暂停收货，恢复后再运行 "+fmt(c.warmup-c.stall[1])+" 秒开始测量。";
+ if(tested.some(r=>r.b.commission.adapter_rods))el("window").textContent+=" 施工图本体单独核对避雷覆盖，外接测试供料器超出半径时在蓝图外侧补避雷针。";
+ for(const r of tested){const v=r.b.commission,tr=t.insertRow();title(r,tr.insertCell());add(tr.insertCell(),"span",acid(r.b)?flow[r.b.flow]:r.b.paired?"成对进液":"—");add(tr.insertCell(),"b",v.outputs.map(o=>fmt(o.withdrawn)).filter((v,i,a)=>a.indexOf(v)===i).join(" / "));add(tr.insertCell(),"span",v.passed?"通过":"未通过",v.passed?"ok":"bad");for(const key of ["late","debt"])add(tr.insertCell(),"span",v.outputs.map(o=>fmt(o[key])).join(" / "));add(tr.insertCell(),"small",v.sha.slice(0,12))}
+}else el("long").hidden=true;
+</script></body></html>

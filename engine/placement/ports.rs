@@ -19,11 +19,32 @@ fn meter_length(g: &Graph, id: usize) -> i32 {
     }
 }
 
+/// A meter needs one eastbound straight belt. When a production belt
+/// already provides the correct contact, the loader can use it directly.
+/// A turn or a splitter still needs a separate straight segment.
+fn terminal_run(g:&Graph,id:usize,b:&Board,size:P,y:i32,offsets:&[P])->i32 {
+    let fallback=meter_length(g,id);
+    if g.blocks[id].cell.inputs.len()!=1 || mixed_source(g,id){return fallback;}
+    let Some(&(source,_))=g.edges.iter().find(|(_,z)|z.owner==id)else{return fallback;};
+    let from=g.source(source).pin.shift(offsets[source.owner]);
+    if from.d!=crate::board::E || from.p.1!=y {return fallback;}
+    let Some(e)=b.get(from.p) else{return fallback;};
+    if !e.emits_belt() || e.d!=from.d{return fallback;}
+    match size.0-2-from.p.0 {
+        0 if (e.name.ends_with("transport-belt") || e.attrs["type"]=="output"
+               && e.name.ends_with("underground-belt")) && b.bend(e).is_none()=>0,
+        1=>1,
+        _=>fallback,
+    }
+}
+
 // The approach to a product belt may be on either side. A belt pointing
 // into that strip from an adjacent pickup row would also discharge into it.
 fn fits_meter(b: &Board, size: P, y: i32, length: i32, product: &str) -> bool {
     use crate::board::{E, N, S};
-    (size.0 - 1 - length..size.0 - 1).all(|x| {
+    let edge=P(size.0-1,y);
+    !b.occ.contains_key(&edge) && !b.reserved.contains(&edge)
+    && (size.0 - 1 - length..size.0 - 1).all(|x| {
         let p = P(x, y);
         x > 0
             && b.get(p).is_none()
@@ -39,9 +60,10 @@ fn fits_meter(b: &Board, size: P, y: i32, length: i32, product: &str) -> bool {
     })
 }
 
-pub(super) fn fold(g: &mut Graph, id: usize, width: i32, offsets: &mut [P]) -> Answer<()> {
+pub(super) fn fold(g: &mut Graph, id: usize,b:&Board,size:P,offsets:&mut [P]) -> Answer<()> {
     let mixed = mixed_source(g, id);
-    let run = meter_length(g, id);
+    let width=size.0;
+    let run=terminal_run(g,id,b,size,offsets[id].1,offsets);
     let block = &mut g.blocks[id];
     let c = &mut block.cell;
     if !c.board.terminals.is_empty() {
@@ -90,71 +112,7 @@ pub(super) fn estimate(a: Pin, z: Pin) -> i32 {
     a.p.distance(z.p) + 7 * i32::from(dot(a.d) <= 0) + 5 * i32::from(dot(z.d) <= 0) + bend
 }
 
-/// Rectangular assignment by shortest augmenting paths. Visiting free slots
-/// last on equal costs makes symmetric pin groups deterministic.
-pub(super) fn assign(cost: &[Vec<i64>]) -> Option<Vec<usize>> {
-    let n = cost.len();
-    if n == 0 {
-        return Some(Vec::new());
-    }
-    let m = cost[0].len();
-    if m < n || cost.iter().any(|row| row.len() != m) {
-        return None;
-    }
-    let mut u = vec![0i64; n];
-    let mut v = vec![0i64; m];
-    let mut assigned = vec![None; n];
-    let mut owner = vec![None; m];
-    for start in 0..n {
-        let mut remain = (0..m).rev().collect::<Vec<_>>();
-        let mut pred = vec![start; m];
-        let mut dist = vec![i64::MAX; m];
-        let mut seen = Vec::new();
-        let mut row = start;
-        let mut price = 0i64;
-        let mut col = loop {
-            let mut next = None;
-            let mut best = i64::MAX;
-            for (i, &j) in remain.iter().enumerate() {
-                let d = price + cost[row][j] - u[row] - v[j];
-                if d < dist[j] {
-                    dist[j] = d;
-                    pred[j] = row;
-                }
-                if dist[j] < best || dist[j] == best && owner[j].is_none() {
-                    best = dist[j];
-                    next = Some(i);
-                }
-            }
-            price = best;
-            let j = remain.swap_remove(next?);
-            seen.push(j);
-            if let Some(i) = owner[j] {
-                row = i;
-            } else {
-                break j;
-            }
-        };
-        u[start] += price;
-        for j in seen {
-            let delta = price - dist[j];
-            v[j] -= delta;
-            if let Some(i) = owner[j] {
-                u[i] += delta;
-            }
-        }
-        loop {
-            let i = pred[col];
-            owner[col] = Some(i);
-            if let Some(old) = assigned[i].replace(col) {
-                col = old;
-            } else {
-                break;
-            }
-        }
-    }
-    assigned.into_iter().collect()
-}
+pub(super) use crate::solver::assignment::assign;
 
 pub(super) fn goals(
     t: &Topology,
@@ -254,7 +212,10 @@ pub(super) fn assign_slots(
     }
     const BLOCKED: i64 = 1 << 40;
     let cost = |i: usize, y: i32| {
-        if meters[i].is_some_and(|(n, k)| !fits_meter(b, size, y, n, k)) {
+        if meters[i].is_some_and(|(_, k)| {
+            let run=terminal_run(g,t.goals[i],b,size,y,offsets);
+            !fits_meter(b,size,y,run,k)
+        }) {
             return BLOCKED;
         }
         let profile = &ranks[i];
@@ -263,6 +224,22 @@ pub(super) fn assign_slots(
         100 * d.map(i64::abs).sum::<i64>() + 18 * sum / profile.len() as i64
     };
     let mut best: Option<(i64, Vec<i32>)> = None;
+    // Single straight meters have disjoint footprints on adjacent rows.
+    // A two-sided merge also needs access from both neighboring rows.
+    if f.compact_sinks && t.goals.iter().all(|&id|{
+        let c=&g.blocks[id].cell;
+        c.inputs.len()==1 && c.board.terminals.is_empty()
+    }){
+        let costs=(0..t.goals.len()).map(|i|{
+            (0..size.1).map(|y|cost(i,y)).collect::<Vec<_>>()
+        }).collect::<Vec<_>>();
+        if let Some(slots)=assign(&costs){
+            let score=slots.iter().enumerate().map(|(i,&j)|costs[i][j]).sum::<i64>();
+            if score<BLOCKED{
+                best=Some((score,slots.into_iter().map(|y|y as i32).collect()));
+            }
+        }
+    }
     for shift in 0..4 {
         let slots = (2 + shift..size.1 - 2).step_by(4).collect::<Vec<_>>();
         if slots.len() < t.goals.len() {

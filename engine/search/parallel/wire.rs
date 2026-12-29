@@ -1,6 +1,6 @@
 //! The payload stays UTF-8 across JavaScript messages. Converting the replay
 //! through a JS object could round seeds or change integer-valued floats.
-use super::{evaluate, Answer, Outcome, Pending, Queue, Search, MAX_THREADS};
+use super::{evaluate, Answer, Outcome, Branch, Queue, Search, MAX_THREADS};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -58,7 +58,7 @@ impl Queue {
         if trial >= search.steps {
             return Err("试号超出当前搜索预算".into());
         }
-        let parent: Option<Pending> = decode(&payload)?;
+        let parent: Option<Branch> = decode(&payload)?;
         let (outcome, board) = evaluate(&search.job, &search.plans, trial, parent.as_ref());
         let cached = Some(board.is_some());
         if let Some(v) = board {

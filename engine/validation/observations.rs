@@ -123,6 +123,30 @@ fn regulators(b: &Board) -> Result<Vec<Value>> {
 }
 
 pub(super) fn bind(b: &Board, layout: &Value, spec: &mut Value) -> Result<()> {
+    if b.entities.iter().any(|e|e.name=="steel-chest" && e.attrs.get("bar").is_some()) {
+        let mut arms=BTreeMap::<P,Vec<Value>>::new();
+        let mut chutes=BTreeSet::new();
+        for e in &b.entities {
+            if let Some(port)=e.ejection(){chutes.insert(port.tile);}
+            let Some(stroke)=e.stroke()else{continue};
+            for (p,into) in [(stroke.pickup.tile,false),(stroke.drop.tile,true)]{
+                if b.get(p).is_some_and(|t|t.name=="steel-chest"){
+                    let (x,y)=e.center();
+                    arms.entry(p).or_default().push(json!([e.name,x,y,into]));
+                }
+            }
+        }
+        let mut bins=vec![];
+        for e in b.entities.iter().filter(|e|e.name=="steel-chest"){
+            let n=e.open_slots().ok_or("钢箱开放格数超出原型容量")?;
+            let mut v=json!({"center":e.center(),"open":n});
+            if !chutes.contains(&e.pos) {
+                if let Some(edges)=arms.remove(&e.pos){v["arms"]=json!(edges);}
+            }
+            bins.push(v);
+        }
+        spec["storage"]=json!(bins);
+    }
     let gates = json!(regulators(b)?);
     if layout
         .get("regulators")
@@ -298,6 +322,73 @@ pub(super) fn lanes(
 
 /// A total count cannot distinguish a missing probe from a duplicated one.
 /// Match every measured centre, endpoint role and filter to its decoded entity.
+pub(super) fn storage(spec: &Value, case: &Value, window: Window, stall: &[u64]) -> Result<()> {
+    let pressure = &case["storage_pressure"];
+    let Some(expected) = spec["storage"].as_array() else {
+        return if pressure.is_null() { Ok(()) } else { Err("蓝图没有对应的钢箱".into()) };
+    };
+    let actual = rows(&case["storage"])?;
+    if actual.len() != expected.len() {
+        return Err("钢箱样本数量与蓝图不符".into());
+    }
+    if let [start, _] = stall {
+        // Both the tick disabling the receivers and the last delivery tick are sampled.
+        let samples = window.warmup.checked_sub(*start)
+            .and_then(|t| t.checked_add(window.seconds))
+            .and_then(|t| t.checked_mul(60))
+            .and_then(|ticks| ticks.checked_add(1))
+            .ok_or("钢箱观测窗口超出范围")?;
+        if !pressure.is_object() || integer(&pressure["samples"])? != samples {
+            return Err("钢箱库存观测未覆盖完整的堵塞与恢复窗口".into());
+        }
+    } else if !pressure.is_null() {
+        return Err("钢箱观测与堵塞窗口不符".into());
+    }
+    let (mut lower, mut upper) = (0, 0u128);
+    let mut totals = [0u64; 4];
+    for (bin,record) in expected.iter().zip(actual) {
+        if !equivalent(&bin["center"],&record["center"]) || bin["open"]!=record["open"] {
+            return Err("钢箱位置或开放格数与蓝图不符".into());
+        }
+        let start=integer(&record["opening"])?;
+        let end=integer(&record["closing"])?;
+        if pressure.is_object() {
+            let high = integer(&record["peak"])?;
+            lower = lower.max(high);
+            upper += u128::from(high);
+            let slots = integer(&record["peak_slots"])?;
+            if slots > integer(&record["open"])? || slots > high || (high == 0) != (slots == 0) {
+                return Err(format!("钢箱占用与库存上限不符 · {}", bin["center"]));
+            }
+            for (total, field) in totals.iter_mut().zip(["before_stall", "at_release", "opening", "closing"]) {
+                let count = integer(&record[field])?;
+                if count > high {
+                    return Err(format!("钢箱库存超过观测峰值 · {}", bin["center"]));
+                }
+                *total = total.checked_add(count).ok_or("钢箱库存总量超出范围")?;
+            }
+        }
+        if bin.get("arms").is_some() {
+            let supply=integer(&record["received"])?;
+            let used=integer(&record["withdrawn"])?;
+            if u128::from(start)+u128::from(supply)!=u128::from(end)+u128::from(used){
+                return Err(format!("钢箱进出量与库存差不符 · {}",bin["center"]));
+            }
+        }
+    }
+    if pressure.is_object() {
+        let peak = integer(&pressure["peak"])?;
+        if peak < lower || u128::from(peak) > upper
+            || integer(&pressure["before_stall"])? != totals[0]
+            || integer(&pressure["at_release"])? != totals[1]
+            || totals.iter().any(|&n| n > peak)
+        {
+            return Err("钢箱堵塞观测与各箱库存不符".into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn positions(spec: &Spec, case: &Value, hands: bool) -> Result<()> {
     let mut seen = BTreeSet::new();
     let expected = spec

@@ -148,13 +148,13 @@ impl Policy {
         };
         let mut hands = BTreeMap::<&str, f64>::new();
         for e in &c.board.entities {
-            if !e.name.ends_with("inserter") {
-                continue;
-            }
-            let Some(src) = c.board.get(e.pos.step(e.d, 1)) else {
+            let Some(stroke) = e.stroke() else {
                 continue;
             };
-            let Some(dst) = c.board.get(e.pos.step(e.d, -1)) else {
+            let Some(src) = c.board.get(stroke.pickup.tile) else {
+                continue;
+            };
+            let Some(dst) = c.board.get(stroke.drop.tile) else {
                 continue;
             };
             if !src.recipe.is_empty() && !dst.recipe.is_empty() {

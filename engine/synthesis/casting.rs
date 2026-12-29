@@ -11,33 +11,7 @@ const ALTERNATE: &str = "casting-low-density-structure";
 fn cell(job: &Job) -> Answer<Block> {
     let mut unit = Block::new("overflow", 0);
     let b = &mut unit.cell.board;
-    let machine = b.add(
-        "foundry",
-        P(0, 0),
-        N,
-        json!({"control_behavior":{"set_recipe":true}}),
-    )?;
-    b.entities[machine].recipe = PRIMARY.into();
-    let filters=[PRIMARY,ALTERNATE].into_iter().enumerate().map(|(i,name)|
-        json!({"index":i+1,"type":"recipe","name":name,"quality":"normal","comparator":"=","count":1})).collect::<Vec<_>>();
-    let signals = b.add(
-        "constant-combinator",
-        P(-3, -1),
-        N,
-        json!({"control_behavior":{
-            "sections":{"sections":[{"index":1,"filters":filters}]}
-        }}),
-    )?;
-    let selector = b.add(
-        "selector-combinator",
-        P(-3, 1),
-        N,
-        json!({"control_behavior":{
-            "operation":"random","random_update_interval":1
-        }}),
-    )?;
-    b.wire(signals, selector, 1);
-    b.wires.push([selector + 1, 3, machine + 1, 1]);
+    overflow::controller(b, "foundry", P(0,0), P(-3,0), [PRIMARY,ALTERNATE])?;
     for x in -1..=1 {
         let q = P(x, 5);
         b.pipe(q, FLUID)?;
@@ -58,7 +32,9 @@ fn cell(job: &Job) -> Answer<Block> {
 }
 
 pub(super) fn sinks(job: &Job, plan: &Plan) -> Answer<Vec<Block>> {
-    let rate = plan.fluid_void_s[FLUID];
+    let Some(&rate) = plan.fluid_void_s.get(FLUID) else {
+        return overflow::sinks(job, plan);
+    };
     // Two normal pumps deliver about 1,800/s under full supply. Leave room
     // for selector variance and for less than full header pressure.
     let capacity = if job.overflow_threshold() > 80 {

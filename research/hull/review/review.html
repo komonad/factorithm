@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>蓝图对比 · Factorithm</title>
+  <link rel="icon" href="data:image/svg+xml;base64,__ICON__">
+  <style>__STYLE__</style>
+</head>
+<body>
+<header>
+  <div class="brand"><img alt="" src="data:image/svg+xml;base64,__ICON__"><b>Factorithm</b><span>蓝图对比</span></div>
+  <nav id="case-list" aria-label="选择生产任务"></nav>
+  __AUDIT__
+</header>
+<main>
+  <div id="heading">
+    <h1></h1><span id="rate"></span><select id="editions" aria-label="选择对比方案"></select><span id="verified"></span>
+  </div>
+  <section id="metrics" aria-label="几何与造价差异"></section>
+  <div id="failure" hidden></div>
+  <div class="tools">
+    <div id="layers" class="segment" role="group" aria-label="图层">
+      <button data-layer="all" aria-pressed="true">全图</button>
+      <button data-layer="belts">传送带</button>
+      <button data-layer="grades" aria-pressed="false">带速</button>
+      <button data-layer="arms">机械臂</button>
+      <button data-layer="pipes">管线</button>
+      <button data-layer="beacons">塔阵</button>
+      <button data-layer="power">电网</button>
+      <button data-layer="pattern" hidden>规律</button>
+      <button data-layer="spacing" hidden>排布</button>
+      <button data-layer="modules" hidden>插件</button>
+      <button data-layer="activity">利用率</button>
+    </div>
+    <div class="switches">
+      <label><input type="checkbox" id="underground">地下段</label>
+      <label><input type="checkbox" id="hull">凸包</label>
+      <label><input type="checkbox" id="sync" checked>联动</label>
+    </div>
+    <div class="zoom"><button aria-label="缩小" id="minus">−</button><output id="percent">100%</output><button aria-label="放大" id="plus">+</button></div>
+    <button id="fit">全景</button>
+    <button id="overlap" aria-pressed="false">叠图</button>
+    <button id="inlet">入口特写</button>
+    <button id="edge">右端特写</button>
+    <button id="focus">长臂特写</button>
+  </div>
+  <div id="regions" hidden></div>
+  <div id="key" hidden><span>供电范围</span><span>铜线</span><span>中心距 ≤ 2 格</span><small>悬停电杆查看独立负载，点击锁定</small></div>
+  <div id="grades" hidden></div>
+  <div id="liquids" role="group" aria-label="按流体高亮" hidden></div>
+  <div id="slot-key" hidden>
+    <span>空槽</span><span>产能</span><span>速度</span><span>混装或其他</span>
+    <small>数字为单机插件数 · 不计插件塔 · 悬停查看型号</small>
+  </div>
+  <div id="hand-key" hidden>
+    <span>电力臂</span><span>加长臂</span><span>高速臂</span><span>集装臂</span><span>堆叠臂</span><span>镜像组</span>
+    <small>空心取料 · 实心放料</small>
+  </div>
+  <div id="pattern" hidden>
+    <span>重复排列</span><span>跨排对齐</span><span>未匹配</span>
+    <small>指向设备查看相邻单元的接口相似度</small>
+    <details><summary>分数怎么算</summary>
+      <p>按机器和插件塔的占地统计重复排列占比。连续等距、交替间距和重复双机都能形成一组。跨排对齐率比较相邻且范围重叠的排有多少中心线重合。接口相似度比较同机同配方的抓手、传送带和管口，允许整组镜像。</p>
+      <p>抓手在同一条线上按型号与朝向镜像配对，每个抓手只计一次。切到“机械臂”可看成组位置。</p>
+      <p>规律度 = 重复排列占比 ×（1 + 跨排对齐率 + 接口相似度 + 镜像抓手占比）÷（3 + 相邻抓手占比），折算为 100 分。没有可比排或接口时，略去对应项并减少分母。面积、空隙与产能单独核对。</p>
+    </details>
+  </div>
+  <div id="spacing" hidden><span>设备内隙</span><span>最大内隙矩形</span><span>未形成重复间距的设备</span><small>设备包络内扣除周围一格后计算，包含管带和供电占位。</small></div>
+  <div id="activity" hidden><select id="activityMeasure" aria-label="设备活动指标">
+    <option value="1">设备利用率</option><option value="2">工作时间占比</option>
+    <option value="7">出料受阻时间</option></select><span>0%</span><i></i><span>100%</span>
+    <span id="activityHint">按实测完成量折算 · 悬停查看等待原因</span></div>
+  <section id="plans" aria-label="并排蓝图"></section>
+  <div id="handle" hidden><span>A</span><input type="range" id="wipe" aria-label="叠图分界" min="0" max="100" value="50"><span>B</span></div>
+  <div class="caption"><span id="note"></span><span id="guide">滚轮缩放 · 拖动平移 · 点击高亮物料</span></div>
+  <section class="evidence" id="materials" hidden>
+    <div class="evidence-head"><h2>原料需求</h2><span>按配方与装机方案计算 · 每秒</span></div>
+    <div id="rates"></div>
+  </section>
+  <section class="evidence">
+    <div class="evidence-head"><h2>游戏验证</h2><span id="timing"></span></div>
+    <div id="results"></div>
+    <div class="foot">面积与曼哈顿凸包均按厂区主体计算，剔除外部接口和无限电源。带长包含地下跨度。两版的造价均由建筑与插件清单按同一份默认价格表重算。交付按各样例的取货周期核对，记录实收量、迟交和期末欠量。</div>
+  </section>
+</main>
+<div id="hint" hidden></div>
+<output id="toast" aria-live="polite" hidden></output>
+<script id="model" type="application/json">__DATA__</script>
+<script type="module">__SCRIPT__</script>
+</body>
+</html>

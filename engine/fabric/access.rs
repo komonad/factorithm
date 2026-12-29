@@ -3,7 +3,11 @@
 use super::*;
 use crate::catalog::Rates;
 
+mod bundle;
+pub(crate) use bundle::transpose;
 mod crossings;
+mod corridor;
+pub(crate) use corridor::exchange;
 mod tandem;
 pub(crate) use tandem::collect;
 mod series;
@@ -13,6 +17,16 @@ pub(crate) use crossings::straighten;
 mod tips;
 pub(crate) use tips::trim as trim_tips;
 mod ports;
+mod boundary;
+mod perimeter;
+pub(crate) use perimeter::contract_row;
+mod pads;
+pub(crate) use pads::Corridors;
+mod incidence;
+mod separation;
+pub(crate) use separation::separate;
+pub(crate) use incidence::isolate;
+pub(crate) use boundary::{contract,contract_grid};
 pub(crate) use ports::{align, curved_meter, trim_edges};
 #[cfg(test)]
 mod tests;
@@ -28,13 +42,7 @@ fn tier(name: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn feeds(b: &Board, p: P, d: u8) -> bool {
-    b.get(p).is_some_and(|e| {
-        e.d == d
-            && e.attrs["type"] != "input"
-            && (e.name.ends_with("belt")
-                || e.name.ends_with("splitter")
-                || e.name.ends_with("loader"))
-    })
+    b.feeds_belt(p, d)
 }
 
 fn receive(b: &Board, p: P, d: u8) -> bool {
@@ -44,6 +52,10 @@ fn receive(b: &Board, p: P, d: u8) -> bool {
             || e.name.ends_with("splitter") && e.d == d
             || e.name.ends_with("loader") && e.attrs["type"] == "input" && e.d == d
     })
+}
+
+pub(super) fn protected(b: &Board) -> BTreeSet<P> {
+    Contacts::new(b).fixed
 }
 
 struct Contacts {
@@ -77,17 +89,12 @@ impl Contacts {
             }
         }
         for e in &b.entities {
-            if e.name == "recycler" {
-                fixed.insert(crate::recovery::ejection(e.pos, e.d));
+            if let Some(port) = e.ejection() {
+                fixed.insert(port.tile);
             }
-            if e.name.ends_with("inserter") {
-                let n = if e.name == "long-handed-inserter" {
-                    2
-                } else {
-                    1
-                };
-                fixed.insert(e.pos.step(e.d, n));
-                fixed.insert(e.pos.step(e.d, -n));
+            if let Some(stroke) = e.stroke() {
+                fixed.insert(stroke.pickup.tile);
+                fixed.insert(stroke.drop.tile);
                 continue;
             }
             let Some(kind) = tier(&e.name) else { continue };

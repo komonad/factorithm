@@ -6,7 +6,7 @@ use crate::catalog::data;
 use crate::cell::Cell;
 use crate::plan::{Answer, Job, Plan, EPS};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tail {
     pub drop: P,
     pub forward: u8,

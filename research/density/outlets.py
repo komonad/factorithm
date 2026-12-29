@@ -191,7 +191,7 @@ def length(tracks):
 
 
 class Graph:
-    def __init__(self, v, width, products, board, reserve=0):
+    def __init__(self, v, width, products, board, reserve=0, inside_hull=False):
         grid, tunnels, _pred, _, self.lane = board
         self.grid = grid
         self.depth = width
@@ -225,10 +225,18 @@ class Graph:
                 d = grid[p][4] // 4
                 for k in range(distance(p, q) + 1):
                     forbidden.add((step(p, d, k), d % 2))
+        if inside_hull:
+            # Every straight bore lies in the orthogonal hull of its mouths.
+            spans = {y: (l, r) for y, l, r in v["layout"]["hull_rows"]}
+        else:
+            spans = {}
         self.free = {
             (x, y)
             for y in range(self.height)
-            for x in range(1, width + 1)
+            for x in range(
+                max(1, spans.get(y, (1, 0))[0]),
+                min(width + 1, spans.get(y, (1, 0))[1]) if inside_hull else width + 1,
+            )
             if (x, y) not in self.base and (x, y) not in blocked
         }
         self.roots = [(p, grid[p][4] // 4) for p in self.pins]
@@ -703,6 +711,7 @@ def main():
     parser.add_argument("--keep", type=int, default=3)
     parser.add_argument("--only", nargs="+")
     parser.add_argument("--reserve", type=int, default=0)
+    parser.add_argument("--inside-hull", action="store_true")
     parser.add_argument("--replay", type=Path)
     args = parser.parse_args()
     start = time.perf_counter()
@@ -741,7 +750,7 @@ def main():
             raise ValueError("no eligible products")
         if {p.item for p in products} != set(args.only or [p.item for p in products]):
             raise ValueError("ineligible product")
-        g = Graph(v, depth, products, board, args.reserve)
+        g = Graph(v, depth, products, board, args.reserve, args.inside_hull)
         routes, stats = solve(g, args)
         changes = []
         for r in routes:
@@ -780,6 +789,7 @@ def main():
                     "keep",
                     "repair",
                     "reserve",
+                    "inside_hull",
                     "budget",
                     "only",
                 )
@@ -791,6 +801,13 @@ def main():
             raise SystemExit("no disjoint solution found in this search")
     if args.model:
         target = replay(args, job, v, changes)
+        if args.inside_hull:
+            spans = {y: (l, r) for y, l, r in v["layout"]["hull_rows"]}
+            if any(
+                y not in spans or l < spans[y][0] or r > spans[y][1]
+                for y, l, r in target["layout"]["hull_rows"]
+            ):
+                raise ValueError("outlet escapes the original hull")
         write("input.json", job)
         write("layout.json", target)
         (args.out / "blueprint.txt").write_text(target["blueprint"], encoding="ascii")

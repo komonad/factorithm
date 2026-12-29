@@ -255,22 +255,15 @@ pub(crate) fn protect(
     // Compare complete covers. Cutting a belt for one load may force more
     // stations when the surrounding loads can no longer share the same pad.
     if loads.first().is_some_and(|v| v.0 == 0) || plan.is_err() {
-        let clearance = Clearance::routing(b, links);
-        cells.costs = impacts(
-            b,
-            size,
-            cells.grid.spec.size,
-            links,
-            anchors,
-            Some(&clearance),
-        );
-        if let Ok(other) = reserve_sites(b, &cells, &loads, Some(&clearance)) {
-            if plan
-                .as_ref()
-                .map_or(true, |old| other.score() < old.score())
-            {
-                clearance.apply(b, &other.cuts)?;
-                plan = Ok(other);
+        for flexible in [false,true]{
+            let clearance=if flexible{Clearance::salvage(b,Some(links))}else{Clearance::routing(b,links)};
+            cells.costs=impacts(b,size,cells.grid.spec.size,links,anchors,Some(&clearance));
+            if let Ok(other)=reserve_sites(b,&cells,&loads,Some(&clearance)){
+                if plan.as_ref().map_or(true,|old|other.score()<old.score()){
+                    clearance.apply(b,&other.cuts)?;
+                    plan=Ok(other);
+                }
+                break;
             }
         }
     }

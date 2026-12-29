@@ -1,0 +1,72 @@
+{
+  "surface": "space-platform",
+  "per_min": {
+    "thruster-fuel": 600,
+    "thruster-oxidizer": 600
+  },
+  "raw": [
+    "ice",
+    "carbon",
+    "iron-ore"
+  ],
+  "warmup": 300,
+  "seconds": 600,
+  "levels": {
+    "steel-plate": 0,
+    "low-density-structure": 0,
+    "processing-unit": 0,
+    "plastic-bar": 0,
+    "asteroid": 0,
+    "rocket-fuel": 0,
+    "rocket-part": 0,
+    "scrap-recycling": 0
+  },
+  "quality": {
+    "machines": "normal",
+    "inserters": "normal",
+    "beacons": "normal",
+    "modules": "normal",
+    "heating_towers": "normal"
+  },
+  "power": {
+    "pole": "medium-electric-pole",
+    "quality": "normal"
+  },
+  "machine_modules": false,
+  "beacons": false,
+  "modules": {
+    "productivity": {
+      "tier": 1
+    },
+    "speed": {
+      "tier": 1
+    },
+    "beacon": {
+      "tier": 1
+    }
+  },
+  "inserters": [
+    "inserter",
+    "long-handed-inserter"
+  ],
+  "inserter_capacity_level": 0,
+  "attempts": 4,
+  "keep": 1,
+  "seed": 49,
+  "objective": "compact",
+  "period": 1,
+  "belt_stack_size": 1,
+  "belts": {
+    "allowed": [
+      "basic"
+    ],
+    "input": {
+      "tier": "basic",
+      "stacked": false
+    },
+    "output": {
+      "tier": "basic",
+      "stacked": false
+    }
+  }
+}

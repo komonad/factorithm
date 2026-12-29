@@ -9,7 +9,8 @@ use crate::plan::Process;
 use std::collections::BTreeMap;
 
 const HEIGHT: i32 = 21;
-const HEAD: i32 = 3;
+// The inlet column precedes one underground mouth and the crossing shaft.
+const HEAD: i32 = 2;
 const LIMIT: usize = 6;
 
 type Chain = Vec<(usize, f64)>;
@@ -329,7 +330,7 @@ impl Sweep<'_, '_> {
                 }
                 for (t, &raw) in net.raw.iter().enumerate() {
                     if net.plan.processes[i].inputs.contains_key(raw) {
-                        let min = if t == 0 { 7 } else { 2 };
+                        let min = if t == 0 { HEAD + 4 } else { 2 };
                         if p < min {
                             ok = false
                         }
@@ -498,7 +499,7 @@ fn contact(b: &mut Board, p: P, d: u8, item: &str, q: f64, long: bool) -> Option
         } else {
             P(p.0 - j, p.1)
         };
-        if !direct && pos.0 < if long { 6 } else { HEAD } {
+        if !direct && pos.0 < if long { HEAD + 3 } else { HEAD } {
             return None;
         }
         hand(b, pos, d, &[item], q / f64::from(count), mode, long)?;
@@ -518,7 +519,7 @@ fn line(b: &mut Board, y: i32, a: i32, z: i32, cargo: &[&str]) -> Option<()> {
 }
 
 impl Network<'_> {
-    fn render(&self, s: &Pattern, near: usize, filter: Option<Filter>) -> Option<(Cell, Draft)> {
+    fn render(&self, s: &Pattern, near: usize, filter: Option<Filter>, inset:i32) -> Option<(Cell, Draft)> {
         let ops = &self.plan.processes;
         let mut b = Board::default();
         let mut services = Vec::new();
@@ -554,7 +555,8 @@ impl Network<'_> {
                 (ingredient, S, self.quantity[t]),
                 (product(low), N, rate(low, low.runs_s)),
             )?;
-            upper_depth += 2;
+            upper_depth += 2-inset;
+            if inset>0 && method!=Filter::Splitter {return None;}
             if method == Filter::Entrance {
                 // Move the complete last chain so its westbound feed crosses
                 // the outlet. Moving an upstream tap farther east is safe.
@@ -597,13 +599,13 @@ impl Network<'_> {
         }
         // The first discharge owns the far lane. The shared raw material
         // crosses underneath that arm and side-loads the other lane.
-        line(&mut b, 5, 1, 1, &[shared])?;
-        b.underground(P(2, 5), P(5, 5), E, 1).ok()?;
-        b.belt(P(6, 5), S).ok()?;
-        for x in [2, 5, 6] {
+
+        b.underground(P(HEAD-1, 5), P(HEAD+2, 5), E, 1).ok()?;
+        b.belt(P(HEAD+3, 5), S).ok()?;
+        for x in [HEAD-1, HEAD+2, HEAD+3] {
             b.tag(P(x, 5), shared)
         }
-        line(&mut b, 6, 4, 5, &[k])?;
+        line(&mut b, 6, HEAD+1, HEAD+2, &[k])?;
         for j in 0..first {
             let x = HEAD + 2 + 3 * j;
             let runs = front / pre.outputs[k];
@@ -688,8 +690,35 @@ impl Network<'_> {
                 )?;
             }
         }
-        line(&mut b, 6, 6, last[0], &[k, shared])?;
+        line(&mut b, 6, HEAD+3, last[0], &[k, shared])?;
         line(&mut b, 7, HEAD, last[1], &[single])?;
+        let end_of_mix=upper_depth-2;
+        let center=s.start+2+3*(bottom-1);
+        // The filter can be located under the last intake. The blocked
+        // splitter half carries the ingredient and the other half releases
+        // product. Enumerate all assignments of the three contact pads.
+        let tail=if inset>0 {
+            let (east,_,_)=return_lane?;
+            let west=east^1;
+            let split=end_of_mix+1;
+            let mut assignment=None;
+            for out in [center,center+1,center-1] {
+                for a in [center-1,center,center+1] {
+                    if a==out {continue;}
+                    let z=3*center-a-out;
+                    if a<s.reach[east] || z>s.reach[west] || out==split || a>split
+                        || (east!=near && (split<=center+1 || a==split))
+                        || (east==near && z>=split) || out>upper_depth {continue;}
+                    let mut feed=[0;2];
+                    feed[east]=a;
+                    feed[west]=z;
+                    assignment=Some((feed,out));
+                    break;
+                }
+                if assignment.is_some(){break;}
+            }
+            Some(assignment?)
+        }else{None};
         for (t, &i) in self.roots.iter().enumerate() {
             let item = product(&ops[i]);
             let active = s.start + 2 + s.shifts[t];
@@ -702,22 +731,25 @@ impl Network<'_> {
             let y = 13 + i32::from(t != near);
             if return_lane.is_some_and(|(east, _, _)| east == t) {
                 let first_drop = s.start + 2;
-                line(&mut b, y, s.reach[t].min(first_drop), s.width, &[item])?;
-                for x in first_drop..=s.width {
+                line(&mut b, y, s.reach[t].min(first_drop), end_of_mix, &[item])?;
+                for x in first_drop..=end_of_mix {
                     b.tag(P(x, y), product(low));
                 }
             } else {
                 line(&mut b, y, s.reach[t], end, &[item])?;
             }
             for j in 0..bottom {
+                let at=if j+1==bottom {tail.map(|a|a.0[t])}else{None}
+                    .unwrap_or(active+3*j);
+                let far=t==near && !(tail.is_some() && at==end_of_mix+1);
                 hand(
                     &mut b,
-                    P(active + 3 * j, 15),
+                    P(at, 15),
                     N,
                     &[item],
                     self.quantity[t] / bottom as f64,
                     "feed",
-                    t == near,
+                    far,
                 )?;
             }
         }
@@ -728,7 +760,7 @@ impl Network<'_> {
             let (y, d, long) = return_lane.map_or((19, N, false), |(t, _, _)| (15, S, t == near));
             hand(
                 &mut b,
-                P(x, y),
+                P(if j+1==bottom {tail.map_or(x,|v|v.1)}else{x}, y),
                 d,
                 &[product(low)],
                 rate(low, q),
@@ -745,7 +777,7 @@ impl Network<'_> {
         )?;
         b.port(P(upper_depth + 1, 0), product(top), true).ok()?;
         let meter = if let Some((t, share, method)) = return_lane {
-            share.separate(&mut b, P(s.width + 1, 13 + i32::from(t != near)), method)?
+            share.separate(&mut b, P(end_of_mix + 1, 13 + i32::from(t != near)), method)?
         } else {
             line(&mut b, 20, s.start + 2, s.width, &[product(low)])?;
             P(s.width, 20)
@@ -805,12 +837,13 @@ pub(crate) fn propose(job: &Job, plan: &Plan, trial: usize) -> Option<Candidate>
     if job.max_depth.is_some_and(|d| d < pattern.width) {
         return None;
     }
-    let mut choices = [None, Some(Filter::Splitter), Some(Filter::Entrance)]
+    let mut choices = [(None,0),(Some(Filter::Splitter),0),(Some(Filter::Entrance),0),
+        (Some(Filter::Splitter),1),(Some(Filter::Splitter),2)]
         .into_iter()
-        .filter_map(|f| {
+        .filter_map(|(f, inset)| {
             let (cell, draft) = net
-                .render(&pattern, trial % 2, f)
-                .or_else(|| net.render(&pattern, 1 - trial % 2, f))?;
+                .render(&pattern, trial % 2, f, inset)
+                .or_else(|| net.render(&pattern, 1 - trial % 2, f, inset))?;
             crate::search::finish(job, plan, trial, vec![cell], draft, false).ok()
         });
     let mut c = choices.next()?;
@@ -859,7 +892,12 @@ mod tests {
     }
 
     fn pair() -> Job {
-        Job::parse(include_str!("../../../examples/early-pair.json")).unwrap()
+        let mut spec: serde_json::Value =
+            serde_json::from_str(include_str!("../../../examples/early-pair.json")).unwrap();
+        spec["inserter_capacity_level"] = json!(7);
+        spec["belt_stack_size"] = json!(4);
+        spec["belts"]["allowed"] = json!(["basic","fast"]);
+        Job::parse(&spec.to_string()).unwrap()
     }
 
     fn candidate(job: &Job) -> Candidate {
@@ -879,9 +917,21 @@ mod tests {
     }
 
     #[test]
+    fn single_layer_production_stays_on_the_available_tier() {
+        let job = Job::parse(include_str!("../../../examples/early-pair.json")).unwrap();
+        let plan = crate::plan::for_layout(&job).unwrap();
+        let pair = crate::search::finalize(&job, &plan, candidate(&job)).unwrap();
+        assert_eq!(pair.metrics["height"], 19);
+        assert_eq!(pair.metrics["counts"]["splitter"], 1);
+        assert_eq!(pair.b.ports.iter().filter(|e| e.2).count(), 2);
+        assert_eq!(job.inserter_capacity_level, Some(0));
+    }
+
+    #[test]
     fn connected_producers_supply_both_rows_with_one_crossing() {
         let mut job = pair();
         job.max_depth = Some(62);
+        job.constraints.insert("max_splitters".into(), json!(0));
         let result = candidate(&job);
         assert_eq!(result.metrics["input_belts"], 3);
         assert_eq!(result.metrics["splitters"], 0);

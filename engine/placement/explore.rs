@@ -113,10 +113,18 @@ pub(crate) fn local_supply(
 
 fn area_only(job: &Job) -> bool {
     match job.optimize.as_slice() {
-        [] => matches!(job.objective.as_str(), "area" | "machine_occupancy"),
-        [key] => ["area", "machine_occupancy"]
-            .iter()
-            .any(|k| key == k || key.get(*k).and_then(Value::as_f64) == Some(0.)),
+        [] => matches!(
+            job.objective.as_str(),
+            "area" | "machine_occupancy" | "non_routing_occupancy" | "manhattan_hull"
+        ),
+        [key] => [
+            "area",
+            "machine_occupancy",
+            "non_routing_occupancy",
+            "manhattan_hull",
+        ]
+        .iter()
+        .any(|k| key == k || key.get(*k).and_then(Value::as_f64) == Some(0.)),
         _ => false,
     }
 }
@@ -125,7 +133,8 @@ fn prefers(job: &Job, key: &str) -> bool {
     let selected =
         |k: &str| job.objective == k || job.optimize.iter().any(|o| o == k || o.get(k).is_some());
     selected(key)
-        || (key == "area" && (job.objective == "compact" || selected("machine_occupancy")))
+        || (key == "area"
+            && (job.objective == "compact" || selected("machine_occupancy") || job.envelope()))
 }
 
 mod refine;
@@ -382,7 +391,11 @@ fn opening(job: &Job, demand: &Plan) -> Option<Draft> {
                 }
                 if matches!(
                     job.objective.as_str(),
-                    "area" | "compact" | "machine_occupancy"
+                    "area"
+                        | "compact"
+                        | "machine_occupancy"
+                        | "non_routing_occupancy"
+                        | "manhattan_hull"
                 ) {
                     let mut local = cfg;
                     local.floor.insert("repair".into(), json!([id]));

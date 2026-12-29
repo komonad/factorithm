@@ -8,39 +8,26 @@ use serde_json::json;
 use std::cmp::Reverse;
 
 mod branch;
+mod entries;
+mod inlet;
+pub(crate) use inlet::straight;
 pub(crate) mod collector;
 mod faces;
 pub(crate) mod terminal;
 mod upstream;
+mod departures;
+mod handoffs;
+mod steering;
+use steering::Steering;
+pub(crate) use handoffs::alternatives as handoffs;
+pub(super) use departures::{headings, turn};
 pub(crate) use faces::{dock, reconsider};
 pub(crate) use upstream::{prepare, rewire};
 pub(crate) mod paired;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, Eq, PartialEq, Debug)]
-enum Lane {
-    Left,
-    Right,
-}
-
-impl Lane {
-    fn at(direction: u8, side: u8) -> Option<Self> {
-        match (4 + side - direction) % 4 {
-            1 => Some(Self::Right),
-            3 => Some(Self::Left),
-            _ => None,
-        }
-    }
-    fn deposited(trunk: u8, approach: u8) -> Option<Self> {
-        Self::at(trunk, approach ^ 2)
-    }
-    // The uncovered half of an entrance is behind the hood. The uncovered
-    // half of an exit is in front of it.
-    fn admitted(approach: u8, tunnel: u8, entrance: bool) -> Option<Self> {
-        Self::at(approach, if entrance { tunnel ^ 2 } else { tunnel })
-    }
-}
+use crate::contacts::Lane;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Supply {
@@ -143,11 +130,15 @@ impl<'a> Survey<'a> {
         Self::read(&draft.b, draft.size, &draft.links)
     }
     fn read(b: &'a Board, size: P, links: &'a [Link]) -> Option<Self> {
+        Self::contacts(b,size,links,true)
+    }
+
+    fn contacts(b:&'a Board, size:P, links:&'a [Link], require_pair:bool)->Option<Self>{
         let mut incoming = BTreeMap::<P, Vec<usize>>::new();
         for (i, l) in links.iter().enumerate() {
             incoming.entry(l.to.p).or_default().push(i);
         }
-        if !incoming.values().any(|v| v.len() == 2) {
+        if require_pair && !incoming.values().any(|v| v.len() == 2) {
             return None;
         }
         let exits = b
@@ -288,16 +279,8 @@ impl<'a> Survey<'a> {
                     let Some(hand) = b.get(p.step(side, reach)) else {
                         continue;
                     };
-                    if !hand.name.ends_with("inserter")
-                        || hand.d != side
-                        || (hand.name == crate::inserters::LONG) != (reach == 2)
-                    {
-                        continue;
-                    }
-                    if incoming.is_some_and(|d| d != e.d) || e.name.ends_with("underground-belt") {
-                        return None;
-                    }
-                    let occupied = Lane::at(e.d, side ^ 2)?;
+                    let Some(stroke)=hand.stroke().filter(|s| s.drop.tile==p) else {continue};
+                    let occupied = stroke.drop.landing(b,e)?;
                     if lane.is_some_and(|l| l != occupied) {
                         return None;
                     }
@@ -366,20 +349,31 @@ impl<'a> Survey<'a> {
             let l = &self.links[index];
             let old = l.from.next().distance(l.to.before());
             let straight = Pin::new(p, d);
-            if sources[side] == Some(Supply::Single(Lane::deposited(d, l.to.d)?))
-                && self.port(index, straight)
-            {
-                through.push((l.from.next().distance(straight.before()) - old, index));
+            let aim = |n: usize, lane: Lane, uniform: bool| {
+                if sources[n].is_some_and(|s| s.accepts(lane) && (uniform || s != Supply::Uniform)) {
+                    Some(Steering::default())
+                } else if sources[n] != Some(Supply::Uniform) {
+                    self.steer(pair[n], lane)
+                } else {
+                    None
+                }
+            };
+            if self.port(index, straight) {
+                if let Some(changes) = aim(side, Lane::deposited(d, l.to.d)?, false) {
+                    through.push((l.from.next().distance(straight.before()) - old, index, changes));
+                }
             }
-            let Some(a) = sources[side] else { continue };
-            let Some(z) = sources[side ^ 1] else { continue };
             let other = &self.links[pair[side ^ 1]];
-            if l.from.next() == p
-                || !a.accepts(Lane::admitted(l.to.d, d, true)?)
-                || !z.accepts(Lane::admitted(other.to.d, d, false)?)
-            {
+            if l.from.next() == p {
                 continue;
             }
+            let Some(mut changes) = aim(side, Lane::admitted(l.to.d, d, true)?, true) else {
+                continue;
+            };
+            let Some(rest) = aim(side ^ 1, Lane::admitted(other.to.d, d, false)?, true) else {
+                continue;
+            };
+            changes.0.extend(rest.0);
             for n in 2..=tier.routing_reach() {
                 let start = p.step(d, -n);
                 let tap = Pin::new(start, l.to.d);
@@ -407,14 +401,14 @@ impl<'a> Survey<'a> {
                     continue;
                 }
                 let gain = old - l.from.next().distance(tap.before());
-                spans.push((Reverse(gain), n, index, start));
+                spans.push((Reverse(gain), n, index, start, changes.clone()));
             }
         }
-        through.sort_unstable();
-        spans.sort_unstable();
-        let direct = through.first().map(|&(_, i)| (i, d));
+        through.sort_by_key(|(cost, index, _)| (*cost, *index));
+        spans.sort_by_key(|(cost, n, index, start, _)| (*cost, *n, *index, *start));
+        let direct = through.into_iter().next().map(|(_, i, changes)| (i, d, changes));
         let filter = (!spans.is_empty()).then(|| {
-            let (_, _, index, a) = spans[(trial / 3) % spans.len().min(3)];
+            let (_, _, index, a, changes) = spans.swap_remove((trial / 3) % spans.len().min(3));
             (
                 index,
                 Tunnel {
@@ -423,6 +417,7 @@ impl<'a> Survey<'a> {
                     d,
                     layer: tier.layer,
                 },
+                changes,
             )
         });
         (direct.is_some() || filter.is_some()).then_some(Options { direct, filter })
@@ -430,8 +425,8 @@ impl<'a> Survey<'a> {
 }
 
 struct Options {
-    direct: Option<(usize, u8)>,
-    filter: Option<(usize, Tunnel)>,
+    direct: Option<(usize, u8, Steering)>,
+    filter: Option<(usize, Tunnel, Steering)>,
 }
 
 fn bridge(draft: &mut Draft, index: usize, t: &Tunnel) -> Option<()> {
@@ -456,6 +451,32 @@ fn bridge(draft: &mut Draft, index: usize, t: &Tunnel) -> Option<()> {
     Some(())
 }
 
+/// Different contact constructions can lower to the same board. Discard
+/// a proposal only after comparing its complete geometry, rates and pins.
+pub(crate) fn distinct(draft:&Draft,choices:&mut Vec<Draft>){
+    let mut unique=Vec::new();
+    for v in choices.drain(..) {
+        let same=|q:&Draft|q.links==v.links && *q==v;
+        if !same(draft) && !unique.iter().any(same){unique.push(v);}
+    }
+    *choices=unique;
+}
+
+pub(crate) fn approaches(draft:&Draft,trial:usize,job:&crate::plan::Job)->Vec<Draft>{
+    let mut choices=alternatives(draft,trial);
+    if flexible_feeds(job) || job.design.contains_key("assembly"){
+        let swap=job.allocation.get("swap_lanes").is_none_or(|v|v!=false);
+        let limit=if job.design.contains_key("assembly"){6}else{2};
+        choices.extend(entries::alternatives(draft,swap,limit));
+        choices.extend(upstream::alternatives(draft,swap));
+        if !job.allocation.get("turns").is_some_and(|v|v==false) {
+            choices.extend(entries::junctions::placements(draft,swap,limit));
+        }
+    }
+    distinct(draft,&mut choices);
+    choices
+}
+
 pub(crate) fn alternatives(draft: &Draft, trial: usize) -> Vec<Draft> {
     let Some(survey) = Survey::new(draft) else {
         return Vec::new();
@@ -475,15 +496,18 @@ pub(crate) fn alternatives(draft: &Draft, trial: usize) -> Vec<Draft> {
         let Some(options) = survey.options(p, [a, z], trial) else {
             continue;
         };
-        if let Some((i, d)) = options.direct {
+        if let Some((i, d, changes)) = options.direct {
             let candidate = direct.get_or_insert_with(|| draft.clone());
+            changes.apply(&mut candidate.b);
             let end = &mut candidate.links[i].to;
             end.arrivals = (1 << end.d) | (1 << d);
             end.d = d;
         }
-        if let Some((i, t)) = options.filter {
+        if let Some((i, t, changes)) = options.filter {
             let candidate = filtered.get_or_insert_with(|| draft.clone());
-            bridge(candidate, i, &t);
+            if bridge(candidate, i, &t).is_some() {
+                changes.apply(&mut candidate.b);
+            }
         }
     }
     direct

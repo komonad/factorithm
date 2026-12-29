@@ -7,6 +7,32 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+/// Native timing events are separate from the deterministic score and
+/// progress records. Enable them with FBG_LAYOUT_TIMING for offline profiling.
+pub(super) struct Timer {
+    #[cfg(not(target_arch="wasm32"))]
+    state:Option<(usize,std::time::Instant)>,
+}
+
+impl Timer {
+    pub fn start(_trial:usize)->Self {
+        #[cfg(not(target_arch="wasm32"))]
+        static ACTIVE:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+        Self {
+            #[cfg(not(target_arch="wasm32"))]
+            state:ACTIVE.get_or_init(||std::env::var_os("FBG_LAYOUT_TIMING").is_some())
+                .then(||(_trial,std::time::Instant::now())),
+        }
+    }
+    pub fn record(&mut self,_phase:&str) {
+        #[cfg(not(target_arch="wasm32"))]
+        if let Some((trial,started))=&mut self.state {
+            eprintln!("{}",json!({"trial":*trial,"phase":_phase,"ms":started.elapsed().as_millis()}));
+            *started=std::time::Instant::now();
+        }
+    }
+}
+
 /// A routed candidate that violates only the bounded side. The excess
 /// is an observation from the search, never a lower bound on all layouts.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]

@@ -40,18 +40,13 @@ impl Index {
         }
         let mut hands = BTreeMap::<_, Vec<_>>::new();
         for (i, e) in b.entities.iter().enumerate() {
-            if e.name.ends_with("inserter") {
-                let r = if e.name == crate::inserters::LONG {
-                    2
-                } else {
-                    1
-                };
-                for (p, drop) in [(e.pos.step(e.d, r), false), (e.pos.step(e.d, -r), true)] {
+            if let Some(s) = e.stroke() {
+                for (p, drop) in [(s.pickup.tile, false), (s.drop.tile, true)] {
                     hands.entry(p).or_default().push((i, drop));
                 }
             }
             if e.name == "recycler" {
-                protected.insert(crate::recovery::ejection(e.pos, e.d));
+                protected.insert(e.recycler_drop());
             }
         }
         Self {

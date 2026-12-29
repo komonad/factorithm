@@ -334,6 +334,7 @@ pub(super) fn inspect(
         return Err("测量对象不符".into());
     }
     environment(spec, c)?;
+    super::observations::storage(spec, c, w, &cfg.stall)?;
     super::observations::positions(s, c, cfg.arm_activity)?;
     let mut errors = std::mem::take(&mut c["errors"]);
     let faults = array(&mut errors)?;

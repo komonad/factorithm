@@ -1,7 +1,11 @@
 //! Assign exposed perimeter intervals to the material still carried by
 //! belts. A belt and its inserters are placed together with their approach.
 use super::*;
-use crate::{geometry::fluid_sockets, inserters};
+use crate::{geometry::oriented_sockets, inserters};
+
+mod positions;
+mod substitute;
+pub(in crate::synthesis) use substitute::terminals;
 
 pub(super) fn fluids(
     board: &mut Board,
@@ -18,8 +22,8 @@ pub(super) fn fluids(
     {
         let center = p.centers[i];
         let op = &plan.processes[u.step];
-        let openings = |turn| {
-            let sockets = fluid_sockets(&op.machine, &op.recipe, turn).ok()?;
+        let openings = |(turn, mirror)| {
+            let sockets = oriented_sockets(&op.machine, &op.recipe, turn, mirror).ok()?;
             let mut connected = Vec::new();
             let mut alternatives = Vec::new();
             for s in &sockets {
@@ -61,14 +65,20 @@ pub(super) fn fluids(
                 access += score.1 + 4 * score.0;
                 connected.push((tile, dir, name.clone()));
             }
-            Some((access, turn, alternatives, connected))
+            Some((access, turn, mirror, alternatives, connected))
         };
-        let (_, turn, all, ports) = (0..4)
-            .map(|d| (d + variant % 4) as u8 % 4)
+        let flip = data().machines[&op.machine].use_mirroring;
+        let (_, turn, mirror, all, ports) = [true, false]
+            .into_iter()
+            .filter(|&m| !m || flip)
+            .flat_map(|m| (0..4).map(move |d| ((d + variant % 4) as u8 % 4, m)))
             .filter_map(openings)
             .max_by_key(|s| s.0)?;
         let index = board.occ[&center];
         board.entities[index].d = turn;
+        if mirror {
+            board.entities[index].attrs["mirror"] = json!(true);
+        }
         board.openings.extend(all);
         for (p, dir, k) in ports {
             board.pipe(p, &k).ok()?;
@@ -102,6 +112,7 @@ pub(super) struct Run<'a> {
     pub paired: Option<(&'a str, f64)>,
 }
 
+#[derive(Clone)]
 struct Request<'a> {
     owner: usize,
     paired: Option<(&'a str, f64)>,
@@ -119,7 +130,8 @@ fn requests<'a>(plan: &Plan, a: &'a Allocation, policy: &Policy) -> Option<Vec<R
     let mut remaining = total * 0.5;
     let split = total / a.outputs as f64 * a.outputs.div_ceil(2) as f64 > half + EPS;
     for (owner, u) in a.units.iter().enumerate() {
-        let side = data().machines[&plan.processes[u.step].machine].size as usize;
+        let size = data().machines[&plan.processes[u.step].machine].size_at(0);
+        let side = size.0.max(size.1) as usize;
         for (item, &qty) in &u.feed {
             let n = ((qty / data().belt_rate(item) - EPS).ceil() as usize).max(1);
             let (parts, pickup) = (n..=4 * side).find_map(|n| {
@@ -226,6 +238,8 @@ fn combine(todo: &mut Vec<Request>, a: &Allocation, plan: &Plan, policy: &Policy
 struct Choice {
     window: Window,
     footprint: Vec<P>,
+    pads: Vec<P>,
+    service: Option<hands::Pickup>,
     score: i32,
 }
 
@@ -237,15 +251,16 @@ fn choices(
     variant: usize,
 ) -> Option<Vec<Choice>> {
     let mut options = Vec::new();
-    let side = board.get(center)?.size.0;
-    let origin = center - P(side / 2, side / 2);
+    let P(w, h) = board.get(center)?.size;
+    let origin = center - P(w / 2, h / 2);
     for face in 0..4 {
+        let side = if face % 2 == 0 { w } else { h };
         let step = (face + 1) % 4;
         let corner = match face {
             N => origin,
-            E => origin + P(side - 1, 0),
-            S => origin + P(side - 1, side - 1),
-            _ => origin + P(0, side - 1),
+            E => origin + P(w - 1, 0),
+            S => origin + P(w - 1, h - 1),
+            _ => origin + P(0, h - 1),
         };
         for offset in 0..=side - r.count as i32 {
             let a = corner.step(face, 2).step(step, offset);
@@ -295,6 +310,8 @@ fn choices(
                 options.push(Choice {
                     window,
                     footprint,
+                    pads:window.pads().collect(),
+                    service:None,
                     score,
                 });
             }
@@ -347,11 +364,18 @@ fn allocate(
     false
 }
 
-fn assign(board: &Board, p: &pose::Pose, todo: &[Request], variant: usize) -> Option<Vec<Window>> {
+fn assign(board:&Board,p:&pose::Pose,todo:&[Request],variant:usize,policy:&Policy)->Option<Vec<Choice>> {
     let through = todo.iter().filter(|r| r.pickup.is_none()).count() > 1;
     let options = todo
         .iter()
-        .map(|r| choices(board, p.centers[r.owner], r, through, variant))
+        .map(|r| {
+            let center=p.centers[r.owner];
+            if policy.compose.is_some(){
+                positions::offers(board,center,r,through,variant,policy)
+            }else{
+                choices(board,center,r,through,variant)
+            }
+        })
         .collect::<Option<Vec<_>>>()?;
     let mut order = (0..todo.len()).collect::<Vec<_>>();
     order.sort_by_key(|&i| (options[i].len(), Reverse(todo[i].count)));
@@ -370,7 +394,8 @@ fn assign(board: &Board, p: &pose::Pose, todo: &[Request], variant: usize) -> Op
         selected
             .into_iter()
             .enumerate()
-            .map(|(i, j)| options[i][j].window)
+            .zip(options)
+            .map(|((_, j),mut domain)| domain.swap_remove(j))
             .collect(),
     )
 }
@@ -420,16 +445,18 @@ pub(super) fn place<'a>(
 ) -> Option<Vec<Run<'a>>> {
     let mut todo = requests(plan, a, policy)?;
     let board = &mut block.cell.board;
-    let mut windows = assign(board, p, &todo, variant).or_else(|| {
-        if !combine(&mut todo, a, plan, policy) {
-            return None;
-        }
-        assign(board, p, &todo, variant)
+    let separate=todo.clone();
+    let combine_first=policy.compose.is_some() && variant%2==1 && combine(&mut todo,a,plan,policy);
+    let choices=assign(board,p,&todo,variant,policy).or_else(|| {
+        if combine_first {todo=separate;}
+        else if !combine(&mut todo,a,plan,policy){return None}
+        assign(board,p,&todo,variant,policy)
     })?;
+    let mut windows=choices.iter().map(|c|c.window).collect::<Vec<_>>();
     distribute(&todo, &mut windows, variant);
     let mut runs = Vec::with_capacity(todo.len());
-    for (r, window) in todo.into_iter().zip(windows) {
-        let pads = window.pads().collect::<Vec<_>>();
+    for ((r, window),choice) in todo.into_iter().zip(windows).zip(choices) {
+        let pads=choice.pads;
         if let Some(group) = &r.pickup {
             let mut names = vec![r.item];
             if let Some((other, _)) = r.paired {
@@ -439,7 +466,9 @@ pub(super) fn place<'a>(
                 board.tag(tile, r.item);
                 board.tag(tile, other);
             }
-            hands::place(board, &pads, (window.face + 2) % 4, group, &names)?;
+            hands::place(board, &pads, (window.face + 2) % 4, choice.service.as_ref().unwrap_or(group), &names)?;
+        } else if let Some(group)=&choice.service {
+            hands::place(board,&pads,window.face,group,&[r.item])?;
         } else {
             hands::transfer(
                 board,

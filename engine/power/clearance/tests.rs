@@ -143,3 +143,26 @@ fn a_saturated_power_window_can_use_a_straight_belt() {
         .inside()
         .any(|q| b.get(q).is_some_and(|e| e.name == "small-electric-pole")));
 }
+
+#[test]
+fn moving_a_long_hand_keeps_its_outer_contact_exposed() {
+    for d in [N, S] {
+        let mut b=Board::default();
+        let machine=b.add("assembling-machine-3", P(5,7), N, json!({})).unwrap();
+        b.entities[machine].recipe="iron-gear-wheel".into();
+        for x in 1..=10 {
+            b.belt(P(x,2), E).unwrap();
+            b.belt(P(x,3), W).unwrap();
+        }
+        b.add(crate::inserters::LONG,P(4,4),d,json!({})).unwrap();
+        b.hands.push((vec![P(4,4)],vec![P(4,4),P(5,4),P(6,4)]));
+        let options=Clearance::salvage(&b,None);
+        let mut cuts=BTreeSet::from([P(4,4),P(5,2),P(6,2)]);
+        assert_eq!(options.conflict(&cuts),Some(P(4,4)));
+        cuts.remove(&P(6,2));
+        options.apply(&mut b,&cuts).unwrap();
+        assert_eq!(b.get(P(6,4)).unwrap().name,crate::inserters::LONG);
+        assert!(b.get(P(6,2)).is_some());
+        assert_eq!(b.hands[0].0,[P(6,4)]);
+    }
+}

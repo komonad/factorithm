@@ -126,6 +126,10 @@ fn moving_both_ends_respects_the_total_reach() -> Answer<()> {
 fn manifold_and_metered_pump_keep_their_connections() -> Answer<()> {
     let mut b = line()?;
     b.pipe(P(6, 3), "water")?;
+    b.port(P(6, 4), "water", true)?;
+    for x in [4, 8] {
+        b.add("medium-electric-pole", P(x, 2), N, json!({}))?;
+    }
     let pump = b.add("pump", P(1, 4), N, json!({}))?;
     let tank = b.add("storage-tank", P(11, 4), N, json!({}))?;
     b.wire(pump, tank, 1);
@@ -183,10 +187,16 @@ fn an_occupied_underground_axis_blocks_a_parallel_shortcut() -> Answer<()> {
     b.port(P(9, 2), "water", true)?;
     let mut blocked = b.clone();
     tube(&mut blocked, P(3, 2), P(6, 2), E)?;
+    for y in [3, 4] {
+        blocked.add("medium-electric-pole", P(4, y), N, json!({}))?;
+    }
     check(&mut b);
     assert_eq!(b.entities.len(), 4);
     check(&mut blocked);
     assert_eq!(blocked.tunnels.len(), 2);
+    let net = component(&blocked, P(0, 2));
+    assert!(net.contains(&P(9, 2)));
+    assert!(!net.contains(&P(3, 2)));
     for x in [3, 6] {
         assert_eq!(blocked.get(P(x, 2)).unwrap().name, END);
     }
@@ -396,5 +406,136 @@ fn wide_boards_preserve_the_original_pressure_envelope() -> Answer<()> {
         .iter()
         .all(|p| (0..=13).contains(&p.0) && (2..=5).contains(&p.1)));
     assert_eq!(crate::report::metrics(&b)["area"], footprint);
+    Ok(())
+}
+
+#[test]
+fn a_service_pad_can_cover_two_mouths_of_one_pressure_domain() -> Answer<()> {
+    let mut b=line()?;
+    let ports=b.ports.clone();
+    let routes=Detours::new(&b).unwrap();
+    let cuts=BTreeSet::from([P(5,2),P(6,2),P(7,2)]);
+    assert!(cuts.iter().all(|&p| routes.allows(p)));
+    assert_eq!(routes.conflict(&cuts),None);
+    routes.apply(&mut b,&cuts)?;
+    assert!(cuts.iter().all(|&p| b.get(p).is_none()));
+    assert_eq!(b.ports,ports);
+    assert!(Space::read(&b).is_some());
+    assert_eq!(b.tunnels.len(),1);
+    assert_eq!(b.get(P(1,2)).unwrap().d,W);
+    assert_eq!(b.get(P(10,2)).unwrap().d,E);
+    Ok(())
+}
+
+#[test]
+fn a_service_pad_cannot_cover_a_fixed_inlet_or_a_pressure_junction() -> Answer<()> {
+    let mut b=line()?;
+    b.pipe(P(6,3),"water")?;
+    b.pipe(P(6,4),"water")?;
+    let routes=Detours::new(&b).unwrap();
+    assert!(!routes.allows(P(6,2)));
+    let cuts=BTreeSet::from([P(1,2)]);
+    assert!(routes.conflict(&cuts).is_some());
+    let before=b.occ.clone();
+    assert!(routes.apply(&mut b,&cuts).is_err());
+    assert_eq!(b.occ,before);
+    b.heat_clearance.insert(P(6,3));
+    assert!(Detours::new(&b).is_none());
+    Ok(())
+}
+
+#[test]
+fn independent_pipe_runs_replan_together_without_mixing_fluids() -> Answer<()> {
+    let mut b=Board::default();
+    for (y,k) in [(1,"water"),(3,"petroleum-gas")]{
+        b.port(P(0,y),k,false)?;
+        for x in 1..=9{b.pipe(P(x,y),k)?;}
+        b.port(P(10,y),k,true)?;
+    }
+    let routes=Detours::new(&b).unwrap();
+    let cuts=BTreeSet::from([P(5,1),P(5,3)]);
+    assert_eq!(routes.conflict(&cuts),None);
+    routes.apply(&mut b,&cuts)?;
+    assert_eq!(b.tunnels.len(),2);
+    for t in &b.tunnels {
+        let item=if t.a.1==1{"water"}else{"petroleum-gas"};
+        assert_eq!(b.get(t.a).unwrap().cargo,[item]);
+        assert_eq!(b.get(t.b).unwrap().cargo,[item]);
+    }
+    assert!(cuts.iter().all(|&p|b.get(p).is_none()));
+    assert!(Space::read(&b).is_some());
+    Ok(())
+}
+
+#[test]
+fn a_routing_terminal_is_not_a_fluid_consumer() -> Answer<()> {
+    let mut b = Board::default();
+    b.port(P(0,0),"water",false)?;
+    for x in 1..=9 {
+        b.pipe(P(x,0),"water")?;
+        b.pipe(P(x,-1),"water")?;
+    }
+    b.port(P(10,0),"water",true)?;
+    for x in (2..=8).step_by(2) {
+        b.pipe(P(x,1),"water")?;
+    }
+    tube(&mut b,P(4,2),P(4,8),S)?;
+    b.pipe(P(4,9),"water")?;
+    b.faces.push((P(6,1),N,"water".into()));
+    let sink=b.add(POLE,P(8,3),N,json!({}))?;
+    b.wire(b.occ[&P(8,1)],sink,1);
+    check(&mut b);
+    for p in [P(2,1),P(4,1),P(4,2),P(4,8),P(4,9)] {
+        assert!(b.get(p).is_none());
+    }
+    for p in [P(6,1),P(8,1)] {
+        assert!(b.get(p).is_some());
+    }
+    assert!(component(&b,P(0,0)).contains(&P(10,0)));
+    assert!(b.tunnels.is_empty());
+    Ok(())
+}
+
+#[test]
+fn occupied_length_and_material_cost_distinguish_open_pipe_runs() -> Answer<()> {
+    let job=Job::parse(r#"{"spm":60}"#)?;
+    for reach in 2..=REACH {
+        let mut b=Board::default();
+        b.port(P(0,2),"water",false)?;
+        tube(&mut b,P(1,2),P(1+reach,2),E)?;
+        b.port(P(2+reach,2),"water",true)?;
+        let mut cross=b.clone();
+        cross.belt(P(2,2),S)?;
+        assert_eq!(expose(&mut cross,&job),0);
+        let before=crate::report::metrics(&b);
+        assert_eq!(expose(&mut b,&job),1);
+        assert_eq!(expose(&mut b,&job),0);
+        let after=crate::report::metrics(&b);
+        assert_eq!(before["pipe_tiles"],after["pipe_tiles"]);
+        assert!(before["cost_index"].as_f64()>after["cost_index"].as_f64());
+        assert!(component(&b,P(0,2)).contains(&P(reach+2,2)));
+    }
+    Ok(())
+}
+
+#[test]
+fn surface_pipes_cannot_bridge_domains_or_cross_a_valve() -> Answer<()> {
+    let mut b=Board::default();
+    b.port(P(0,2),"water",false)?;
+    tube(&mut b,P(1,2),P(7,2),E)?;
+    b.port(P(8,2),"water",true)?;
+    let mut job=Job::parse(r#"{"spm":60}"#)?;
+    for x in [1,4,7] {
+        for k in ["water","petroleum-gas"]{
+            let mut other=b.clone();
+            other.pipe(P(x,1),k)?;
+            assert_eq!(expose(&mut other,&job),0);
+        }
+    }
+    let mut metered=b.clone();
+    metered.add("overflow-valve",P(5,3),N,json!({}))?;
+    assert_eq!(expose(&mut metered,&job),0);
+    job.build_prices.insert("pipe".into(),10.);
+    assert_eq!(expose(&mut b,&job),0);
     Ok(())
 }

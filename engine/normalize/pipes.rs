@@ -7,7 +7,10 @@ use std::{
 };
 
 mod graph;
+mod surface;
+pub(crate) use surface::expose;
 mod reconnect;
+pub(crate) use reconnect::Detours;
 #[cfg(test)]
 mod tests;
 
@@ -205,11 +208,30 @@ impl Space {
     }
 }
 
+fn trim(b: &mut Board, map: &Space, pins: &BTreeMap<P, u8>, budget: usize) -> bool {
+    let leaves = graph::unused_branches(b, map, pins, budget);
+    if leaves.is_empty() {
+        return false;
+    }
+    b.tunnels.retain(|t| t.layer != 3 || !leaves.contains(&t.a));
+    refresh(b, &BTreeMap::new(), &leaves);
+    true
+}
+
+/// Moving a junction during service placement may detach its previous lead.
+pub(crate) fn trim_leads(b: &mut Board) -> bool {
+    let Some(map) = Space::read(b) else { return false };
+    trim(b, &map, &graph::outlets(b), usize::MAX)
+}
+
 fn pass(b: &mut Board, budget: usize, job: &Job) -> bool {
     let Some(mut map) = Space::read(b) else {
         return false;
     };
     let pins = graph::outlets(b);
+    if trim(b, &map, &pins, budget) {
+        return true;
+    }
     let paths = graph::paths(b, &map.pairs, &pins);
     let mut edits = Vec::new();
     for path in &paths {
@@ -284,6 +306,7 @@ fn refresh(b: &mut Board, moved: &BTreeMap<P, P>, removed: &BTreeSet<P>) {
             });
         }
     }
+    b.faces.retain(|(p,_,_)|!removed.contains(p));
     b.remove_unwired(removed);
 }
 

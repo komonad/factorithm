@@ -260,6 +260,8 @@ const bounds = [
   { key: "max_area", label: "最大面积" },
   { key: "min_occupancy", label: "最低地面利用率", percent: true },
   { key: "min_machine_occupancy", label: "最低生产建筑占地率", percent: true },
+  { key: "min_non_routing_occupancy", label: "最低非管带占地率", percent: true },
+  { key: "max_manhattan_hull", label: "最大曼哈顿凸包" },
   { key: "max_splitters", label: "分流器上限", zero: true },
   { key: "max_underground_pairs", label: "地下带上限", zero: true },
 ];
@@ -457,12 +459,21 @@ function current() {
   return result && (result.value.source === "import" || signature(draft) === result.signature);
 }
 
+function copyLabel() {
+  return result?.value.construction_blueprint ? "复制施工图" : "复制蓝图串";
+}
+
 function indicate() {
   const badge = $("origin");
   const stale = Boolean(result && !current());
   if (stale && redrawSession) closeRedraw();
   $("viewer").dataset.stale = String(stale);
   $("copy").disabled = $("download").disabled = !result || stale || Boolean(redrawSession?.after);
+  const construction = Boolean(result?.value.construction_blueprint);
+  $("download-test").hidden = !construction;
+  $("copy").title = construction ? "普通传送带和管道接口，需接入外部电网" : "复制当前蓝图串";
+  if (!$("copy").classList.contains("done")) $("copy").replaceChildren(icon("copy"), copyLabel());
+  $("download-text").replaceChildren(icon("save"), construction ? "下载施工图 " : "下载蓝图串 ", Object.assign(document.createElement("small"), { textContent: "TXT" }));
   $("stale").hidden = !stale;
   $("verification").hidden = !result || stale || Boolean(redrawSession?.after);
   const misses = result?.value.search?.violations;
@@ -1053,7 +1064,9 @@ function openExamples() {
   $("preset-status").hidden = true;
   const cards = [];
   const comparisons = new Map();
-  for (const source of data.examples) {
+  const chapters = ["新地星六瓶", "火箭", "三颗星", "玄冥", "传说"];
+  const sequence = (entry) => entry.stage ? chapters.indexOf(entry.stage) : chapters.length;
+  for (const source of [...data.examples].sort((a, b) => sequence(a) - sequence(b))) {
     if (source.hidden) continue;
     const { evidence, result, preview } = source;
     const stage = source.stage || "论文归档";
@@ -1137,7 +1150,7 @@ function openExamples() {
     list.replaceChildren(...order);
     list.scrollTop = 0;
   }
-  for (const key of ["全部", layoutTab, "前期", "中期", "中后期", "后期", "传说", "论文归档"]) {
+  for (const key of ["全部", ...chapters, layoutTab, "论文归档"]) {
     if (key === layoutTab ? !comparisons.size : key !== "全部" && !cards.some((card) => card.stage === key)) continue;
     const filter = button(key, null, key);
     filter.onclick = () => selectTab(key);
@@ -1288,7 +1301,9 @@ function setupEditor() {
 }
 
 function renderOverview({ metrics: m, layout, initial_stock: stock }) {
-  const occupancy = m.machine_occupancy;
+  const envelope = ["manhattan_hull", "non_routing_occupancy"].includes($("objective").value);
+  const occupancy = envelope ? m.non_routing_occupancy : m.machine_occupancy;
+  const tiles = envelope ? m.non_routing_tiles : m.machine_tiles;
   const details = [
     [
       "进深 × 宽度",
@@ -1296,12 +1311,15 @@ function renderOverview({ metrics: m, layout, initial_stock: stock }) {
       "格",
       "含接口 " + layout.width + " × " + layout.height + " 格",
     ],
-    ["占地面积", number.format(m.area), "格"],
+    envelope && Number.isFinite(m.manhattan_hull)
+      ? ["曼哈顿凸包", number.format(m.manhattan_hull), "格",
+        "矩形占地 " + number.format(m.area) + " 格，凸包外 " + number.format(m.area - m.manhattan_hull) + " 格"]
+      : ["占地面积", number.format(m.area), "格"],
     [
-      "生产建筑占地率",
+      envelope ? "非管带占地率" : "生产建筑占地率",
       Number.isFinite(occupancy) ? (occupancy * 100).toFixed(1) : "—",
       "%",
-      Number.isFinite(m.machine_tiles) ? number.format(m.machine_tiles) + " / " + number.format(m.area) + " 格" : "",
+      Number.isFinite(tiles) ? number.format(tiles) + " / " + number.format(m.area) + " 格" : "",
     ],
     ["生产机器", number.format(m.machines), "台"],
     ["传送带总长", Number.isFinite(m.belt_tiles) ? number.format(m.belt_tiles) : "—", "格"],
@@ -1325,7 +1343,7 @@ function locate(key) {
   preview.trace($("material").value === key ? "" : key);
 }
 
-function renderFlows({ inputs_s, outputs_s, recycle_s, fluid_void_s, evidence, ports, initial_stock: stock }) {
+function renderFlows({ inputs_s, outputs_s, recycle_s, fluid_void_s, evidence, ports, initial_stock: stock, recovery, measurement }) {
   const lists = [
     [inputs_s, evidence ? "实测消耗" : "外部输入"],
     [outputs_s, evidence ? "实测输出" : "计划输出"],
@@ -1333,7 +1351,20 @@ function renderFlows({ inputs_s, outputs_s, recycle_s, fluid_void_s, evidence, p
     [fluid_void_s, "切配方销毁"],
   ].filter(([rates]) => rates);
   document.querySelector('[aria-controls="flows"]').hidden = !lists.length;
+  const feed = recovery?.feed;
+  const notes = [];
+  if (!evidence && feed && inputs_s?.[feed] > 0) {
+    const rate = n => displayRate(n * (perSecond ? 1 : 60)) + (perSecond ? " / 秒" : " / 分");
+    const belts = ports?.filter(p => p.role === "input" && p.item === feed).length;
+    const observed = measurement?.recovery;
+    const actual = observed?.feed === feed && measurement.window_s > 0
+      ? "，实测消耗 " + rate(observed.consumed / measurement.window_s) : "";
+    const count = belts ? "，共 " + belts + " 条进料带" : "";
+    notes.push(element("p", "stock-note", label(feed) + "理论需求 " + rate(inputs_s[feed]) +
+      actual + count + "。随机回收的短期产量会波动，供料需留余量。"));
+  }
   $("flows").replaceChildren(
+    ...notes,
     ...(stock
       ? [element("p", "stock-note", "启动时向每台离心机放入 " + stock.per_machine + " 个" + label(stock.item) + "，共 " + stock.total + " 个。回流库存充足后自动出料。")]
       : []),
@@ -1362,7 +1393,7 @@ function renderFlows({ inputs_s, outputs_s, recycle_s, fluid_void_s, evidence, p
   );
 }
 
-function renderMeasurement({ products, mode, window_s, warmup_s, game, period_s = 1 }) {
+function renderMeasurement({ products, mode, window_s, warmup_s, game, period_s = 1, recovery }) {
   $("evidence-title").textContent = "示例实测 · Factorio " + game;
   $("delivery-title").textContent = measurements[mode];
   const demand = mode === "demand";
@@ -1371,6 +1402,10 @@ function renderMeasurement({ products, mode, window_s, warmup_s, game, period_s 
   $("delivery-run").textContent =
     "预热 " + warmup_s + " 秒，连续测量 " + window_s + " 秒。" +
     (demand ? "每 " + period_s + " 秒核对一次各出口的累计取货量。" : "按物料汇总各出口的到货量。");
+  if (recovery) {
+    $("delivery-run").textContent += "实测消耗 " + number.format(recovery.consumed) + " " +
+      label(recovery.feed) + "，平均 " + number.format(recovery.consumed / window_s) + " / 秒。";
+  }
   $("delivery-data").replaceChildren(...products.map(({ product, target, minimum, total, withdrawn }) => {
     const row = element("tr");
     const values = demand ? [target, target * window_s, withdrawn] : [target, minimum, total / window_s];
@@ -1427,6 +1462,10 @@ function renderDetails({ layout, metrics: m, surface, search, heating, belts, be
     ["放置尺寸（含接口）", layout.width + " × " + layout.height + " 格"],
     ["生产建筑占地", m.machine_tiles, "格"],
     ["生产建筑占地率", Number.isFinite(m.machine_occupancy) ? 100 * m.machine_occupancy : null, "%"],
+    ["非管带占地", m.non_routing_tiles, "格"],
+    ["非管带占地率", Number.isFinite(m.non_routing_occupancy) ? 100 * m.non_routing_occupancy : null, "%"],
+    ["整厂曼哈顿凸包", m.manhattan_hull, "格"],
+    ["凸包内空地", Number.isFinite(m.manhattan_hull) ? m.manhattan_hull - m.used : null, "格"],
     ["地面利用率", Number.isFinite(m.occupancy) ? 100 * m.occupancy : null, "%"],
     ["主体占用", m.used, "格"],
     ["主体空地", m.empty_tiles ?? (m.used == null ? null : m.area - m.used), "格"],
@@ -1440,6 +1479,12 @@ function renderDetails({ layout, metrics: m, surface, search, heating, belts, be
     ["机器排数", m.regularity?.machine_lines, "排"],
     ["插件塔排数", m.regularity?.beacon_lines, "排"],
     ["传送带变化点", m.belt_changes, "处"],
+    ["排布规律度", m.pattern_score, " 分"],
+    ["重复排列占比", m.pattern_coverage, "%"],
+    ["跨排对齐率", m.pattern_alignment, "%"],
+    ["接口相似度", m.pattern_detail, "%"],
+    ["镜像成组抓手", m.mirrored_arms, " 个"],
+    ["抓手镜像占比", m.arm_symmetry, "%"],
     ["设备成排分", m.alignment],
     ["最长连续塔排", m.longest_beacon_run, "座"],
     ["塔排平方分", m.beacon_run_score],
@@ -1449,6 +1494,13 @@ function renderDetails({ layout, metrics: m, surface, search, heating, belts, be
     ["机械臂", m.arms, "个"],
     ["相邻同向机械臂", m.arm_pairs, "对"],
     ["直插机械臂", m.direct, "个"],
+    ...(m.multi_product_recyclers ? [
+      ["机内分料覆盖率", m.recycler_sorting, "%"],
+      ["机内分料回收机", m.sorting_recyclers, " 台"],
+      ["多产物定料回收机", m.multi_product_recyclers, " 台"],
+      ["回收机直取臂", m.recycler_pickups, " 个"],
+      ["直送工厂的回收机", m.recycler_receivers, " 台"],
+    ] : []),
     ["共享带出货批量调整", m.staggered_discharges, "处"],
     ...(m.metered_pickups || []).map(({ recipe, pickup, batch }) => [
       label(recipe) + " · 混带限流",
@@ -1458,7 +1510,6 @@ function renderDetails({ layout, metrics: m, surface, search, heating, belts, be
     ["走线总长", m.routing_tiles, "格"],
     ["占地与物流合计", m.compact, "格"],
     ["物流用量", m.logistics_tiles, "格"],
-    ["非管带占地率", Number.isFinite(m.non_routing_occupancy) ? 100 * m.non_routing_occupancy : null, "%"],
     ["传送带总长", m.belt_tiles, "格"],
     ["入口传送带", m.input_belts, "条"],
     ["输入带上限", ports && beltLabel(ports.input)],
@@ -1739,7 +1790,7 @@ function setupResult() {
   $("copy").onclick = async () => {
     if (!current()) return;
     const shown = result;
-    const { blueprint } = shown.value;
+    const blueprint = shown.value.construction_blueprint || shown.value.blueprint;
     try {
       await navigator.clipboard.writeText(blueprint);
       if (shown !== result || !current()) return;
@@ -1747,7 +1798,7 @@ function setupResult() {
       $("copy").replaceChildren(icon("check"), "已复制");
       setTimeout(() => {
         $("copy").classList.remove("done");
-        $("copy").replaceChildren(icon("copy"), "复制蓝图串");
+        $("copy").replaceChildren(icon("copy"), copyLabel());
       }, 1800);
     } catch {
       if (shown !== result || !current()) return;
@@ -1759,7 +1810,12 @@ function setupResult() {
   };
   $("download-text").onclick = () => {
     if (!current()) return;
-    save(new Blob([result.value.blueprint], { type: "text/plain" }), result.filename + ".txt");
+    const blueprint = result.value.construction_blueprint || result.value.blueprint;
+    save(new Blob([blueprint], { type: "text/plain" }), result.filename + ".txt");
+  };
+  $("download-test").onclick = () => {
+    if (!current() || !result.value.construction_blueprint) return;
+    save(new Blob([result.value.blueprint], { type: "text/plain" }), result.filename + "-test.txt");
   };
   $("download-layout").onclick = () => {
     if (!current()) return;

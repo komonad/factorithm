@@ -1,6 +1,56 @@
 use super::*;
 use crate::board::P;
 
+#[path = "item_contacts.rs"]
+mod item_contacts;
+
+#[test]
+#[ignore = "imports staged construction blueprints with the official expansion prototypes"]
+fn construction_imports() -> Result<()> {
+    let path = std::env::var_os("FBG_CONSTRUCTION_LIST").ok_or("缺少施工蓝图清单")?;
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let cases: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let entries = rows(&cases)?;
+    assert!(!entries.is_empty());
+    for item in entries {
+        let bp=text(&item["text"])?;
+        assert_eq!(item["sha"], digest(bp.as_bytes()));
+        let body=crate::exchange::decode(bp)?;
+        assert!(!rows(&body["blueprint"]["entities"])?.is_empty());
+    }
+    let suite = Lab::open("construction",lab::Profile::Sockets)?;
+    let observed=suite.benchmark(include_str!("lua/construction.lua"), &cases, entries.len() as u64 + 2, true)?;
+    assert_eq!(rows(&observed)?.len(), entries.len());
+    for (plan, record) in entries.iter().zip(rows(&observed)?) {
+        assert_eq!(plan["sha"],record["sha"]);
+        assert!(record["fault"].is_null(), "{} · {}", plan["id"],record["fault"]);
+        let bp=crate::exchange::decode(text(&plan["text"])?)?;
+        assert_eq!(record["entries"],rows(&bp["blueprint"]["entities"])?.len());
+        assert_eq!(record["entries"],record["revived"],"{}",plan["id"]);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "measures pressure-gated recipe changes with game prototypes"]
+fn switch_drain_bench() -> Result<()> {
+    let path = std::env::var_os("FBG_DRAIN_LIST").ok_or("缺少流体切换样本")?;
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let cases: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let suite = Lab::open("switch-drain", lab::Profile::Sockets)?;
+    let observed = suite.benchmark(include_str!("lua/drain.lua"), &cases, 3900, true)?;
+    assert_eq!(rows(&observed)?.len(), rows(&cases)?.len());
+    for row in rows(&observed)? {
+        println!("{row}");
+        assert_eq!(row["crafts"], 0, "{row}");
+        assert_eq!(row["leaked"], 0, "{row}");
+    }
+    Ok(())
+}
+
+#[path = "power_geometry.rs"]
+mod power_geometry;
+
 #[test]
 fn switching_probe_attributes_shortages_to_the_observed_inventory() -> Result<()> {
     let spec = json!({"guards":[{"consumer":[2.5,3.5],"items":["steel-plate"]}]});
@@ -90,6 +140,70 @@ fn gleba_freshness_experiment() -> Result<()> {
                 );
             }
             _ => panic!("unknown pause {row}"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "runs a pickup and ejection matrix in Factorio"]
+fn recycler_pickup() -> Result<()> {
+    use crate::board::{dimensions, tiles, BULK};
+    for mirror in [false, true] {
+        let mut poses = vec![];
+        for d in 0..4 {
+            let body = tiles(P(0, 0), dimensions("recycler", d)).collect::<BTreeSet<_>>();
+            let drop = crate::recovery::ejection(P(0, 0), d, mirror);
+            for &p in &body {
+                for face in 0..4 {
+                    if body.contains(&p.step(face, 1)) {
+                        continue;
+                    }
+                    for (arm, reach) in [(BULK, 1), (crate::inserters::LONG, 2)] {
+                        let hand = p.step(face, reach);
+                        let target = hand.step(face, reach);
+                        for outlet in ["arm", "blocked", "chest", "full", "empty"] {
+                            if (hand == drop) != (outlet == "arm") {
+                                continue;
+                            }
+                            poses.push(json!({
+                            "direction":d, "mirror":mirror,"arm":arm, "facing":face ^ 2, "outlet":outlet,
+                            "x":hand.0,"y":hand.1,"tx":target.0,"ty":target.1,
+                            "dx":drop.0,"dy":drop.1,
+                        }));
+                        }
+                    }
+                }
+            }
+        }
+        let rows = Lab::new(if mirror {
+            "mirrored-pickup"
+        } else {
+            "recycler-pickup"
+        })?
+        .benchmark(
+            include_str!("lua/recycler_pickup.lua"),
+            &json!(poses),
+            2401,
+            true,
+        )?;
+        let rows = rows.as_array().ok_or("missing pickup records")?;
+        assert_eq!(rows.len(), poses.len());
+        assert_eq!(rows.len(), 372);
+        assert!(rows
+            .iter()
+            .any(|r| r["outlet"] == "empty" && r["on_ground"].as_u64() > Some(0)));
+        for row in rows {
+            assert!(row["finished"].as_u64().unwrap() > 0, "{row}");
+            // A concurrent pickup can take the first output before it spills.
+            if row["outlet"] != "empty" {
+                assert_eq!(row["on_ground"], 0, "{row}");
+            }
+            if row["outlet"] == "chest" {
+                assert!(row["by_drop"].as_u64().unwrap() > 0, "{row}");
+            } else {
+                assert!(row["by_arm"].as_u64().unwrap() > 0, "{row}");
+            }
         }
     }
     Ok(())
@@ -216,7 +330,7 @@ fn each_native_planet_has_private_production_counters() {
 #[test]
 fn ground_supply_can_share_the_edge_of_the_measured_power_grid() -> Result<()> {
     let mut config: Value =
-        serde_json::from_str(include_str!("../../examples/iron-smelting.json")).unwrap();
+        serde_json::from_str(include_str!("../../tests/fixtures/iron-turbo.json")).unwrap();
     config["attempts"] = json!(2);
     let mut layout: Value = serde_json::from_str(&crate::generate(&config.to_string())?).unwrap();
     layout["native"] = json!(true);
@@ -284,8 +398,8 @@ fn platform_routing_ignores_station_reservations() -> Result<()> {
     assert_eq!(spec.raw["sinks"].as_array().unwrap().len(), 2);
     assert!(supply::control([&spec.raw]).contains("c.environment.external_power"));
     let ground = Spec::build(&gear_factory(), "ground")?;
-    assert_eq!(ground.counts[crate::board::POWER], 1);
-    assert!(ground.raw["power"]["external"].is_null());
+    assert!(ground.counts.get(crate::board::POWER).is_none());
+    assert_eq!(ground.raw["power"]["external"]["name"], crate::board::POWER);
     assert!(!native(&ground.raw));
     assert!(supply::control([&ground.raw, &spec.raw]).contains("power source count"));
     Ok(())
@@ -456,6 +570,27 @@ fn pickup_samples_require_empty_hands_and_matching_time_bounds() {
 }
 
 #[test]
+fn inventory_pressure_bounds_include_both_stall_boundaries() {
+    let spec = json!({"storage":[{"center":[1.5,2.5],"open":2}]});
+    let mut case = json!({
+        "storage":[{"center":[1.5,2.5],"open":2,"peak":15,"peak_slots":2,
+            "before_stall":3,"at_release":10,"opening":7,"closing":1}],
+        "storage_pressure":{"peak":15,"samples":241,"before_stall":3,"at_release":10}
+    });
+    let w = Window { warmup: 3, seconds: 2, strict: false };
+    let check = |v: &Value| observations::storage(&spec, v, w, &[1, 2]);
+    check(&case).unwrap();
+    for (key, value) in [("samples", 240), ("peak", 11), ("peak", 16), ("at_release", 9)] {
+        let mut changed = case.clone();
+        changed["storage_pressure"][key] = json!(value);
+        assert!(check(&changed).is_err());
+    }
+    case["storage_pressure"] = Value::Null;
+    assert!(check(&case).is_err());
+    observations::storage(&spec, &case, w, &[]).unwrap();
+}
+
+#[test]
 fn invalid_probe_positions_and_overflows_are_rejected() {
     let mut s = sample("sample", "nauvis");
     let p = P(3, 4);
@@ -521,9 +656,10 @@ fn replay_distinguishes_shortfalls_from_changed_evidence() {
         "inputs":inputs,"outputs":outputs,"buffer_checks":[],"flows":{"iron-gear-wheel":{"produced":4}}});
     checks::inspect(&mut c, s, window, &cfg, &levels).unwrap();
     assert_eq!(c["errors"], json!([]));
+    let script = delivery::instrument(specs.iter().map(|v| &v.raw), &cfg.period);
     let mut report = json!({"seconds":2,"warmup":1,"warmup_policy":1,"strict":true,"copies":1,"levels":levels,
         "activity":false,"arm_activity":false,"surface_activity":false,"stall":[],
-        "passed":false,"strict_passed":false,"control_sha256":digest(CONTROL.as_bytes()),"cases":[c],
+        "passed":false,"strict_passed":false,"control_sha256":digest(script.as_bytes()),"cases":[c],
         "version":{"base":data().version,"flib":"0.17.2","EditorExtensions":"2.6.1","science-eda-lab":"0.1.0"},
         "dependencies":{"flib_0.17.2.zip":digest(&[]),"EditorExtensions_2.6.1.zip":digest(&[])}});
     assert_eq!(review(layouts, &report, &options).unwrap()["passed"], false);
@@ -600,27 +736,35 @@ fn propellants_are_withdrawn_from_both_networks() -> Result<()> {
 #[test]
 #[ignore = "runs continuous feed and drain intervals for every recycler link mode"]
 fn recovery_transfer_frontier() -> Result<()> {
-    let mut poses = Vec::new();
-    for mask in [[false, false], [false, true], [true, false], [true, true]] {
-        let pose = crate::recovery::pairs::catalog()
+    use crate::recovery::pairs::{catalog, Link};
+    for (job, arms) in [("recovery-frontier", false), ("recovery-arms", true)] {
+        let mut modes = BTreeSet::new();
+        let mut options = catalog()
             .iter()
-            .filter(|p| p.transfer.map(|d| d.is_some()) == mask)
-            .min_by_key(|p| (p.size.area(), p.size.1))
-            .unwrap();
-        poses.push(pose.report());
-    }
-    let lab = Lab::new("recovery-frontier")?;
-    let raw = lab.benchmark(
-        include_str!("lua/recovery_frontier.lua"),
-        &json!(poses),
-        21601,
-        true,
-    )?;
-    let rows = raw.as_array().ok_or("missing recovery samples")?;
-    assert_eq!(rows.len(), 4 * 2 * 7 * 6);
-    for row in rows {
-        assert!(row["120"]["taken"].as_u64() > Some(0), "{row}");
-        assert!(row["360"]["remaining"].is_u64(), "{row}");
+            .filter(|p| p.extracts() == arms)
+            .collect::<Vec<_>>();
+        options.sort_by_key(|p| (p.size.area(), p.size.1));
+        let poses = options
+            .into_iter()
+            .filter(|p| modes.insert((p.bins(), p.transfer.map(Link::pickup))))
+            .map(|p| p.report())
+            .collect::<Vec<_>>();
+        assert_eq!(poses.len(), if arms { 3 } else { 4 });
+        let raw = Lab::new(job)?.benchmark(
+            include_str!("lua/recovery_frontier.lua"),
+            &json!(poses),
+            21601,
+            true,
+        )?;
+        let rows = raw.as_array().ok_or("missing recovery samples")?;
+        assert_eq!(rows.len(), poses.len() * 2 * 7 * 6);
+        for row in rows {
+            assert!(row["120"]["taken"].as_u64() > Some(0), "{row}");
+            assert!(row["360"]["remaining"].is_u64(), "{row}");
+            if row["ab"] == "bin" || row["ba"] == "bin" {
+                assert_eq!(row["360"]["remaining"], 0, "{row}");
+            }
+        }
     }
     Ok(())
 }

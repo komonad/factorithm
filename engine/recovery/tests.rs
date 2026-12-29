@@ -2,18 +2,22 @@ use super::*;
 use crate::board::{E, N, S, W};
 
 #[test]
-fn drop_belt_matches_the_exposed_tunnel_mouth() {
+fn underground_both_mouths_accept_inventory_drops() {
     use crate::board::{BeltTier, Entity};
     for tier in BeltTier::ALL {
-        let belt = Entity::new(tier.ground, P(3, 3), S, json!({}));
-        assert!(belt_drop(&belt, W));
-        for (kind, d, accepts) in [
-            ("input", W, true),
-            ("input", S, false),
-            ("output", W, false),
-        ] {
-            let mouth = Entity::new(tier.underground, P(3, 3), d, json!({"type":kind}));
-            assert_eq!(belt_drop(&mouth, W), accepts);
+        for direction in 0..4 {
+            for mirror in [false, true] {
+                let machine=Entity::new(RECYCLER,P(1,-2),direction,json!({"mirror":mirror}));
+                let point=machine.ejection().unwrap();
+                for d in 0..4 {
+                    let belt=Entity::new(tier.ground,point.tile,d,json!({}));
+                    for end in ["input","output"] {
+                        let mouth=Entity::new(tier.underground,point.tile,d,json!({"type":end}));
+                        assert_eq!(point.on_belt(&mouth),point.on_belt(&belt));
+                        assert!(point.on_belt(&mouth).is_some());
+                    }
+                }
+            }
         }
     }
 }

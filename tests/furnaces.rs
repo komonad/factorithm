@@ -213,7 +213,7 @@ fn mixed_smelt_delivers_each_request_without_recipe_changes() {
 }
 
 fn line() -> Value {
-    serde_json::from_str(include_str!("../examples/iron-smelting.json")).unwrap()
+    serde_json::from_str(include_str!("fixtures/iron-turbo.json")).unwrap()
 }
 
 #[test]

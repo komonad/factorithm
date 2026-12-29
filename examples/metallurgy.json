@@ -1,7 +1,15 @@
 {
   "surface": "vulcanus",
-  "per_min": {"metallurgic-science-pack": 600},
-  "raw": ["tungsten-ore", "coal", "sulfuric-acid", "molten-iron", "molten-copper"],
+  "per_min": {
+    "metallurgic-science-pack": 600
+  },
+  "raw": [
+    "tungsten-ore",
+    "coal",
+    "sulfuric-acid",
+    "molten-iron",
+    "molten-copper"
+  ],
   "quality": {
     "machines": "normal",
     "beacons": "normal",
@@ -15,7 +23,6 @@
     "long-handed-inserter",
     "fast-inserter",
     "bulk-inserter",
-    "stack-inserter",
     "burner-inserter"
   ],
   "power": {
@@ -23,21 +30,63 @@
     "quality": "normal"
   },
   "belts": {
+    "allowed": [
+      "basic",
+      "fast",
+      "express"
+    ],
     "input": {
-      "stacked": true
+      "tier": "express",
+      "stacked": false
     },
     "output": {
-      "stacked": true
+      "tier": "basic",
+      "stacked": false
     }
   },
-  "levels": {"steel-plate": 0, "low-density-structure": 0, "processing-unit": 0, "plastic-bar": 0},
-  "constraints": {"minimum_input_belts": true},
+  "levels": {
+    "steel-plate": 0,
+    "low-density-structure": 0,
+    "processing-unit": 0,
+    "plastic-bar": 0,
+    "asteroid": 0,
+    "rocket-fuel": 0,
+    "rocket-part": 0,
+    "scrap-recycling": 0
+  },
+  "constraints": {
+    "minimum_input_belts": true
+  },
   "objective": "area",
-  "optimize": [{"area": 0.035}, "beacon_irregularity", "turns"],
+  "optimize": [
+    {
+      "area": 0.035
+    },
+    "pattern_score",
+    "wiring"
+  ],
   "seed": 49,
   "keep": 1,
   "attempts": 11,
   "period": 1,
   "warmup": 600,
-  "seconds": 600
+  "seconds": 600,
+  "inserter_capacity_level": 6,
+  "belt_stack_size": 1,
+  "modules": {
+    "productivity": {
+      "tier": 2
+    },
+    "speed": {
+      "tier": 2
+    },
+    "beacon": {
+      "tier": 2
+    }
+  },
+  "buildings": {
+    "carbon": "chemical-plant",
+    "tungsten-carbide": "assembling-machine-3",
+    "metallurgic-science-pack": "foundry"
+  }
 }

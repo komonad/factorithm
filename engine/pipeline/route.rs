@@ -4,11 +4,13 @@ use super::*;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 const FREE: u8 = 4;
+const HEADING: u8 = 5;
 const OTHER: u8 = 4;
 
 #[derive(Clone, Copy, Default)]
 struct Tile {
     blocked: bool,
+    displacement: u8,
     axes: u8,
     touch: u8,
     goal: [u8; 2],
@@ -30,6 +32,14 @@ pub(super) struct Step {
 }
 
 impl Step {
+    pub(super) fn surface(self) -> [P; 2] {
+        [self.start, self.end]
+    }
+
+    pub(super) fn length(self) -> i32 {
+        1 + self.start.distance(self.end)
+    }
+
     pub(super) fn place(self, b: &mut Board, name: &str) -> Answer<()> {
         if self.d == FREE {
             return b.pipe(self.end, name);
@@ -84,6 +94,81 @@ impl Field {
         supply: &Supply,
         pair: [P; 2],
     ) -> Self {
+        Self::build(
+            b,
+            lo,
+            hi,
+            parts,
+            &supply.protected,
+            &pair.into_iter().collect(),
+            false,
+        )
+    }
+
+    pub(super) fn reconnect(
+        b: &Board,
+        limits: (P, P),
+        parts: [&Points; 2],
+        protected: &Points,
+        removed: &Points,
+        max_length: i32,
+        ports: &[Vec<(P, u8)>; 2],
+    ) -> Option<Vec<Step>> {
+        let (lo, hi) = limits;
+        let mut m = Self::build(b, lo, hi, parts, protected, removed, true);
+        if parts[0].is_empty() {
+            let start = ports[0].first()?.0;
+            m.limits[0] = Bounds {
+                lo: start,
+                hi: start,
+            };
+        }
+        let mut taps = parts[0]
+            .iter()
+            .filter_map(|&p| {
+                let e = b.get(p)?;
+                let mut exits = [N, E, S, W].into_iter().filter(|&d| {
+                    let q = p.step(d, 1);
+                    parts[0].contains(&q) && b.get(q).is_some_and(|q| faces(q, d ^ 2))
+                });
+                let heading = if e.name == END {
+                    e.d
+                } else if let (Some(d), None) = (exits.next(), exits.next()) {
+                    HEADING + (d ^ 2)
+                } else {
+                    FREE
+                };
+                Some((p, heading))
+            })
+            .collect::<Vec<_>>();
+        for (side, open) in ports.iter().enumerate() {
+            for &(inside, d) in open {
+                let p = inside.step(d, 1);
+                let Some(i) = m.id(p) else {
+                    continue;
+                };
+                if b.get(p).is_some() || b.reserved.contains(&p) || b.heat_clearance.contains(&p) {
+                    continue;
+                }
+                m.tiles[i].blocked = false;
+                m.mark(inside, d, 1, side == 1);
+                if side == 0 {
+                    taps.push((inside, d));
+                }
+            }
+        }
+        m.search(taps, 0, Some(max_length))
+    }
+
+    fn build(
+        b: &Board,
+        lo: P,
+        hi: P,
+        parts: [&Points; 2],
+        protected: &Points,
+        removed: &Points,
+        same_network: bool,
+    ) -> Self {
         let mut m = Self {
             lo,
             hi,
@@ -91,15 +176,22 @@ impl Field {
             limits: parts.map(Bounds::of),
         };
         for &p in b.occ.keys() {
-            if !pair.contains(&p) {
+            if !removed.contains(&p) {
                 m.block(p)
             }
         }
-        for &p in b.reserved.iter().chain(&supply.protected) {
+        for &p in removed {
+            if b.get(p).is_some_and(|e| e.name == BEACON) {
+                if let Some(i) = m.id(p) {
+                    m.tiles[i].displacement = 12;
+                }
+            }
+        }
+        for &p in b.reserved.iter().chain(protected) {
             m.block(p)
         }
         for e in &b.entities {
-            if pair.contains(&e.pos) {
+            if removed.contains(&e.pos) {
                 continue;
             }
             let d = match e.name.as_str() {
@@ -118,12 +210,16 @@ impl Field {
             } else {
                 OTHER
             };
-            m.mark(e.pos, d, side, side != OTHER);
+            if same_network && side != OTHER {
+                m.mark(e.pos, d, 1, side == 2);
+            } else {
+                m.mark(e.pos, d, side, side != OTHER);
+            }
         }
         for t in b
             .tunnels
             .iter()
-            .filter(|t| t.layer == 3 && !pair.contains(&t.a))
+            .filter(|t| t.layer == 3 && !removed.contains(&t.a))
         {
             m.bore(t.a, t.b, t.d);
         }
@@ -174,24 +270,53 @@ impl Field {
     }
 
     pub(super) fn connect(&mut self, taps: &[P], side: usize) -> Option<Vec<Step>> {
+        self.search(taps.iter().map(|&p| (p, FREE)).collect(), side, None)
+    }
+
+    fn search(&mut self, taps: Vec<(P, u8)>, side: usize, limit: Option<i32>) -> Option<Vec<Step>> {
+        let mut path = self.steps(&taps, side, limit, false);
+        if path.is_none() {
+            path = self.steps(&taps, side, limit, true);
+        }
+        let path = path?;
+        for &step in &path {
+            if !self.place_step(step, side) {
+                return None;
+            }
+        }
+        Some(path)
+    }
+
+    fn steps(
+        &mut self,
+        taps: &[(P, u8)],
+        side: usize,
+        limit: Option<i32>,
+        adjacent: bool,
+    ) -> Option<Vec<Step>> {
         let mut queue = BinaryHeap::new();
-        let mut prev = vec![(i32::MAX, P(0, 0), FREE); self.tiles.len() * 5];
-        let key = |i: usize, d: u8| i * 5 + d as usize;
-        for &p in taps {
+        let stride = if limit.is_some() { 9 } else { 5 };
+        let mut prev = vec![(i32::MAX, P(0, 0), FREE); self.tiles.len() * stride];
+        let key = |i: usize, d: u8| i * stride + d as usize;
+        for &(p, exit) in taps {
             let i = self.id(p)?;
-            prev[key(i, FREE)] = (0, p, FREE);
+            prev[key(i, exit)] = (0, p, exit);
             self.limits[side] = self.limits[side].with(p);
-            queue.push(Reverse((0, p, FREE)));
+            queue.push(Reverse((0, p, exit)));
         }
         let within = |p| self.limits[side].with(p).extent() <= LIMIT;
+        let reach = crate::catalog::data().pipe_reach;
         let mut budget = 20000usize;
         while let Some(Reverse((cost, p, exit))) = queue.pop() {
+            if limit.is_some_and(|max| cost >= max * 12 + 96) {
+                break;
+            }
             let i = self.id(p)?;
             if prev[key(i, exit)].0 < cost {
                 continue;
             }
             let goal = self.tiles[i].goal[side];
-            if goal != 0 && (exit == FREE || goal & (1 << exit) != 0) {
+            if goal != 0 && (exit >= FREE || goal & (1 << exit) != 0) {
                 let mut path = Vec::new();
                 let (mut q, mut d) = (p, exit);
                 loop {
@@ -200,13 +325,10 @@ impl Field {
                         break;
                     }
                     let step = Step {
-                        start: if d == FREE { q } else { a.step(d, 1) },
+                        start: if d >= FREE { q } else { a.step(d, 1) },
                         end: q,
-                        d,
+                        d: d.min(FREE),
                     };
-                    if !self.place_step(step, side) {
-                        return None;
-                    }
                     path.push(step);
                     (q, d) = (a, old);
                 }
@@ -221,30 +343,56 @@ impl Field {
                 }
             };
             for d in [N, E, S, W] {
-                if exit != FREE && d != exit {
+                if exit < FREE && d != exit {
                     continue;
                 }
+                // An immediate reversal would place two mouths or pipes on
+                // the same tile and invalidate the entire reconstructed path.
+                if cost > 0 && exit >= HEADING && exit - HEADING == (d ^ 2) {
+                    continue;
+                }
+                let bend = if exit >= HEADING && exit - HEADING != d {
+                    24
+                } else {
+                    0
+                };
                 let a = p.step(d, 1);
                 let Some(j) = self.id(a) else { continue };
                 let t = self.tiles[j];
                 if t.blocked || !within(a) {
                     continue;
                 }
+                let bend = bend + i32::from(t.displacement);
                 if t.touch & !(1 << side) == 0 {
-                    visit(a, j, FREE, 2)
+                    if limit.is_some() {
+                        let turns = t.goal[side] != 0 && t.goal[side] & (1 << d) == 0;
+                        visit(a, j, HEADING + d, 12 + bend + 24 * i32::from(turns));
+                    } else {
+                        visit(a, j, FREE, 2)
+                    }
                 }
                 let axis = 1 << (d % 2);
                 if t.axes & axis != 0 {
                     continue;
                 }
-                for n in 1..=10 {
+                for n in 1..=reach {
                     let q = a.step(d, n);
                     let Some(m) = self.id(q) else { break };
                     if self.tiles[m].axes & axis != 0 || !within(q) {
                         break;
                     }
-                    if n >= 2 && !self.tiles[m].blocked {
-                        visit(q, m, d, 6 + n / 4);
+                    let isolate = adjacent && (t.touch | self.tiles[m].touch) & !(1 << side) != 0;
+                    if (n >= 2 || isolate) && !self.tiles[m].blocked {
+                        visit(
+                            q,
+                            m,
+                            d,
+                            if limit.is_some() {
+                                10 * (n + 1) + 12 + bend + i32::from(self.tiles[m].displacement)
+                            } else {
+                                6 + n / 4
+                            },
+                        );
                     }
                 }
             }

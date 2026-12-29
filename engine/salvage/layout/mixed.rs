@@ -19,7 +19,7 @@ fn expose(
     let requested = probing || ids.iter().any(|&id| id >= forms::RECOVERY);
     let proto = (requested && !job.floor.contains_key("recovery_links")).then(|| graph.clone());
     plant.expose(graph, placed)?;
-    if probing {
+    if probing || ids.iter().copied().any(forms::local) {
         forms::shared(graph, job, placed);
     }
     let Some(proto) = proto else { return Ok(()) };
@@ -43,8 +43,9 @@ fn expose(
             orient(block, &base, 0);
         }
     }
-    for (index, mode) in ["shallow", "narrow", "return"].into_iter().enumerate() {
-        let code = forms::RECOVERY + index as u8;
+    for (index, mode) in ["shallow", "narrow", "return", "pickup"].into_iter().enumerate() {
+        let pickup=mode=="pickup";
+        let code = if pickup { forms::RECOVERY_PICKUP } else { forms::RECOVERY + index as u8 };
         let start = offset_form + 3 * (index as u8 + 1);
         if !probing && !ids.contains(&code) && !(start..start + 3).any(|i| ids.contains(&i)) {
             continue;

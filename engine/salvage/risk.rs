@@ -14,7 +14,7 @@ pub(super) struct Yield {
 }
 
 impl Yield {
-    fn per_craft(op: &Process, item: &str) -> Self {
+    pub(super) fn per_craft(op: &Process, item: &str) -> Self {
         let recipe = &data().recipes[&op.recipe];
         let p = scalar(&recipe.chance(item));
         let f = recipe
@@ -38,6 +38,16 @@ impl Yield {
         }
     }
 
+    /// Solve mean * n - 2 * sqrt(variance * n) >= demand for n.
+    /// The finite-window reserve is a sizing estimate, not a guarantee.
+    fn required(self, demand: f64) -> f64 {
+        if self.mean <= EPS {
+            return f64::INFINITY;
+        }
+        let root = (self.variance.sqrt() + (self.variance + self.mean * demand).sqrt()) / self.mean;
+        root * root
+    }
+
     fn through(self, child: Self) -> Self {
         Self {
             mean: self.mean * child.mean,
@@ -51,6 +61,21 @@ impl Yield {
 }
 
 impl Network<'_> {
+    pub(in crate::salvage) fn reserve_fraction(&self, seconds: u64) -> f64 {
+        let horizon = seconds.max(1) as f64;
+        let nominal = self.root.runs_s * horizon;
+        let required = self
+            .direct
+            .iter()
+            .map(|k| Yield::per_craft(self.root, k).required(self.factory.inputs_s[k] * horizon))
+            .fold(nominal, f64::max);
+        if nominal > EPS && required.is_finite() {
+            (required / nominal - 1.).max(0.)
+        } else {
+            0.
+        }
+    }
+
     pub(super) fn margins<'a>(
         &'a self,
         feed: &str,
@@ -98,6 +123,25 @@ impl Network<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_reserve_accounts_for_measurement_duration_and_yield_variance() {
+        let draw = Yield {
+            mean: 0.011,
+            variance: 0.01089,
+        };
+        let (mean, sd) = draw.span(draw.required(4400.));
+        assert!((mean - 2. * sd - 4400.).abs() < EPS);
+        assert!(draw.required(4400.) < 2. * draw.required(2200.));
+        assert_eq!(
+            Yield {
+                mean: 2.,
+                variance: 0.
+            }
+            .required(18.),
+            9.
+        );
+    }
+
     #[test]
     fn random_count_at_both_stages_compounds_the_variance() {
         let inlet = Yield {

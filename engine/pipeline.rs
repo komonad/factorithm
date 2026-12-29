@@ -12,7 +12,13 @@ pub(crate) const GAME_LIMIT: i32 = 320;
 const _: () = assert!(LIMIT <= GAME_LIMIT);
 
 mod bank;
+mod taps;
+pub(crate) use taps::dock;
+mod release;
+pub(crate) use release::{disconnect,parallel};
 mod route;
+mod shorten;
+pub(crate) use shorten::{bypasses,economical,shorten};
 #[cfg(test)]
 mod tests;
 
@@ -42,12 +48,42 @@ impl Bounds {
     }
 }
 
-fn faces(e: &Entity, d: u8) -> bool {
+pub(crate) fn faces(e: &Entity, d: u8) -> bool {
     matches!(e.name.as_str(), "pipe" | FLUID) || (e.name == END && e.d == d)
 }
 
 struct Graph {
     edges: BTreeMap<P, Vec<P>>,
+    bridges: Points,
+    ports: Vec<Port>,
+    bodies: Vec<(P, Bounds)>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Port {
+    tap: P,
+    pub inside: P,
+    pub direction: u8,
+    pub fluid: String,
+}
+
+pub(crate) struct Header {
+    pub taps: Vec<P>,
+    pub ports: Vec<Port>,
+}
+
+fn has_shared_box(e: &Entity) -> bool {
+    if e.recipe.is_empty() { return false; }
+    let db = crate::catalog::data();
+    db.machines.get(&e.name).is_some_and(|m| m.bidirectional_ports.len() >= 2)
+        && db.recipes.get(&e.recipe)
+            .is_some_and(|r| r.shared_sockets.contains_key(&e.name))
+}
+
+fn contacts(b: &Board, c: &crate::geometry::Circuit) -> Points {
+    c.mouths.iter().filter_map(|m| {
+        b.get(m.tile).filter(|e| faces(e, m.direction ^ 2)).map(|_| m.tile)
+    }).collect()
 }
 
 impl Graph {
@@ -68,8 +104,9 @@ impl Graph {
             edges.insert(p, next);
         }
         let mut paired = Points::new();
+        let reach = crate::catalog::data().pipe_reach;
         for t in b.tunnels.iter().filter(|t| t.layer == 3) {
-            if !(1..=10).contains(&t.a.distance(t.b))
+            if !(1..=reach).contains(&t.a.distance(t.b))
                 || t.a.step(t.d, t.a.distance(t.b)) != t.b
                 || t.inside().any(|q| {
                     b.get(q)
@@ -91,7 +128,49 @@ impl Graph {
         {
             return Err(format!("地下管道缺少配对 {:?}", e.pos));
         }
-        Ok(Self { edges })
+        // Bidirectional contacts of one box share a fluid segment. A
+        // buried mouth only connects through its exposed surface face.
+        let mut bridges = Points::new();
+        let mut bodies = Vec::new();
+        let mut ports = Vec::new();
+        let mut unique = BTreeMap::new();
+        let multi = b.entities.iter().filter(|e| has_shared_box(e));
+        for circuit in crate::geometry::circuits(multi)? {
+            for m in &circuit.mouths {
+                *unique.entry(m.tile).or_insert(0) += 1;
+            }
+            if !circuit.relays() { continue; }
+            let mut circuit = circuit;
+            circuit.mouths.retain(|m| m.bidirectional);
+            let taps = contacts(b, &circuit);
+            if let Some(&first) = taps.first() {
+                if circuit.machines.len()>1 {
+                    let extent=circuit.machines.iter().fold(Bounds{lo:first,hi:first},|bounds,&p|bounds.with(p));
+                    bodies.push((first,extent));
+                }
+                for m in &circuit.mouths {
+                    if b.get(m.tile).is_none() && !b.reserved.contains(&m.tile)
+                        && !b.heat_clearance.contains(&m.tile)
+                        && b.openings.get(&m.tile).is_some_and(|k| k == &circuit.fluid) {
+                        ports.push(Port {
+                            tap: first,
+                            inside: m.inside(),
+                            direction: m.direction,
+                            fluid: circuit.fluid.clone(),
+                        });
+                    }
+                }
+                for &other in taps.iter().skip(1) {
+                    bridges.extend([first, other]);
+                    if !edges[&first].contains(&other) {
+                        edges.get_mut(&first).unwrap().push(other);
+                        edges.get_mut(&other).unwrap().push(first);
+                    }
+                }
+            }
+        }
+        ports.retain(|p| unique[&p.inside.step(p.direction, 1)] == 1);
+        Ok(Self { edges, bridges, ports, bodies })
     }
 
     fn flood(&self, root: P, skip: &[P]) -> Points {
@@ -105,6 +184,15 @@ impl Graph {
         visited
     }
 
+    // An end-fed chain can extend beyond its only external pipe.
+    fn bounds(&self,nodes:&Points)->Bounds {
+        let mut result=Bounds::of(nodes);
+        for &(tap,span) in &self.bodies {
+            if nodes.contains(&tap) {result=result.with(span.lo).with(span.hi);}
+        }
+        result
+    }
+
     fn over(&self, limit: i32) -> Vec<Points> {
         let mut visited = Points::new();
         let mut result = Vec::new();
@@ -114,7 +202,7 @@ impl Graph {
             }
             let group = self.flood(p, &[]);
             visited.extend(&group);
-            if Bounds::of(&group).extent() > limit {
+            if self.bounds(&group).extent() > limit {
                 result.push(group);
             }
         }
@@ -122,9 +210,32 @@ impl Graph {
     }
 }
 
+/// Ordinary pipes connected by a fixed header are interchangeable taps.
+/// An underground mouth exposes one face and cannot serve as a junction.
+pub(crate) fn headers(b: &Board) -> Answer<Vec<Header>> {
+    let mut groups = vec![];
+    if b.tunnels.iter().any(|t| t.layer == 3) || b.entities.iter().any(has_shared_box) {
+        let graph = Graph::read(b)?;
+        for nodes in graph.over(0) {
+            let ports = graph.ports.iter().filter(|p| nodes.contains(&p.tap))
+                .cloned().collect::<Vec<_>>();
+            if ports.is_empty() && nodes.is_disjoint(&graph.bridges)
+                && !nodes.iter().any(|&p| b.get(p).is_some_and(|e| e.name == END)) {
+                continue;
+            }
+            let taps = nodes.into_iter().filter(|&p| b.get(p).is_some_and(|e| e.name != END)).collect::<Vec<_>>();
+            if !taps.is_empty() && taps.len() + ports.len() > 1 {
+                groups.push(Header { taps, ports });
+            }
+        }
+    }
+    Ok(groups)
+}
+
 pub(crate) fn check(b: &Board, limit: i32) -> Answer<()> {
-    if let Some(nodes) = Graph::read(b)?.over(limit).first() {
-        let Bounds { lo, hi } = Bounds::of(nodes);
+    let graph=Graph::read(b)?;
+    if let Some(nodes) = graph.over(limit).first() {
+        let Bounds { lo, hi } = graph.bounds(nodes);
         return Err(format!("流体管网超出 {limit} 格范围 {lo:?} 至 {hi:?}"));
     }
     Ok(())
@@ -168,18 +279,16 @@ impl Supply {
             if e.name == "pump" || e.name.ends_with("-valve") || e.name == "storage-tank" {
                 protected.extend(e.contact());
             }
-            if e.recipe.is_empty() {
-                continue;
+        }
+        for c in crate::geometry::circuits(&b.entities)? {
+            protected.extend(c.mouths.iter().map(|m| m.tile));
+            let Some(&p) = contacts(b, &c).intersection(nodes).next() else { continue };
+            if !c.inlet || c.fluid != name {
+                return Err(format!("管网 {name} 中存在反向或异种流体接口 {p:?}"));
             }
-            for s in e.sockets()? {
-                let p = e.pos + P(s.dx, s.dy);
-                protected.insert(p);
-                if !nodes.contains(&p) || !faces(b.get(p).unwrap(), (s.direction + 2) % 4) {
-                    continue;
-                }
-                if !s.inlet || s.fluid != name {
-                    return Err(format!("管网 {name} 中存在反向或异种流体接口 {p:?}"));
-                }
+            // A series of directly touching boxes may have a single external tap.
+            for center in c.machines {
+                let e = b.get(center).ok_or("管网缺少用液设备")?;
                 let op = plan
                     .processes
                     .iter()
@@ -250,13 +359,13 @@ fn cutsets(b: &Board, g: &Graph, nodes: &Points, supply: &Supply, bank: bool) ->
                 continue;
             };
             let head = g.flood(root, &[a, z]);
-            if Bounds::of(&head).extent() > LIMIT || !supply.feeds.is_subset(&head) {
+            if g.bounds(&head).extent() > LIMIT || !supply.feeds.is_subset(&head) {
                 continue;
             }
             let mut downstream = nodes.difference(&head).copied().collect::<Points>();
             downstream.remove(&a);
             downstream.remove(&z);
-            if downstream.is_empty() || Bounds::of(&downstream).extent() > LIMIT {
+            if downstream.is_empty() || g.bounds(&downstream).extent() > LIMIT {
                 continue;
             }
             let flow = supply.flow(&downstream);

@@ -130,13 +130,10 @@ impl Survey<'_> {
                     let Some(hand) = b.get(q.step(side, reach)) else {
                         continue;
                     };
-                    if !hand.name.ends_with("inserter")
-                        || (hand.name == crate::inserters::LONG) != (reach == 2)
-                        || hand.d % 2 != side % 2
-                    {
-                        continue;
-                    }
-                    if hand.d == side || side % 2 == d % 2 || toward.is_some_and(|v| side != v) {
+                    let Some(stroke)=hand.stroke() else{continue;};
+                    if stroke.drop.tile==q {return None;}
+                    if stroke.pickup.tile!=q {continue;}
+                    if side % 2 == d % 2 || toward.is_some_and(|v| side != v) {
                         return None;
                     }
                     toward = Some(side);

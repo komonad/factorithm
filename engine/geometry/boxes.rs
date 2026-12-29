@@ -8,6 +8,7 @@ pub(crate) struct Mouth {
     pub tile: P,
     pub direction: u8,
     pub primary: bool,
+    pub bidirectional: bool,
 }
 
 impl Mouth {
@@ -25,9 +26,22 @@ pub(crate) struct Circuit {
     pub shared: bool,
 }
 
-/// Mouths of one fluid box share pressure. Two neighboring boxes join only
-/// at reciprocal faces. Merely sharing a fluid or touching footprints cannot
-/// make the connection.
+impl Circuit {
+    /// Several one-way intakes can feed the same process while their
+    /// external pipe networks remain independent.
+    pub fn relays(&self) -> bool {
+        self.shared
+            && self
+                .mouths
+                .iter()
+                .filter(|m| m.bidirectional)
+                .nth(1)
+                .is_some()
+    }
+}
+
+/// Only reciprocal bidirectional mouths can extend a supply through
+/// adjacent machines. Other openings remain available as individual taps.
 pub(crate) fn circuits<'a>(machines: impl IntoIterator<Item = &'a Entity>) -> Answer<Vec<Circuit>> {
     let mut boxes = Vec::<Circuit>::new();
     let mut sites = BTreeMap::new();
@@ -50,10 +64,13 @@ pub(crate) fn circuits<'a>(machines: impl IntoIterator<Item = &'a Entity>) -> An
                 tile: e.pos + P(s.dx, s.dy),
                 direction: s.direction,
                 primary: s.primary,
+                bidirectional: s.bidirectional,
             };
             boxes[i].shared |= !s.primary;
             boxes[i].mouths.push(mouth);
-            sites.insert((mouth.inside(), mouth.direction), i);
+            if mouth.bidirectional {
+                sites.insert((mouth.inside(), mouth.direction), i);
+            }
         }
     }
 
@@ -81,7 +98,10 @@ pub(crate) fn circuits<'a>(machines: impl IntoIterator<Item = &'a Entity>) -> An
             let current = &boxes[id];
             group.machines.push(current.machines[0]);
             for &m in &current.mouths {
-                if let Some(&j) = sites.get(&(m.tile, m.direction ^ 2)) {
+                if let Some(&j) = sites
+                    .get(&(m.tile, m.direction ^ 2))
+                    .filter(|_| m.bidirectional)
+                {
                     let other = &boxes[j];
                     if other.shared && other.fluid == current.fluid && other.inlet == current.inlet
                     {

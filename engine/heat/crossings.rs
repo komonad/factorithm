@@ -184,14 +184,10 @@ impl Crossings {
             {
                 fixed.insert(e.pos);
             }
-            if e.name.ends_with("inserter") {
-                let n = if e.name == "long-handed-inserter" {
-                    2
-                } else {
-                    1
-                };
-                hands.extend([e.pos.step(e.d, n), e.pos.step(e.d, -n)]);
+            if let Some(stroke)=e.stroke(){
+                hands.extend([stroke.pickup.tile,stroke.drop.tile]);
             }
+            if let Some(point)=e.ejection(){hands.insert(point.tile);}
         }
         let mut holes = BTreeSet::new();
         if expose {

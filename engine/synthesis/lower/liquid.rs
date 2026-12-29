@@ -1,5 +1,5 @@
 //! A line of fluid processors shares a discharge header. Each input keeps
-//! its own primary socket and any overflow valve required by the recipe graph.
+//! its primary socket and the sensor for any surplus-controlled process.
 use super::*;
 
 pub(super) fn bank(plan: &Plan, step: usize, n: usize, variant: usize) -> Option<Block> {

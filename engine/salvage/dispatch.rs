@@ -3,7 +3,7 @@
 use crate::{board::Board, catalog::Rates};
 use serde_json::{json, Value};
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct Dispatch {
     pub runs_s: f64,
     pub fresh_s: Rates,
@@ -15,7 +15,7 @@ pub(crate) struct Dispatch {
     pub capacity_s: f64,
 }
 
-#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct Intake {
     pub feed_s: f64,
     pub peak_s: f64,
@@ -23,17 +23,27 @@ pub(crate) struct Intake {
     pub arms: i32,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(untagged)]
 pub(crate) enum Role {
     Assembly(Dispatch),
     Intake(Intake),
+    Outlet { capacity_s: f64, outputs_s: Rates },
+    Rail {
+        rail: usize,
+        order: usize,
+        inlet_s: f64,
+        arm_limit_s: f64,
+        installed: usize,
+        capacity_s: f64,
+    },
     Tap {
         item: String,
         kind: &'static str,
         arrivals_s: f64,
         draw_s: f64,
         capture_s: f64,
+        hands: i32,
     },
 }
 
@@ -88,6 +98,8 @@ pub(crate) fn manifest<'a>(
     let mut stages = Vec::new();
     let mut taps = Vec::new();
     let mut intakes = Vec::new();
+    let mut outlets = Vec::new();
+    let mut rails=Vec::new();
     let mut fixed = 0;
     let mut mixed = 0;
     let mut counts = crate::catalog::Map::<usize>::new();
@@ -116,6 +128,16 @@ pub(crate) fn manifest<'a>(
                 place(row, &mut stages);
             }
             Some(Role::Intake(load)) => place(json!(load), &mut intakes),
+            Some(rail @ Role::Rail { .. }) => {
+                *counts.entry(e.recipe.clone()).or_default() += 1;
+                place(json!(rail), &mut rails);
+            }
+            Some(outlet @ Role::Outlet { .. }) => {
+                *counts.entry(e.recipe.clone()).or_default() += 1;
+                let mut row = json!(outlet);
+                row["recipe"] = json!(e.recipe);
+                place(row, &mut outlets);
+            }
             Some(tap @ Role::Tap { .. }) => place(json!(tap), &mut taps),
             None if !e.recipe.is_empty() => *counts.entry(e.recipe.clone()).or_default() += 1,
             None => (),
@@ -127,6 +149,10 @@ pub(crate) fn manifest<'a>(
         "manufacturing":stages,"fixed_recyclers":fixed,"mixed_recyclers":mixed,
         "machine_count":machines,"process_counts":counts,"balance":balance
     });
+    if !rails.is_empty(){result["rails"]=json!(rails);}
+    if !outlets.is_empty() {
+        result["outlets"] = json!(outlets);
+    }
     if !intakes.is_empty() {
         result["intakes"] = json!(intakes);
     }

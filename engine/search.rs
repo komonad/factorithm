@@ -8,23 +8,35 @@ use crate::{cell, fabric, floor, heat, plan, power, report};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+mod assembly;
 mod effort;
 mod limits;
 mod lines;
+mod neighborhood;
+mod transport;
 mod parallel;
+mod population;
+use population::Branch;
 mod reopen;
 #[cfg(not(target_arch = "wasm32"))]
-pub use reopen::study::survey;
+pub use reopen::study::{survey, survey_grid};
 mod round;
+#[cfg(not(target_arch = "wasm32"))]
+mod sweep;
+#[cfg(not(target_arch = "wasm32"))]
+pub use sweep::sweep;
 mod schedule;
 mod selection;
-use selection::{ranking, select_metrics, supply_deficit};
+use selection::{ranking, supply_deficit};
+pub(crate) use selection::select_metrics;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod study;
 pub(crate) use schedule::branch_index;
 mod telemetry;
 #[cfg(not(target_arch = "wasm32"))]
 mod verification;
+#[cfg(not(target_arch = "wasm32"))]
+pub use verification::portfolio;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use parallel::Queue;
 
@@ -151,6 +163,9 @@ fn build_variants(
         };
     }
     let result = crate::inserters::dispatch(job, plan, || {
+        if job.floor.contains_key("parallel_rows") {
+            return crate::synthesis::parallel::build(job,plan,variant(job,trial)?);
+        }
         if matches!(plan.processes.as_slice(), [op] if op.recipe==crate::catalyst::RECIPE) {
             return crate::catalyst::build(job, plan, variant(job, trial)?);
         }
@@ -166,6 +181,8 @@ fn build_variants(
                 crate::placement::explore::guided(job, &demand, trial)?;
             let joint = !data().heating.contains(&plan.surface);
             complete(&settings, plan, trial, graph, placement, joint)
+        } else if job.recycle_overflow && plan.recycle_s.is_empty() && crate::synthesis::composed(job) {
+            compact(job, plan, variant(job,trial)?)
         } else if job.recycle_overflow {
             crate::salvage::synthesize(job, plan, variant(job, trial)?)
         } else if crate::placement::regions::use_regions(job, plan, trial) {
@@ -185,6 +202,7 @@ fn align_rows(job: &Job, plan: &Plan, result: &mut Candidate) {
             let metrics = report::estimate(&aligned, job, plan, &result.heating);
             let before = &result.metrics;
             if metrics["beacon_stagger"].as_u64() < before["beacon_stagger"].as_u64()
+                && metrics["beacon_periodic_links"].as_u64() >= before["beacon_periodic_links"].as_u64()
                 && metrics["beacon_run_score"].as_u64() >= before["beacon_run_score"].as_u64()
                 && metrics["beacon_irregularity"].as_i64() <= before["beacon_irregularity"].as_i64()
                 && metrics["beacon_joins"].as_u64() >= before["beacon_joins"].as_u64()
@@ -196,7 +214,8 @@ fn align_rows(job: &Job, plan: &Plan, result: &mut Candidate) {
         }
     }
 }
-fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> {
+pub(crate) fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> {
+    let changes=["isolated_pickups","separated_feeds","parallel","transposed_pairs"].map(|k|(k,result.metrics.get(k).cloned()));
     align_rows(job, plan, &mut result);
     if !job.beacon_passes.is_empty() {
         for &radius in &job.beacon_passes {
@@ -207,12 +226,27 @@ fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> 
             result.replay["beacon_passes"] = json!(job.beacon_passes);
         }
     }
-    if plan.belts != Default::default() {
-        plan.belts.install(&mut result.b, plan)?;
+    let heated=data().heating.contains(&plan.surface);
+    if plan.belts != Default::default() || heated {
+        if plan.belts != Default::default() {
+            plan.belts.install(&mut result.b, plan)?;
+        }
+        // Underground tiers have different heat demand. The temperature
+        // controller depends on the installed equipment and actual pipe tree.
+        if heated {
+            heat::extend_ports(&mut result.b)?;
+            result.heating = if result.heating["self_fueled"] == true {
+                heat::self_fueled::finish(&mut result.b)?
+            } else {
+                heat::finish(&mut result.b)?
+            };
+        }
         result.metrics = report::estimate(&result.b, job, plan, &result.heating);
     }
-    if job.placement == plan::PlacementMode::Adaptive
-        && job.discharge == "adaptive"
+    for (key,count) in changes {
+        if let Some(n)=count {result.metrics[key]=n;}
+    }
+    if job.discharge == "adaptive"
         && job.layout_search.is_empty()
         && !job.recycle_overflow
         && plan.recycle_s.is_empty()
@@ -225,6 +259,17 @@ fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> 
         if count != 0 {
             result.metrics["staggered_discharges"] = json!(count);
         }
+    }
+    if job.placement == plan::PlacementMode::Adaptive
+        && job.discharge == "adaptive"
+        && job.layout_search.is_empty()
+        && !job.recycle_overflow
+        && plan.recycle_s.is_empty()
+        && plan.fluid_void_s.is_empty()
+        && !data().heating.contains(&plan.surface)
+        && !data().lightning.contains_key(&plan.surface)
+        && !job.platform()
+    {
         if let Some((fraction, changes)) = crate::inserters::supply(plan, || {
             Ok(crate::placement::adaptive::supply::assess(
                 &mut result.b,
@@ -269,7 +314,180 @@ fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<Candidate> 
     }
     result.b.check_belt_spans()?;
     crate::pipeline::check(&result.b, crate::pipeline::LIMIT)?;
+    if job.joint_compaction.unwrap_or_else(||job.envelope() || job.design.get("dense").is_some_and(|v|v==true)
+        || job.recycle_overflow && job.placement==plan::PlacementMode::Adaptive && job.floor.contains_key("assignment")) {
+        crate::inserters::dispatch(job,plan,||{
+            crate::placement::envelope::refine(job,plan,&mut result);
+            if job.joint_compaction==Some(true){
+                crate::placement::envelope::movable(job,plan,&mut result);
+            }
+            Ok(())
+        })?;
+    }
+    if job.recycle_overflow && job.expected && job.beacons {
+        crate::inserters::dispatch(job,plan,||{
+            crate::salvage::catch_up(job,plan,&mut result)?;
+            if crate::salvage::boost(job,plan,&mut result.b)?>0 {
+                let size=result.b.bounds().1;
+                power::extend_lightning(&mut result.b,size,job,&plan.surface)?;
+                let mut physical=report::estimate(&result.b,job,plan,&result.heating);
+                if let (Some(row),Some(values))=(result.metrics.as_object_mut(),physical.as_object_mut()){
+                    row.append(values);
+                }
+            }
+            Ok(())
+        })?;
+    }
     Ok(result)
+}
+
+fn contract_output(result:&mut Candidate,job:&Job,plan:&Plan)->bool{
+    let Some(b)=fabric::access::contract(&result.b)else{return false;};
+    adopt_cut(result,job,plan,b,false)
+}
+
+fn adopt_cut(result:&mut Candidate,job:&Job,plan:&Plan,b:crate::board::Board,grid:bool)->bool{
+    let mut next=Candidate{b,..result.clone()};
+    let mut physical=report::estimate(&next.b,job,plan,&next.heating);
+    if let (Some(row),Some(values))=(next.metrics.as_object_mut(),physical.as_object_mut()){
+        row.append(values);
+    }
+    if grid {
+        power::refine(&mut next,job,plan);
+    }
+    if next.metrics["area"].as_i64()<result.metrics["area"].as_i64()
+        && (next.check(job,plan).is_ok() || result.check(job,plan).is_err()) {
+        *result=next;
+        return true;
+    }
+    false
+}
+
+/// A relay can prevent a boundary cut. Moving that relay can expose a
+/// shorter row of meters without moving any machine.
+fn services(result: &mut Candidate, job: &Job, plan: &Plan) {
+    // Neighbourhoods can vary route prices locally. Reconnecting a cut strip
+    // uses the outer search prices even when replaying a single proposal.
+    let mut outer;
+    let job = if let Some(prices) = &job.service_allocation {
+        outer = job.clone();
+        outer.allocation.clone_from(prices);
+        &outer
+    } else {
+        job
+    };
+    job.inserters.scope(|| {
+        job.quality.build(job.modules, || {
+            if data().lightning.contains_key(&plan.surface) {
+                // Routing and power edits can move entities out of rod range.
+                // Keep the covered placement if no spare powered pad remains.
+                let mut next = result.clone();
+                finish_services(&mut next, job, plan);
+                let count = next.b.entities.len();
+                let size = next.b.bounds().1;
+                if power::extend_lightning(&mut next.b, size, job, &plan.surface).is_ok() {
+                    if count != next.b.entities.len() {
+                        let mut physical = report::estimate(&next.b, job, plan, &next.heating);
+                        if let (Some(row), Some(values)) =
+                            (next.metrics.as_object_mut(), physical.as_object_mut())
+                        {
+                            row.append(values);
+                        }
+                    }
+                    *result = next;
+                }
+            } else {
+                finish_services(result, job, plan);
+            }
+        })
+    });
+}
+
+fn finish_services(result:&mut Candidate,job:&Job,plan:&Plan) {
+    let contract=!job.platform() && !data().heating.contains(&plan.surface)
+        && !data().lightning.contains_key(&plan.surface);
+    if contract {
+        crate::placement::envelope::compress(job,plan,result);
+        contract_output(result,job,plan);
+    }
+    power::refine(result,job,plan);
+    if contract {
+        contract_output(result,job,plan);
+        if let Some(board)=fabric::access::contract_grid(&result.b,job,&plan.surface){
+            adopt_cut(result,job,plan,board,true);
+        }
+    }
+    transport::shorten(result, job, plan);
+    let _ = crate::inserters::dispatch(job, plan, || {
+        transport::bypass(result, job, plan);
+        Ok(())
+    });
+    if crate::inserters::size_short(&mut result.b,job,plan)>0 {
+        let mut physical = report::estimate(&result.b,job,plan,&result.heating);
+        if let (Some(row),Some(values))=(result.metrics.as_object_mut(),physical.as_object_mut()){
+            row.append(values);
+        }
+    }
+    check_transport(&mut result.b, &mut result.metrics, job, plan, &result.heating);
+    if job.beacons && !job.platform() && job.beacon_passes.is_empty() && !data().heating.contains(&plan.surface) {
+        let mut aligned=result.b.clone();
+        if let Some(moves)=crate::normalize::patterns::harmonize(&mut aligned){
+            let mut physical=report::estimate(&aligned,job,plan,&result.heating);
+            if physical["beacon_periodic_links"].as_u64()>=result.metrics["beacon_periodic_links"].as_u64() && ["area","manhattan_hull","routing_tiles","construction_missing"].iter().all(|&k|
+                physical[k].as_i64()<=result.metrics[k].as_i64()){
+                let mut candidate=Candidate{b:aligned,..result.clone()};
+                if let (Some(row),Some(extra))=(candidate.metrics.as_object_mut(),physical.as_object_mut()){
+                    row.append(extra);
+                }
+                candidate.metrics["beacon_patterns"]=moves;
+                if candidate.check(job,plan).is_ok(){*result=candidate;}
+            }
+        }
+    }
+    transport::delay_merges(result,job,plan);
+    if job.joint_compaction.unwrap_or(job.placement == plan::PlacementMode::Adaptive
+        || job.recycle_overflow || job.envelope() || job.objective == "area")
+    {
+        let _ = crate::inserters::dispatch(job, plan, || {
+            crate::placement::envelope::polish(job, plan, result);
+            Ok(())
+        });
+    }
+    if contract && job.grid_alignment()=="free" && !job.platform(){
+        power::refine(result,job,plan);
+    }
+    power::mixed::refine(result, job, plan);
+    if result.metrics.get("connected_supply").is_some()
+        || result.replay["design"]["assembly"].is_array() || job.design.contains_key("assembly") {
+        let bound=crate::inserters::dispatch(job,plan,||Ok(
+            crate::placement::adaptive::supply::coverage(&result.b,plan)
+        ));
+        if let Ok(Some(v))=bound {result.metrics["connected_supply"]=json!(v);}
+    }
+}
+
+fn check_transport(b:&mut crate::board::Board,metrics:&mut Value,job:&Job,plan:&Plan,heating:&Value) {
+    let (isolated,unresolved)=fabric::access::isolate(b);
+    let trimmed=if isolated>0 && !data().heating.contains(&plan.surface) {
+        fabric::access::trim_tips(b)
+    }else{0};
+    let (separated,collisions)=if !job.recycle_overflow && !job.platform()
+        && !data().heating.contains(&plan.surface)
+        && !data().lightning.contains_key(&plan.surface) {
+        fabric::access::separate(b)
+    } else {(0,0)};
+    if isolated+separated>0 {
+        let mut physical=report::estimate(b,job,plan,heating);
+        if let (Some(row),Some(values))=(metrics.as_object_mut(),physical.as_object_mut()){
+            row.append(values);
+        }
+        for (k,n) in [("isolated_pickups",isolated),("trimmed_contacts",trimmed),("separated_feeds",separated)] {
+            if n>0 {metrics[k]=json!(n+metrics[k].as_u64().unwrap_or(0) as usize);}
+        }
+    }
+    for (k,n) in [("foreign_contacts",unresolved),("lane_collisions",collisions)] {
+        if n>0 {metrics[k]=json!(n);} else if let Some(row)=metrics.as_object_mut(){row.remove(k);}
+    }
 }
 
 fn variant(job: &Job, trial: usize) -> Answer<usize> {
@@ -285,12 +503,31 @@ fn variant(job: &Job, trial: usize) -> Answer<usize> {
 
 fn assemble(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     let trial = variant(job, trial)?;
-    let standard = assemble_rows(job, plan, trial);
-    if let Some(other) = crate::pack::tracks::streams::propose(job, plan, trial) {
-        choose(job, plan, standard, Ok(other))
-    } else {
-        standard
+    if let Some(spec) = job.floor.get("perimeter_taps") {
+        let phase = (job.seed as usize).wrapping_add(trial);
+        let choice = cell::tap_choices(plan, phase)
+            .find(|&(i, code)| spec[0] == plan.processes[i].recipe && spec[1] == code)
+            .ok_or("当前生产方案没有指定的管口组合")?;
+        let mut rows = cell::with_taps(job, plan, trial, Some(choice))?;
+        crate::switching::coalesce(job, plan, &mut rows, trial)?;
+        let mut candidate = connect_rows(job, plan, trial, rows)?;
+        candidate.replay = replay_settings(job, plan, trial, false)?;
+        return Ok(candidate);
     }
+    let standard = assemble_rows(job, plan, trial);
+    let coupled = match plan.outputs_s.len() {
+        1 => crate::pack::tracks::columns::propose(job, plan, trial),
+        2 => crate::pack::tracks::streams::propose(job, plan, trial),
+        _ => None,
+    };
+    match coupled {
+        Some(other) => choose(job, plan, standard, Ok(other)),
+        None => standard,
+    }
+}
+
+fn default_shared(plan: &Plan) -> bool {
+    plan.processes.len() >= 3 && !data().heating.contains(&plan.surface)
 }
 
 fn assemble_rows(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
@@ -332,8 +569,7 @@ fn assemble_rows(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
         let contact = compact(job, plan, trial);
         return choose(job, plan, cells, contact);
     }
-    let modular = shared
-        .unwrap_or_else(|| plan.processes.len() >= 3 && !data().heating.contains(&plan.surface));
+    let modular = shared.unwrap_or_else(|| default_shared(plan));
     if modular {
         let result = compact(job, plan, trial);
         if shared.is_some() || crate::placement::explore::large(job, plan) {
@@ -368,7 +604,7 @@ fn compete(
             let take_y = if eligible.0 != eligible.1 {
                 eligible.1
             } else {
-                select_metrics(job, &[&x.metrics, &y.metrics])? == Some(1)
+                selection::select_draft(job, &[&x.metrics, &y.metrics])? == Some(1)
             };
             let (winner, other) = if take_y { (y, x) } else { (x, y) };
             if eligible == (true, true) && other.replay.is_object() {
@@ -379,6 +615,34 @@ fn compete(
         (Err(_), Ok(y)) => Ok(y),
         (original, _) => original,
     }
+}
+
+fn connect_rows(job: &Job, plan: &Plan, trial: usize, rows: Vec<cell::Cell>) -> Answer<Candidate> {
+    let draft = floor::place(job, plan, &rows, trial);
+    if !data().heating.contains(&plan.surface) {
+        return finish(job, plan, trial, rows, draft?, false);
+    }
+    let connect = |draft| {
+        let c = route_orders(job, plan, trial, &rows, draft, false)?;
+        crate::import::check_edges(&c.b)?;
+        heat::extend_ports(&mut c.b.clone())?;
+        Ok(c)
+    };
+    let first = draft.and_then(&connect);
+    if first.is_ok() {
+        return first;
+    }
+    let Ok(mut retry) = floor::with_frontage(job, plan, &rows, trial, true) else {
+        return first;
+    };
+    if let Ok(c) = connect(retry.clone()) {
+        return Ok(c);
+    }
+    // Heat-first routing reserves a path from the tower to every construction port.
+    let ports = retry.b.ports.iter().map(|v| v.0).collect::<Vec<_>>();
+    heat::grow(&mut retry.b, retry.size, &retry.links, &ports)
+        .and_then(|_| connect(retry))
+        .or(first)
 }
 
 fn independent(job: &Job, plan: &Plan, trial: usize, area_limit: Option<u64>) -> Answer<Candidate> {
@@ -398,13 +662,9 @@ fn independent(job: &Job, plan: &Plan, trial: usize, area_limit: Option<u64>) ->
     } else {
         Vec::new()
     };
-    let solve = |rows: Vec<cell::Cell>| {
-        let draft = floor::place(job, plan, &rows, trial)?;
-        finish(job, plan, trial, rows, draft, false)
-    };
-    let mut ordinary = solve(cells);
+    let mut ordinary = connect_rows(job, plan, trial, cells);
     for rows in alternatives {
-        ordinary = choose(job, plan, ordinary, solve(rows));
+        ordinary = choose(job, plan, ordinary, connect_rows(job, plan, trial, rows));
     }
     if let Some(candidate) = fused {
         choose(job, plan, ordinary, Ok(candidate))
@@ -559,6 +819,7 @@ fn complete(
     p: crate::placement::Placement,
     joint: bool,
 ) -> Answer<Candidate> {
+    let contacts=graph.blocks.iter().filter_map(|block|block.details.get("assembly").cloned()).collect::<Vec<_>>();
     let cells = graph.blocks.into_iter().map(|block| block.cell).collect();
     let draft = floor::Draft {
         b: p.b,
@@ -581,6 +842,9 @@ fn complete(
     // A replay starts from the resolved topology and floor proposal. Keeping the
     // geometry variant separate lets it run without the other search trials.
     candidate.replay = replay_settings(job, plan, trial, true)?;
+    if !contacts.is_empty() {
+        candidate.replay["design"]["assembly"]=Value::Array(contacts);
+    }
     Ok(candidate)
 }
 
@@ -588,6 +852,9 @@ pub(crate) fn replay_settings(job: &Job, plan: &Plan, trial: usize, shared: bool
     let mut replay = json!({"design":job.design,"floor":job.floor,"allocation":job.allocation,"attempts":1,"keep":1});
     replay["floor"]["variant"] = json!(trial);
     replay["design"]["shared"] = json!(shared);
+    if job.joint_search_steps.is_some() {
+        replay["joint_search_steps"]=json!(0);
+    }
     if !job.equipment.is_empty() {
         let mut equipment = serde_json::to_value(&job.equipment).map_err(|e| e.to_string())?;
         for op in &plan.processes {
@@ -608,6 +875,33 @@ pub(crate) fn finish(
     draft: floor::Draft,
     joint: bool,
 ) -> Answer<Candidate> {
+    let inlet=if joint && plan.belts.input.tier!=plan.belts.allowed.primary().key
+        && fabric::lanes::flexible_feeds(job) && !data().heating.contains(&plan.surface) {
+        fabric::lanes::straight(&draft)
+    }else{None};
+    let normal=route_orders(job,plan,trial,&cells,draft,joint);
+    let Some(mut inlet)=inlet else{return normal;};
+    if !normal.as_ref().is_ok_and(|v|crate::belts::outside_row(&v.b,false)) {return normal;}
+    fabric::lanes::prepare(&mut inlet);
+    let Ok(alternate)=routed(job,plan,trial,&cells,inlet,joint) else{return normal;};
+    if crate::belts::outside_row(&alternate.b,false) || alternate.b.check_belt_spans().is_err()
+        || crate::pipeline::check(&alternate.b,crate::pipeline::LIMIT).is_err() {return normal;}
+    let project=|v:&Candidate|->Answer<Candidate>{
+        let mut projected=v.clone();
+        plan.belts.install(&mut projected.b,plan)?;
+        projected.metrics=report::estimate(&projected.b,job,plan,&projected.heating);
+        Ok(projected)
+    };
+    if let (Ok(base),Ok(staged))=(project(normal.as_ref().unwrap()),project(&alternate)) {
+        if staged.check(job,plan).is_ok() && (base.check(job,plan).is_err()
+            || selection::select_draft(job,&[&base.metrics,&staged.metrics])?==Some(1)){
+            return Ok(alternate);
+        }
+    }
+    normal
+}
+
+fn route_orders(job:&Job,plan:&Plan,trial:usize,cells:&[cell::Cell],draft:floor::Draft,joint:bool)->Answer<Candidate>{
     // Rerouting an entire beacon field can require a fresh coverage solve.
     // Compare both lane orders on the opening layout, then reuse the
     // cheaper collector pass for every additional placement.
@@ -626,8 +920,8 @@ pub(crate) fn finish(
     if try_lanes {
         let mut cfg = job.clone();
         cfg.allocation.insert("swap_lanes".into(), json!(true));
-        let fixed = route_set(job, plan, trial, &cells, draft.clone(), joint);
-        let swapped = route_set(&cfg, plan, trial, &cells, draft, joint);
+        let fixed = route_set(job, plan, trial, cells, draft.clone(), joint);
+        let swapped = route_set(&cfg, plan, trial, cells, draft, joint);
         if let (Ok(a), Ok(b)) = (&fixed, &swapped) {
             if a.check(job, plan).is_ok() && b.check(job, plan).is_ok() {
                 if cheaper_routing(job, &a.metrics, &b.metrics) {
@@ -640,7 +934,7 @@ pub(crate) fn finish(
         }
         return choose(job, plan, fixed, swapped);
     }
-    route_set(job, plan, trial, &cells, draft, joint)
+    route_set(job, plan, trial, cells, draft, joint)
 }
 
 // A lane permutation may change the beacon field. At equal area, use
@@ -681,22 +975,44 @@ fn route_set(
     draft: floor::Draft,
     joint: bool,
 ) -> Answer<Candidate> {
-    let alternatives = if data().heating.contains(&plan.surface) {
+    let mut timer=telemetry::Timer::start(trial);
+    let mut alternatives = if data().heating.contains(&plan.surface) {
         vec![]
     } else {
-        fabric::lanes::alternatives(&draft, trial)
+        fabric::lanes::approaches(&draft, trial,job)
     };
+    if let Some(n)=job.allocation.get("arrival_limit").and_then(Value::as_u64) {
+        let n=n.min(alternatives.len() as u64)as usize;
+        if alternatives.len()>n {
+            let seed=job.floor.get("seed").and_then(Value::as_u64).unwrap_or(job.seed.into()) as u32;
+            let mut ranked=alternatives.into_iter().enumerate().map(|(i,v)|{
+                let quote=fabric::probe(&v.b,v.size,&v.links,seed,job,&mut fabric::Conflict::default());
+                let key=quote.map_or((true,0,0,i),|p|(false,p.hot.len(),
+                    p.pipe_tiles+p.belts.iter().map(|a|a[0]).sum::<usize>(),i));
+                (key,v)
+            }).collect::<Vec<_>>();
+            ranked.sort_by_key(|a|a.0);
+            if n>1 {
+                let k=n-1+trial%(ranked.len()-n+1);
+                ranked.swap(n-1,k);
+            }
+            alternatives=ranked.into_iter().take(n).map(|(_,v)|v).collect();
+        }
+    }
+    timer.record("arrival_choices");
     let route = |settings: &Job, draft| {
         let candidate = routed(settings, plan, trial, cells, draft, joint)?;
         candidate.b.check_belt_spans()?;
         crate::pipeline::check(&candidate.b, crate::pipeline::LIMIT)?;
         Ok(candidate)
     };
-    let prefer_runs = job.objective == "alignment"
+    let prefer_runs = matches!(job.objective.as_str(), "pattern_score" | "alignment" | "beacon_periodic_links"
+        | "beacon_periodic_sites" | "longest_periodic_run")
         || job.optimize.iter().any(|v| {
             v.as_str()
                 .or_else(|| v.as_object()?.keys().next().map(String::as_str))
-                .is_some_and(|k| matches!(k, "beacon_run_score" | "row_score" | "alignment"))
+                .is_some_and(|k| matches!(k, "beacon_run_score" | "row_score" | "alignment"
+                    | "beacon_periodic_links" | "beacon_periodic_sites" | "longest_periodic_run"))
         })
         || (job.objective == "balanced" && job.optimize.is_empty() && trial % 3 == 1);
     let extra = if prefer_runs
@@ -712,17 +1028,29 @@ fn route_set(
         None
     };
     let allow = joint && plan.recycle_s.is_empty() && fabric::lanes::flexible_feeds(job);
+    let handoffs=job.allocation.get("handoffs").and_then(Value::as_bool);
+    let transfer=(handoffs==Some(true) || (handoffs.is_none() && (allow || job.design.contains_key("assembly"))))
+        .then(||draft.clone());
     let mut draft = draft;
     if allow {
-        fabric::lanes::prepare(&mut draft);
+        let mut upstream=draft.clone();
+        fabric::lanes::prepare(&mut upstream);
+        if upstream.links.len()!=draft.links.len(){
+            // A provisional obstruction may disappear during negotiation.
+            // Keep the direct approach alongside the relocated junction.
+            alternatives.push(std::mem::replace(&mut draft,upstream));
+            fabric::lanes::distinct(&draft,&mut alternatives);
+        }
     }
     let backup = allow.then(|| draft.clone());
     let mut result = route(job, draft);
+    timer.record("route_base");
     if let Some(proposal) = extra {
         result = choose(job, plan, result, proposal);
     }
     for alternative in alternatives {
         let other = route(job, alternative);
+        timer.record("route_alternate");
         result = choose(job, plan, result, other);
     }
     let blocked = result.as_ref().is_ok_and(|v| {
@@ -731,6 +1059,12 @@ fn route_set(
             .unwrap_or_default()
             >= 24
     });
+    if let Some(base)=transfer.filter(|_|result.is_err() || blocked || handoffs==Some(true)){
+        for patch in fabric::lanes::handoffs(&base,job){
+            result=choose(job,plan,result,route(job,patch));
+        }
+        timer.record("belt_handoffs");
+    }
     if let Some(base) = backup.filter(|_| blocked) {
         if let Ok(v) = &result {
             if let Some(patch) = fabric::lanes::reconsider(&base, &v.b) {
@@ -790,7 +1124,7 @@ fn routed(
                 *pos = *pos + shift;
             }
         }
-        b.open_spans()?;
+        b.finish_spans()?;
         power::construction(b, size, job)?;
         (rounds, Value::Null)
     };
@@ -816,6 +1150,7 @@ fn routed(
             fabric::lanes::terminal::apply(b, size, terminals.changes, &job.build_prices);
         }
         fabric::access::shorten(b, size, &job.build_prices);
+        crate::contacts::pairing::arrange(b);
     }
     let capacities = |b: &crate::board::Board| -> Answer<(Value, crate::catalog::Map<usize>)> {
         let (capacity, machines) = crate::towers::capacity(b, plan, cells, &draft.offsets)?;
@@ -873,9 +1208,11 @@ fn routed(
                 fabric::access::collect(&mut b, size, &draft.links, offset);
             }
         }
+        let mut metrics=report::estimate(&b, job, plan, &heating);
+        check_transport(&mut b,&mut metrics,job,plan,&heating);
         Candidate {
             compaction_sites: None,
-            metrics: report::estimate(&b, job, plan, &heating),
+            metrics,
             b,
             trial,
             rounds,
@@ -931,7 +1268,7 @@ fn routed(
 
 // Keep scalar scores for selection under relative tolerances. A later trial
 // can move the admissible boundary, so discarding past non-winners is unsafe.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone,serde::Serialize, serde::Deserialize)]
 struct Score {
     #[cfg(any(target_arch = "wasm32", test))]
     #[serde(skip)]
@@ -948,7 +1285,7 @@ struct Score {
 struct Pending {
     replay: Value,
     movement: Refinement,
-    area: u64,
+    footprint: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refit: Option<Value>,
 }
@@ -973,6 +1310,38 @@ fn reproduce(job: &Job, plan: &Plan, trial: usize, replay: &Value) -> Answer<Can
     } else {
         attempt(job, plan, trial)
     }
+}
+
+/// Reconstruct a recorded search winner with the current placement,
+/// routing and reporting code. The original run supplies the trial counts.
+/// Callers bind the result to the measured exchange strings before use.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn replay_search(config: &str, source: &Value) -> Answer<Value> {
+    let task = Search::new(config)?;
+    let index = |name: &str| {
+        source[name].as_u64().and_then(|v| usize::try_from(v).ok())
+            .ok_or_else(|| format!("回放缺少有效的 {name}"))
+    };
+    let trial = index("trial")?;
+    let attempts = index("attempts")?;
+    let solved = index("solved")?;
+    if trial >= attempts || attempts > task.steps || solved == 0 || solved > attempts {
+        return Err("回放轮次超出搜索范围".into());
+    }
+    let mut replay = source["replay"].clone();
+    if let Some(floor) = replay.get_mut("floor").and_then(Value::as_object_mut) {
+        floor.remove("resolved");
+    }
+    if source.get("unrestricted_trial").is_some() {
+        replay = json!({"unrestricted_trial":source["unrestricted_trial"],
+            "retained_bound":source["retained_bound"]});
+    }
+    let _routes = crate::router::batch();
+    let candidate = task.rebuild(trial, &replay)?;
+    candidate.admit(&task.job, &task.plans[trial % task.plans.len()])?;
+    let mut result = task.present(&candidate, attempts, solved);
+    result["search"]["restored"] = json!(true);
+    Ok(result)
 }
 
 fn check_grid_bound(plans: &[Plan]) -> Answer<()> {
@@ -1045,7 +1414,7 @@ pub struct Search {
     passes: Vec<Score>,
     #[cfg(not(target_arch = "wasm32"))]
     tested: BTreeMap<verification::Family, std::collections::BTreeSet<u64>>,
-    pending: BTreeMap<usize, Pending>,
+    pending: BTreeMap<usize, Branch>,
     dependent: Vec<bool>,
     cached: Option<Candidate>,
     cached_signature: Option<u64>,
@@ -1072,7 +1441,7 @@ impl Search {
         } else {
             check_limits(&job, &plans, steps)?;
         }
-        let dependent = plans.iter().map(|p| Refinement::enabled(&job, p)).collect();
+        let dependent = plans.iter().map(|p| population::dependent(&job, p)).collect();
         Ok(Self {
             job,
             plans,
@@ -1104,7 +1473,7 @@ impl Search {
             self.dependent = self
                 .plans
                 .iter()
-                .map(|p| Refinement::enabled(&self.job, p))
+                .map(|p| population::dependent(&self.job, p))
                 .collect();
         }
         self.steps = steps;
@@ -1121,11 +1490,14 @@ impl Search {
 
     fn candidate(&self, index: usize) -> Answer<Candidate> {
         let saved = self.passes.get(index).ok_or("缺少已录取候选的回放参数")?;
-        let trial = saved.trial;
+        self.rebuild(saved.trial, &saved.replay)
+    }
+
+    fn rebuild(&self, trial: usize, replay: &Value) -> Answer<Candidate> {
         let count = self.plans.len();
         let plan = &self.plans[trial % count];
-        let round = trial / count;
-        let mut result = reproduce(&self.job, plan, round, &saved.replay)?;
+        let mut result = reproduce(&self.job, plan, trial / count, replay)?;
+        services(&mut result, &self.job, plan);
         result.trial = trial;
         Ok(result)
     }
@@ -1139,18 +1511,19 @@ impl Search {
     }
 
     fn accept(&mut self, trial: usize, outcome: round::Outcome, candidate: Option<Candidate>) {
-        let refined = self
-            .predecessor(trial)
-            .and_then(|p| self.pending.remove(&p))
-            .is_some();
-        let sample = self.telemetry.record(refined, &outcome.result);
+        let previous=self.predecessor(trial).and_then(|p|self.pending.remove(&p));
+        let sample = self.telemetry.record(previous.is_some(), &outcome.result);
         self.telemetry.adaptive = outcome.adaptive;
         if let Some(miss) = outcome.near_miss {
             miss.retain(&mut self.telemetry.near_miss);
         }
-        if let Some(parent) = outcome.next {
-            self.pending.insert(trial, parent);
+        let index=trial%self.plans.len();
+        let mut branch=previous.unwrap_or_default();
+        branch.step=outcome.next;
+        if self.dependent[index] && population::enabled(&self.job,&self.plans[index]) {
+            branch.retain(&self.job,outcome.result.iter().chain(&outcome.peers));
         }
+        if !branch.empty(){self.pending.insert(trial,branch);}
         self.last_error = outcome.result.as_ref().err().cloned();
         match outcome.result {
             Ok(score) => {
@@ -1265,12 +1638,26 @@ impl Search {
         Ok(self.present(self.cached.as_ref().unwrap(), self.n, self.solved))
     }
 
+    fn resolve_replay(&self, replay: &mut Value) {
+        if !replay["floor"]["variant"].is_u64() {
+            return;
+        }
+        replay["floor"]["resolved"] = json!(true);
+        let prices = json!(self.job.service_allocation.as_ref().unwrap_or(&self.job.allocation));
+        if replay["allocation"] != prices {
+            replay["service_allocation"] = prices;
+        }
+    }
+
     fn present(&self, candidate: &Candidate, attempts: usize, solved: usize) -> Value {
         let count = self.plans.len();
         let trial = candidate.trial;
         let selected = trial % count;
         let mut result = candidate.report(&self.plans[selected], attempts, solved);
         limits::annotate(&self.job, &mut result);
+        if let Some(replay) = result["search"].get_mut("replay") {
+            self.resolve_replay(replay);
+        }
         if !self.job.equipment.is_empty() {
             result["search"]["plan_count"] = json!(count);
             result["search"]["plan_index"] = json!(selected);
@@ -1345,6 +1732,7 @@ pub(crate) fn repair(config: &str, layout: &Value, feedback: &Value) -> Answer<O
     };
     candidate.replay = Value::Null;
     candidate.metrics = report::estimate(&candidate.b, &job, &plan, &candidate.heating);
+    services(&mut candidate, &job, &plan);
     candidate.admit(&job, &plan)?;
     let mut result = candidate.report(
         &plan,
@@ -1503,15 +1891,25 @@ mod tests {
 
     #[test]
     fn routed_intermediate_reopens_machine_contacts_and_replays() {
-        let config = include_str!("../examples/green-circuits.json");
+        let config = include_str!("../tests/fixtures/green-pair.json");
         let run = |feedback: bool| {
             let mut search = Search::new(config).unwrap();
             if !feedback {
                 search.dependent.fill(false);
             }
+            let mut contact = false;
             for _ in 0..search.steps {
                 search.step();
+                // Equal-rate parallel columns may already be cheaper than
+                // a rerouted line. Check the proposed contact independently.
+                for next in search.pending.values().filter_map(|b| b.step.as_ref()) {
+                    let mut proposed = resolve(&search.job, &next.replay).unwrap();
+                    next.movement.apply(&mut proposed);
+                    contact |= proposed.design.get("choices").and_then(Value::as_array)
+                        .is_some_and(|c| c.contains(&json!(["electronic-circuit", "contact", "copper-cable"])));
+                }
             }
+            if feedback { assert!(contact); }
             serde_json::from_str::<Value>(&search.finish().unwrap()).unwrap()
         };
         let independent = run(false);
@@ -1526,10 +1924,6 @@ mod tests {
         assert!(m["direct"].as_u64().unwrap() > 0);
         assert!(m["arms"].as_u64().unwrap() <= 46);
         let replay = &best["search"]["replay"];
-        assert!(replay["design"]["choices"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(["electronic-circuit", "contact", "copper-cable"])));
         let mut config = serde_json::from_str::<Value>(config).unwrap();
         config
             .as_object_mut()
@@ -1540,6 +1934,92 @@ mod tests {
         single.step();
         let copy = serde_json::from_str::<Value>(&single.finish().unwrap()).unwrap();
         assert!(best["blueprint"] == copy["blueprint"]);
+    }
+
+    #[test]
+    fn thermal_frontage_keeps_coolant_supply_and_return_separate() {
+        let mut job = json!({
+            "surface":"aquilo",
+            "raw":["tungsten-carbide","processing-unit","superconductor","carbon-fiber",
+                   "lithium-plate","fluoroketone-cold"],
+            "per_min":{"quantum-processor":165,"fluoroketone-hot":300},
+            "recipes":{"quantum-processor":"quantum-processor","fluoroketone-hot":"quantum-processor"},
+            "seed":3, "objective":"area", "attempts":3
+        });
+        let mut run = Search::new(&job.to_string()).unwrap();
+        assert_eq!(cell::tap_choices(&run.plans[0], 3).count(), 8);
+        for _ in 0..run.steps {
+            run.step();
+        }
+        let result: Value = serde_json::from_str(&run.finish().unwrap()).unwrap();
+        assert_eq!(result["layout"]["fluid_boxes"].as_array().unwrap().len(), 2);
+        assert!(result["heating"]["pipes"].as_u64().unwrap() > 0);
+        let physical = crate::exchange::decode(result["construction_blueprint"].as_str().unwrap()).unwrap();
+        let towers = physical["blueprint"]["entities"].as_array().unwrap().iter()
+            .filter(|e| e["name"] == "heating-tower");
+        assert!(towers.into_iter().any(|e| {
+            crate::heat::self_fueled::seed_count(
+                &e["items"], result["heating"]["fuel"].as_str().unwrap()
+            ).is_ok_and(|n| n > 0)
+        }));
+        let replay = result["search"]["replay"].as_object().unwrap();
+        assert_eq!(replay["floor"]["perimeter_taps"][0], "quantum-processor");
+        job.as_object_mut().unwrap().extend(replay.clone());
+        let copy: Value = serde_json::from_str(&crate::generate(&job.to_string()).unwrap()).unwrap();
+        assert!(copy["construction_blueprint"] == result["construction_blueprint"]);
+        assert!(copy["blueprint"] == result["blueprint"]);
+    }
+
+    #[test]
+    fn replay_preserves_outer_prices_when_reconnecting_a_service_strip() {
+        let mut reduced: Value =
+            serde_json::from_str(include_str!("../examples/circuit-bus.json")).unwrap();
+        reduced["utilization"] = json!(1.);
+        let search = Search::new(&reduced.to_string()).unwrap();
+        let plan = &search.plans[0];
+        let proposal = resolve(&search.job, &json!({
+            "design":{"choices":[["processing-unit","contact","electronic-circuit"]],"shared":true},
+            "floor":{"crop":[0, 0, 0, 0],"variant":0},
+            "allocation":{"bend_price":0,"early_bend":10,"hull_price":5}
+        })).unwrap();
+        let mut result = attempt(&proposal, plan, 0).unwrap();
+        services(&mut result, &search.job, plan);
+        let report = search.present(&result, 1, 1);
+        let replay = &report["search"]["replay"];
+        assert_eq!(replay["allocation"], json!(proposal.allocation));
+        assert_eq!(replay["service_allocation"], json!(search.job.allocation));
+        reduced.as_object_mut().unwrap().extend(replay.as_object().unwrap().clone());
+        let duplicate: Value = serde_json::from_str(&crate::generate(&reduced.to_string()).unwrap()).unwrap();
+        assert!(duplicate["blueprint"] == report["blueprint"]);
+        assert!(duplicate["construction_blueprint"] == report["construction_blueprint"]);
+        assert_eq!(duplicate["metrics"], report["metrics"]);
+        assert_eq!(duplicate["search"]["replay"], *replay);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn recorded_search_rebuilds_both_interfaces_and_rejects_invalid_trials() {
+        let config = r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"],"attempts":2}"#;
+        let initial: Value = serde_json::from_str(&crate::generate(config).unwrap()).unwrap();
+        let mut source = initial["search"].clone();
+        let rebuilt = replay_search(config, &source).unwrap();
+        for k in ["blueprint", "construction_blueprint", "metrics"] {
+            assert!(rebuilt[k] == initial[k], "{k}");
+        }
+        source["trial"] = source["attempts"].clone();
+        assert!(replay_search(config, &source).is_err());
+    }
+
+    #[test]
+    fn replay_route_prices_require_a_resolved_floor_and_valid_keys() {
+        let mut input = json!({"attempts":1,"service_allocation":{"hull_price":1}});
+        assert!(Job::parse(&input.to_string()).is_err());
+        input["floor"] = json!({"resolved":true,"variant":0});
+        assert!(Job::parse(&input.to_string()).is_ok());
+        for settings in [json!({"hull_price":65}), json!({"x":true}), json!({"handoffs":1})] {
+            input["service_allocation"] = settings;
+            assert!(Job::parse(&input.to_string()).is_err());
+        }
     }
 
     #[test]
@@ -1557,6 +2037,7 @@ mod tests {
         let result = run.layout(ix).unwrap();
         let replay = &result["search"]["replay"];
         assert_eq!(replay["floor"]["variant"], result["search"]["trial"]);
+        assert_eq!(replay["floor"]["resolved"], true);
         let mut reduced = job;
         reduced
             .as_object_mut()
@@ -1719,7 +2200,9 @@ mod tests {
         assert_eq!(v["processes"][0]["prod"], 5);
         let first = run.candidate(0).unwrap();
         assert_eq!(v["metrics"], first.metrics);
-        let other = run.layout(1).unwrap();
+        let second = run.passes.iter().position(|p| p.trial == 1).unwrap();
+        let other = run.layout(second).unwrap();
+        assert_eq!(other["search"]["plan_index"], 1);
         assert_eq!(other["processes"][0]["machine"], "assembling-machine-3");
         assert_eq!(other["search"]["layout_trial"], 0);
         assert!(other["inputs_s"]["iron-plate"].as_f64() > v["inputs_s"]["iron-plate"].as_f64());

@@ -6,7 +6,15 @@ use crate::plan::{Answer, Job, Plan, EPS};
 use serde::Serialize;
 use serde_json::{json, Value};
 mod economy;
-#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use economy::{grades,shorten_spans};
+mod junction;
+pub(crate) use junction::delay;
+mod receivers;
+pub(crate) use receivers::retap;
+mod inlet;
+pub(crate) use inlet::projects_extension;
+#[cfg(not(target_arch="wasm32"))]
+pub(crate) use inlet::matches_tier;
 pub(crate) use economy::tracks;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +40,7 @@ impl Tiers {
     pub fn permits(self, t: BeltTier) -> bool {
         self.0 & (1 << t.layer) != 0
     }
-    fn iter(self) -> impl Iterator<Item = BeltTier> {
+    pub(crate) fn iter(self) -> impl Iterator<Item = BeltTier> {
         BeltTier::ALL.into_iter().filter(move |&t| self.permits(t))
     }
     pub fn primary(self) -> BeltTier {
@@ -241,10 +249,23 @@ impl Tiers {
     }
 }
 
+/// The placement pass can reserve a straight launch even before a route
+/// is known. A completed route also has corner and tunnel options.
+pub(crate) fn outside_row(b:&Board,out:bool)->bool{
+    let d=if out {W}else{E};
+    b.ports.iter().any(|&(p,_,role)| {
+        role==out && b.get(p).is_some_and(|e|e.name==LOAD)
+         && !b.get(p.step(d,1)).is_some_and(|e| {
+            e.d==E && e.name.ends_with("transport-belt")
+            && e.attrs.get("control_behavior").is_none()
+            && (out || e.cargo.len()<=1)
+        })
+    })
+}
+
 impl Side {
-    /// A turn, splitter or underground mouth cannot be re-tiered in isolation.
-    /// In that case move the entire interface out by one column, keeping the
-    /// loader identities and fluid networks intact.
+    /// A bank stays aligned. Preserve its contact geometry when every
+    /// component can be retiered together, including paired mouths.
     fn connect(self, b: &mut Board, out: bool) -> Answer<()> {
         let d = if out { E } else { W };
         let belt = self.belt().ground;
@@ -254,15 +275,8 @@ impl Side {
             .filter(|(_, _, role)| *role == out)
             .map(|(p, k, _)| (*p, k.clone()))
             .collect::<Vec<_>>();
-        let extend = anchors.iter().any(|(p, _)| {
-            b.get(*p).is_some_and(|e| e.name == LOAD)
-                && !b.get(p.step(d ^ 2, 1)).is_some_and(|e| {
-                    e.d == E
-                        && e.name.ends_with("transport-belt")
-                        && e.attrs.get("control_behavior").is_none()
-                        && (out || e.cargo.len() <= 1)
-                })
-        });
+        let extend = outside_row(b,out);
+        if extend && !out && inlet::install(b,self.belt()) {return Ok(());}
         for (p, k) in anchors {
             let id = b.occ[&p];
             let fluid = b.entities[id].name == FLUID;
@@ -312,7 +326,14 @@ impl Belts {
         self.allowed.realize(b)?;
         let primary = self.allowed.primary();
         for (out, side) in [(false, self.input), (true, self.output)] {
-            if side.tier != primary.key {
+            // A secondary tunnel can terminate immediately before a loader.
+            // Its outlet and its inlet must keep the same physical tier.
+            let other_tier = out && b.ports.iter().any(|&(p,_,role)| {
+                role && b.get(p).is_some_and(|e|e.name==LOAD)
+                    && b.get(p.step(W,1)).and_then(|e|BeltTier::by_name(&e.name))
+                        .is_some_and(|t|t.key!=side.tier)
+            });
+            if side.tier != primary.key || other_tier {
                 side.connect(b, out)?;
             }
         }
@@ -345,6 +366,7 @@ impl Belts {
             }
         }
         economy::size(b, plan);
+        b.check_belt_pairs()?;
         self.allowed.check(b)?;
         let db = crate::catalog::data();
         for (out, side, rates) in [

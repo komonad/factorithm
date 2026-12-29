@@ -6,6 +6,7 @@ mod catalog;
 mod catalyst;
 mod cell;
 mod circulation;
+mod contacts;
 mod discharge;
 pub mod exchange;
 mod fabric;
@@ -45,18 +46,22 @@ mod weave;
 
 pub use catalog::recipes;
 #[cfg(not(target_arch = "wasm32"))]
-pub use search::survey;
+pub use search::{portfolio, replay_search, survey, survey_grid, sweep};
+#[cfg(not(target_arch = "wasm32"))]
+pub use solver::assembly::space;
 #[cfg(not(target_arch = "wasm32"))]
 pub use solver::backend::ProposalWorker;
 pub const GENERATOR_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(not(target_arch = "wasm32"))]
 pub use import::inspect_geometry;
 #[cfg(not(target_arch = "wasm32"))]
-pub use placement::study::{compose, floor_model, floor_probe, floor_quote, outlets};
+pub use placement::study::{compose, floor_banks, floor_model, floor_permutations, floor_probe, floor_quote, floor_screen, outlets};
 pub use plan::{network, payload};
 use plan::{Answer, Job};
 #[cfg(not(target_arch = "wasm32"))]
 pub use salvage::study::recovery_study;
+#[cfg(not(target_arch = "wasm32"))]
+pub use salvage::sweep as recovery_sweep;
 
 pub fn catalog() -> String {
     catalog::data().display().to_string()

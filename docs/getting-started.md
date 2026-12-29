@@ -27,7 +27,7 @@ factorithm plan examples/duo.json -o output/plan
 factorithm generate examples/duo.json -o output/duo
 ```
 
-程序尝试不同的生产单元、排布和走线，按配置中的目标选择一张图。复制 `output/duo/blueprint.txt` 的全部内容即可导入游戏。离线求解会检查空间、供电、塔覆盖和物料供给等约束。机器实际何时出货，还取决于爪子转动、带上空位以及两侧车道的分配。
+程序尝试不同的生产单元、排布和走线，按配置中的目标选择一张图。复制 `output/duo/construction.txt` 的全部内容即可导入常规存档。按蓝图说明连接左侧原料、右侧出口和外部电网。`blueprint.txt` 保留沙盒供料和计量接口，供原生试产使用。离线求解会检查空间、供电、塔覆盖和物料供给等约束。机器实际何时出货，还取决于爪子转动、带上空位以及两侧车道的分配。
 
 | 要检查的内容 | 文件与字段 |
 | --- | --- |

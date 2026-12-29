@@ -69,7 +69,12 @@ fn restricting_arms_separates_loader_and_output_bandwidth() {
 fn enabling_every_kind_matches_omission_and_disabling_long_keeps_short_pickups() {
     let mut cfg = json!({"per_min":{"inserter":480},"raw":["iron-plate","iron-gear-wheel","electronic-circuit"],"buildings":{"inserter":"assembling-machine-3"},"seed":1,"attempts":1,"objective":"cost"});
     let baseline = solve(&cfg);
-    assert_eq!(baseline["metrics"]["counts"][LONG], 3);
+    let mut individual = cfg.clone();
+    individual["joint_search_steps"] = json!(0);
+    let private = solve(&individual);
+    assert_eq!(private["metrics"]["counts"][LONG], 3);
+    assert!(baseline["metrics"]["cost_index"].as_f64() <= private["metrics"]["cost_index"].as_f64());
+    assert!(baseline["metrics"]["counts"][LONG].as_u64().is_some_and(|n| n > 0));
     cfg["inserters"] = json!([
         "burner-inserter",
         LONG,

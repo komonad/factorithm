@@ -220,3 +220,18 @@ fn independent_assignments_cover_all_physical_units_and_leave_goals_open() {
     copy.changes.pop();
     assert!(apply(&copy).is_err());
 }
+
+#[test]
+fn a_blocked_terminal_outside_the_grid_does_not_take_a_row() {
+    use crate::board::{N,S};
+    let mut b=Board::default();
+    let size=P(10,6);
+    b.belt(P(2,0),N).unwrap();
+    b.belt(P(5,5),S).unwrap();
+    b.belt(P(3,1),S).unwrap();
+    b.reserved.extend([P(2,-1),P(5,6),P(3,2),P(2,1),P(4,6),P(7,-1),P(8,-1)]);
+    b.heat_clearance.insert(P(4,6));
+    b.tails.push(crate::discharge::Tail{drop:P(8,0),forward:E,toward:N});
+    super::clip_stops(&mut b,size);
+    assert_eq!(b.reserved,BTreeSet::from([P(2,1),P(3,2),P(4,6),P(7,-1),P(8,-1)]));
+}

@@ -200,7 +200,10 @@ pub fn rank(archives: &[Value], settings: &Value) -> Answer<Value> {
         selection = json!({"constraints":{},"eligible":labels,"steps":steps});
         i
     } else {
-        if !matches!(goal.as_str(), "occupancy" | "machine_occupancy") {
+        if !matches!(
+            goal.as_str(),
+            "occupancy" | "machine_occupancy" | "non_routing_occupancy" | "manhattan_hull"
+        ) {
             allowed = frontier.clone();
         }
         select(&rows, allowed, &goal, slack)?

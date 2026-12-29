@@ -40,6 +40,44 @@ impl Probe {
             closed: Vec::new(),
         }
     }
+    /// Cost a directed leg with the proposed contact geometry. The query
+    /// borrows a common occupancy map and restores it even on failure.
+    pub(crate) fn service_leg(
+        &mut self, a: Pin, z: Pin, released: impl Iterator<Item=P>, occupied: impl Iterator<Item=P>,
+    ) -> Option<i32> {
+        self.service_paths(&mut [(a,z)],released,occupied)
+    }
+
+    pub(crate) fn service_paths(&mut self,pins:&mut [(Pin,Pin)],released:impl Iterator<Item=P>,
+        occupied:impl Iterator<Item=P>)->Option<i32> {
+        if pins.iter().any(|(a,z)|!a.p.inside(self.size)||!z.p.inside(self.size)){return None;}
+        let mut restore=Vec::new();
+        for p in released {
+            if p.inside(self.size) {
+                let id=p.index(self.size.0);
+                if self.grid.slots[id].blocked {
+                    restore.push(id);
+                    self.grid.slots[id].blocked=false;
+                }
+            }
+        }
+        for p in occupied.chain(pins.iter().flat_map(|(a,z)|[a.p,z.p])) {
+            if p.inside(self.size){self.hold(p.index(self.size.0));}
+        }
+        pins.sort_by_key(|(a,z)|a.p.distance(z.p));
+        let result=pins.iter().try_fold(0,|total,&(a,z)|{
+            let end=z.d as usize | if z.arrivals==0{0}else{4 | (usize::from(z.arrivals)<<4)};
+            let path=self.grid.belt_until(a.p.index(self.size.0),a.d as usize,z.p.index(self.size.0),end,
+                SURFACE_STEP*(a.p.distance(z.p)+36))?;
+            let [length,pairs,_,_]=path.estimate(&self.grid);
+            for i in path.resources{self.hold(i);}
+            Some(total+(1+length+3*pairs)as i32)
+        });
+        for i in self.closed.drain(..){self.grid.slots[i].blocked=false;}
+        for i in restore{self.grid.slots[i].blocked=true;}
+        result
+    }
+
     pub(crate) fn commit(&mut self, p: P) {
         if p.inside(self.size) {
             self.grid.slots[p.index(self.size.0)].blocked = true;

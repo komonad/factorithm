@@ -30,6 +30,7 @@ struct Example {
     stage: Option<String>,
     focus: Option<String>,
     comparison: Option<String>,
+    comparison_axis: Option<String>,
 }
 
 fn gallery() -> Result<Vec<Example>, serde_json::Error> {
@@ -51,20 +52,43 @@ fn examples() -> Result<Value, Box<dyn Error>> {
     use sha2::{Digest, Sha256};
     let mut items = Vec::new();
     let records: Value = serde_json::from_str(include_str!("../web/measurements.json"))?;
+    let runs: Value = serde_json::from_str(include_str!("../web/sample-runs.json"))?;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     for item in gallery()? {
         let id = &item.id;
         let config = config(id)?;
-        let mut result: Value = serde_json::from_str(
-            &fbg_core::generate_parallel(&config.to_string(), threads)
-                .map_err(|e| format!("{id} · {e}"))?,
-        )?;
+        let run = &runs[id];
+        let source = fs::read_to_string(format!("examples/{id}.json"))?.replace("\r\n", "\n");
+        let digest = format!("{:x}", Sha256::digest(source.as_bytes()));
+        let mut result: Value = if run["config_sha256"] == digest
+            && run["blueprint_sha256"] == records[id]["blueprint_sha256"]
+            && run["construction_sha256"] == records[id]["construction_sha256"]
+        {
+            fbg_core::replay_search(&config.to_string(), &run["search"])
+                .map_err(|e| format!("{id} · replay · {e}"))?
+        } else {
+            serde_json::from_str(
+                &fbg_core::generate_parallel(&config.to_string(), threads)
+                    .map_err(|e| format!("{id} · {e}"))?,
+            )?
+        };
         if let Some(record) = records.get(id) {
             let hash = format!(
                 "{:x}",
                 Sha256::digest(result["blueprint"].as_str().ok_or("missing blueprint")?)
             );
-            if record["blueprint_sha256"] == hash && record["levels"] == result["levels"] {
+            let construction = result["construction_blueprint"]
+                .as_str()
+                .map(|text| format!("{:x}", Sha256::digest(text)));
+            let levels_match = result.get("inserter_capacity_level").is_none_or(|level| {
+                record["hand_limits"]["level"] == *level
+                    && record["hand_limits"]["layers"] == result["belt_stack_size"].as_u64().unwrap_or(1)
+            });
+            if record["blueprint_sha256"] == hash
+                && record["levels"] == result["levels"]
+                && record["construction_sha256"] == json!(construction)
+                && levels_match
+            {
                 result["measurement"] = record.clone();
                 result["verified"] = json!(true);
             }
@@ -76,7 +100,7 @@ fn examples() -> Result<Value, Box<dyn Error>> {
         }
         items.push(json!({
             "id": id, "title": item.title, "focus": item.focus, "hidden": item.stage.is_none(),
-            "stage":item.stage, "comparison":item.comparison, "config": config, "result": result
+            "stage":item.stage, "comparison":item.comparison, "comparison_axis":item.comparison_axis, "config": config, "result": result
         }));
     }
     items.push(reference::entry()?);
@@ -336,7 +360,7 @@ mod tests {
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(
             stages,
-            ["前期", "中期", "中后期", "后期", "传说"]
+            ["新地星六瓶", "火箭", "三颗星", "玄冥", "传说"]
                 .into_iter()
                 .collect()
         );

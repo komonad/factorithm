@@ -49,7 +49,12 @@ pub(super) fn pole(job: &Job) -> i32 {
 fn base(job: &Job, plan: &Plan) -> Job {
     let mut cfg = job.clone();
     let objective = match job.objective.as_str() {
-        "occupancy" | "machine_occupancy" | "machines" | "compact" => "area",
+        "occupancy"
+        | "machine_occupancy"
+        | "non_routing_occupancy"
+        | "manhattan_hull"
+        | "machines"
+        | "compact" => "area",
         "underground" | "wiring" | "belts" | "pipes" => "balanced",
         "balanced" | "entities" => "arms",
         other => other,
@@ -137,7 +142,7 @@ fn grid(mut cfg: Job, plan: &Plan, trial: usize, r: &mut Twister) -> Answer<(Job
         "rows":rows, "seed":r.next() >> 3, "rounds":170,
         "anneal":(g.blocks.len()*565).max(20000), "restarts":2, "exchange":0.86,
         "regional":r.pick(&[true,true,false]), "inset":r.uniform(0.28,0.55),
-        "inventory":false, "through":"full", "residual":"tight", "rebalance":0.18,
+        "inventory":false, "through":"full", "residual":"tight", "rebalance":crate::placement::LOAD_ALLOWANCE,
         "source_capacity":210, "source_saving":10,"crop":[0,0,channel,0],"trim":2,
         "intake":0.63,"bundle":0,"trunk":17,"collect":false,"spines":0,"inlet_reserve":null
     });
@@ -168,7 +173,7 @@ pub(super) fn fresh(
     let separate = lean || r.draw() < 0.6;
     let area = matches!(
         job.objective.as_str(),
-        "area" | "compact" | "machine_occupancy"
+        "area" | "compact" | "machine_occupancy" | "non_routing_occupancy" | "manhattan_hull"
     );
     let pitch = crate::inserters::tiers().primary().reach() + 1;
     let mut policy = json!({
@@ -243,7 +248,7 @@ pub(super) fn fresh(
         "restarts":3, "trim":r.pick(&[2,4,6]), "exchange":r.pick(&[0.8,0.85,0.92,1.]),
         "regional":r.draw()<0.92, "intake":r.uniform(0.48,0.83), "inset":r.uniform(0.30,0.56),
         "inventory":r.draw()<0.15, "through":match r.index(5){0=>json!(true),4=>json!(false),_=>json!("full")},
-        "rebalance":r.pick(&[0.,0.18]), "source_capacity":r.pick(&[204,210,222]),
+        "rebalance":r.pick(&[0.,crate::placement::LOAD_ALLOWANCE]), "source_capacity":r.pick(&[204,210,222]),
         "source_saving":r.pick(&[4,9,14]),
         "inlet_reserve":prefers(job,"splitters").then(||r.pick(&[0.015,0.025,0.05])),
         "residual":if i.is_multiple_of(2){"tight"}else{"all"}, "collect":i%4!=3,

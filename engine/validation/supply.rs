@@ -33,6 +33,20 @@ fn instrument() -> String {
     apply(src, hooks)
 }
 
+/// Keep the unseeded controller source stable for archived measurements.
+fn with_ignition(src: String) -> String {
+    let src = src.replace("if not h.self_fueled then return end",
+                          "if not h.self_fueled and not h.belt_start then return end");
+    apply(src, [
+        ("if c.heating and c.heating.self_fueled and target.name==",
+         "if c.heating and (c.heating.self_fueled or c.heating.belt_start) and target.name==".into()),
+        ("if h.self_fueled then ref.warm_spent=",
+         "if h.self_fueled or h.belt_start then ref.warm_spent=".into()),
+        ("    local filter=e.get_filter(1)",
+         "    if h.belt_start then return end\n    local filter=e.get_filter(1)".into()),
+    ])
+}
+
 fn with_liquids(src: String) -> String {
     apply(
         src,
@@ -121,10 +135,11 @@ fn with_module_items(src: &str) -> String {
 pub(crate) fn control<'a>(raw: impl IntoIterator<Item = &'a Value>) -> &'static str {
     static EXTENDED: OnceLock<String> = OnceLock::new();
     static LIQUIDS: OnceLock<String> = OnceLock::new();
-    static GRADED: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
-    static MODULES: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
-    static EXTENSIONS: [[[OnceLock<String>; 3]; 3]; 30] =
-        [const { [const { [const { OnceLock::new() }; 3] }; 3] }; 30];
+    static IGNITION: [OnceLock<String>; 2] = [const { OnceLock::new() }; 2];
+    static GRADED: [OnceLock<String>; 5] = [const { OnceLock::new() }; 5];
+    static MODULES: [OnceLock<String>; 5] = [const { OnceLock::new() }; 5];
+    static EXTENSIONS: [[[OnceLock<String>; 3]; 5]; 30] =
+        [const { [const { [const { OnceLock::new() }; 3] }; 5] }; 30];
     let mut platform = false;
     let mut ground_supply = false;
     let mut meters = false;
@@ -132,6 +147,7 @@ pub(crate) fn control<'a>(raw: impl IntoIterator<Item = &'a Value>) -> &'static 
     let mut reclaim = false;
     let mut direct = false;
     let mut fuel = false;
+    let mut ignition = false;
     let mut liquids = false;
     let mut graded = false;
     let mut modules = false;
@@ -150,6 +166,7 @@ pub(crate) fn control<'a>(raw: impl IntoIterator<Item = &'a Value>) -> &'static 
             .is_some_and(|machines| machines.iter().any(|m| m["arms"].is_array()));
         liquids |= s["liquid_controls"].is_array();
         fuel |= s["heating"]["self_fueled"] == true;
+        ignition |= s["heating"]["belt_start"] == true;
         modules |= s["module_items"].is_object();
         graded |= s["liquid_controls"]
             .as_array()
@@ -159,7 +176,13 @@ pub(crate) fn control<'a>(raw: impl IntoIterator<Item = &'a Value>) -> &'static 
                 .as_object()
                 .is_some_and(|q| q.values().any(|v| v != "legendary"));
     }
-    let (kind, source): (usize, &str) = if liquids {
+    let (kind, source): (usize, &str) = if ignition {
+        let index = usize::from(liquids);
+        (3 + index, IGNITION[index].get_or_init(|| {
+            let script = with_ignition(instrument());
+            if liquids { with_liquids(script) } else { script }
+        }))
+    } else if liquids {
         (2, LIQUIDS.get_or_init(|| with_liquids(instrument())))
     } else if fuel {
         (1, EXTENDED.get_or_init(instrument))
@@ -267,8 +290,11 @@ pub(super) fn verify(h: &Value) -> Result<()> {
     {
         return Err("厂内制燃料量与供热端库存不守恒".into());
     }
-    if made <= 0. || replenished < 0.5 || num(&h["fuel_used"])? <= 0. {
-        return Err("测量期间缺少生产、补料或燃烧证据".into());
+    if h["belt_start"] != true && made <= 0. {
+        return Err("测量期间缺少厂内燃料生产记录".into());
+    }
+    if replenished < 0.5 || num(&h["fuel_used"])? <= 0. {
+        return Err("测量期间缺少供热塔补料或燃烧记录".into());
     }
     Ok(())
 }
@@ -330,6 +356,32 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn ignition_probe_requires_real_stock_turnover_without_local_fuel_production() {
+        let mut h = json!({
+            "belt_start":true, "seed":8,"ignition":[{"x":4,"y":2,"count":8}],
+            "startup_fuel":16.25,"fuel_used":10.75,"feeder_fuel":0.25,
+            "supply":{"requested":8,"ignition":[{"x":4,"y":2,"loaded":8,"spent":16.0}],
+                "start":{"produced":0,"tower_stock":6,"feeder_stock":0.5},
+                "finish":{"produced":0,"tower_stock":7,"feeder_stock":0.5},
+                "produced":0,"replenished":12}
+        });
+        verify(&h).unwrap();
+        h["supply"]["ignition"][0]["spent"] = json!(7.9);
+        assert!(verify(&h).is_err());
+        h["supply"]["ignition"][0]["spent"] = json!(16.);
+        h["supply"]["replenished"] = json!(0);
+        assert!(verify(&h).is_err());
+        let spec = json!({"heating":{"belt_start":true}});
+        for liquid in [json!(null), json!([])] {
+            let extra = json!({"liquid_controls":liquid});
+            let source = control([&spec, &extra]);
+            assert!(source.contains("if h.self_fueled or h.belt_start then ref.warm_spent="));
+            assert_eq!(source.matches("if not h.self_fueled and not h.belt_start").count(), 2);
+            assert!(!control([&extra]).contains("h.belt_start"));
+        }
+    }
+
     #[test]
     fn seed_is_consumed_before_steady_state() {
         let mut h = json!({"seed":6,"ignition":[{"x":-1,"y":3,"count":6}],"startup_fuel":8.5,"fuel_used":3.25,"feeder_fuel":0.25,

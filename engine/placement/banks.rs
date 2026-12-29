@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 mod tests;
+mod launches;
 
 struct Bank {
     item: String,
@@ -415,6 +416,7 @@ pub(super) fn connect(
     size: P,
     offsets: &[P],
     policy: InletPolicy<'_>,
+    inlet_run:Option<usize>,
 ) -> Answer<Vec<Link>> {
     let InletPolicy {
         inlets,
@@ -430,6 +432,7 @@ pub(super) fn connect(
     let pin = |z: Endpoint| g.sink(z).pin.shift(offsets[z.owner]);
     let mut banks = Vec::new();
     let height = size.1 as usize;
+    let blocked=|y:usize| b.reserved.contains(&P(0,y as i32));
     for (item, targets) in items {
         let width = targets.len();
         if width > height {
@@ -445,6 +448,9 @@ pub(super) fn connect(
             .map_err(|s| format!("{item} {s}"))?;
         let costs = (0..=height - width)
             .map(|y| {
+                if supply.plans.is_empty() && (y..y+width).any(blocked) {
+                    return f64::INFINITY;
+                }
                 if !supply.plans.is_empty() && !supply.plans.iter().any(|v| v.fits(b, y as i32)) {
                     return f64::INFINITY;
                 }
@@ -479,7 +485,7 @@ pub(super) fn connect(
         }
         let center = median(pts);
         let costs = (0..height)
-            .map(|i| 0.7 * (i as f64 - center).abs())
+            .map(|i| if blocked(i){f64::INFINITY}else{0.7 * (i as f64 - center).abs()})
             .collect();
         banks.push(Bank {
             item: item.clone(),
@@ -493,7 +499,12 @@ pub(super) fn connect(
         });
     }
     banks.sort_by(|a, b| a.center.total_cmp(&b.center));
-    let starts = arrange(&banks, height)?;
+    let starts=if let Some(phase)=inlet_run {
+        launches::stage(&mut banks,b,height,pin,phase)?
+    }else{
+        let starts = arrange(&banks, height)?;
+        launches::resolve(&mut banks,b,height,starts,pin)
+    };
     let mut ordered = banks.iter().zip(starts).collect::<Vec<_>>();
     ordered.sort_by_key(|(bank, _)| (!bank.liquid, &bank.item));
     for (bank, y) in ordered {

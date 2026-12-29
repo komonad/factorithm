@@ -30,7 +30,8 @@ pub(super) fn needed(item: &str, rate: f64, policy: &Policy, long: bool) -> Opti
         return None;
     }
     let stack = data().stack(item);
-    let cap = |kind, grip: usize| {
+    let cap = |kind| {
+        let grip = inserters::hand_capacity(kind);
         if inserters::allowed(kind) {
             let effective = stack.min(grip) as f64 / grip as f64;
             inserters::speed(kind, "direct") * policy.hand_use * effective
@@ -39,12 +40,12 @@ pub(super) fn needed(item: &str, rate: f64, policy: &Policy, long: bool) -> Opti
         }
     };
     let speed = if long {
-        cap(LONG, 4)
+        cap(LONG)
     } else {
-        cap(BULK, 12)
-            .max(cap(STACK, 16))
-            .max(cap("fast-inserter", 3))
-            .max(cap("inserter", 3))
+        cap(BULK)
+            .max(cap(STACK))
+            .max(cap("fast-inserter"))
+            .max(cap("inserter"))
     };
     (speed > EPS).then(|| ((rate / speed - EPS).ceil() as usize).max(1))
 }
@@ -102,8 +103,13 @@ impl Demand {
         }
         let mut rotations = Vec::new();
         if !unit.fluids.is_empty() {
-            for turn in 0..4 {
-                let ports = crate::geometry::fluid_sockets(&op.machine, &op.recipe, turn).ok()?;
+            for (turn, mirror) in (0..4).flat_map(|d| [false, true].map(move |m| (d, m))) {
+                if mirror && !data().machines[&op.machine].use_mirroring {
+                    continue;
+                }
+                let ports =
+                    crate::geometry::oriented_sockets(&op.machine, &op.recipe, turn, mirror)
+                        .ok()?;
                 let groups = unit
                     .fluids
                     .keys()

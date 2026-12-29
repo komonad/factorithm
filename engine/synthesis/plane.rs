@@ -5,7 +5,9 @@ use crate::inserters::LONG;
 use std::cmp::Reverse;
 use upstream::Allocation;
 
+pub(super) mod derive;
 mod ports;
+pub(super) use ports::terminals;
 mod pose;
 mod route;
 #[cfg(test)]
@@ -151,6 +153,16 @@ fn score(
         .filter(|e| e.name.ends_with("inserter"))
         .count();
     let towers = b.details["towers"].as_u64().unwrap_or(0) as usize;
+    if policy.island_depth>0 {
+        let (lo,hi)=c.board.bounds();
+        let hull=crate::report::hull::area(&c.board,lo,hi) as usize;
+        let access=c.inputs.len()+c.board.terminals.len();
+        let span=c.size.0.max(c.size.1) as usize;
+        let work=a.units.len()+towers;
+        // Every residual feed needs a launch corridor. Price the projection
+        // of a complete repeated cell, including its service burden.
+        return (Reverse(0), false, hull + 9*towers + access*span/2,work,arms,area);
+    }
     let primary = match policy.objective.as_str() {
         "arms" => arms,
         "inputs" => c.inputs.len(),

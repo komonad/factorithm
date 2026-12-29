@@ -19,15 +19,11 @@ impl<'a> Supply<'a> {
             .enumerate()
             .filter(|(_, e)| e.name.ends_with("inserter"))
         {
-            let n = if arm.name == crate::inserters::LONG {
-                2
-            } else {
-                1
-            };
-            if let Some(&src) = b.occ.get(&arm.pos.step(arm.d, n)) {
+            let Some(stroke)=arm.stroke() else {continue};
+            if let Some(&src) = b.occ.get(&stroke.pickup.tile) {
                 upstream[i].push(src);
             }
-            if let Some(&dst) = b.occ.get(&arm.pos.step(arm.d, -n)) {
+            if let Some(&dst) = b.occ.get(&stroke.drop.tile) {
                 upstream[dst].push(i);
             }
         }
@@ -37,7 +33,8 @@ impl<'a> Supply<'a> {
             .enumerate()
             .filter(|(_, e)| e.name == "recycler")
         {
-            if let Some(&j) = b.occ.get(&crate::recovery::ejection(e.pos, e.d)) {
+            if let Some(&j) = b.occ.get(&e.recycler_drop())
+                .filter(|&&j| !b.entities[j].name.ends_with("inserter")) {
                 upstream[j].push(i);
             }
         }

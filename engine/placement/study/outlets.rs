@@ -11,6 +11,10 @@ struct Run {
     job: Value,
     base: Value,
     changes: Vec<Patch>,
+    #[serde(default)]
+    exchange_passes: usize,
+    #[serde(default)]
+    pipe_passes: usize,
 }
 
 #[derive(Deserialize)]
@@ -30,6 +34,13 @@ fn restore(base: &Value) -> Answer<(Value, Board)> {
     )?;
     let mut b = import::read_board(&raw["blueprint"], None)?;
     import::annotate(&mut b);
+    for r in base["pipes"].as_array().into_iter().flatten() {
+        let (x,y,name):(i32,i32,String)=serde_json::from_value(r.clone()).map_err(|e|e.to_string())?;
+        if !b.get(P(x,y)).is_some_and(|e|matches!(e.name.as_str(), "pipe"|"pipe-to-ground"|crate::board::FLUID) || e.name.ends_with("-valve")) {
+            return Err("fluid probe has no pipe".into());
+        }
+        b.pipes.entry(name).or_default().push(P(x,y));
+    }
     let origin = b.bounds().0;
     let marks = base["layout"]["entities"]
         .as_array()
@@ -139,15 +150,8 @@ fn apply(b: &mut Board, changes: &[Patch]) -> Answer<()> {
         sources.push(trace(b, &old_tree, old.step(E, -1), &c.item)?);
     }
     for e in &b.entities {
-        if e.name.ends_with("inserter") {
-            let r = if e.name == crate::inserters::LONG {
-                2
-            } else {
-                1
-            };
-            if [r, -r]
-                .into_iter()
-                .any(|n| clear.contains(&e.pos.step(e.d, n)))
+        if let Some(s) = e.stroke() {
+            if [s.pickup.tile, s.drop.tile].into_iter().any(|p| clear.contains(&p))
             {
                 return Err("inserter contact".into());
             }
@@ -220,10 +224,28 @@ pub fn outlets(input: &str) -> Answer<String> {
         job,
         mut base,
         changes,
+        exchange_passes,
+        pipe_passes,
     } = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let job = Job::parse(&job.to_string())?;
     let (mut doc, mut b) = restore(&base)?;
-    apply(&mut b, &changes)?;
+    if !changes.is_empty() {apply(&mut b, &changes)?;}
+    let mut improved=false;
+    if exchange_passes>0 {
+        if let Some(belts)=job.inserters.scope(||crate::fabric::access::exchange(&b,exchange_passes.min(24))) {
+            b=belts;
+            improved=true;
+        }
+    }
+    if pipe_passes>0 {
+        if let Some(pipes)=crate::pipeline::shorten(&b,pipe_passes.min(12)) {
+            b=pipes;
+            improved=true;
+        }
+    }
+    if !improved && changes.is_empty() && (pipe_passes>0||exchange_passes>0) {
+        return Err("no shorter joint route".into());
+    }
     let bp = &mut doc["blueprint"];
     bp["entities"] = Value::Array(
         b.entities
@@ -236,11 +258,19 @@ pub fn outlets(input: &str) -> Answer<String> {
     base["blueprint"] = json!(exchange::encode(&doc));
     base["layout"] = report::preview(&b);
     base["ports"] = json!(report::ports(&b));
+    base["pipes"] = json!(report::fluid_probes(&b));
+    base["generator_version"] = json!(crate::GENERATOR_VERSION);
+    if let Some(obj)=base.as_object_mut(){
+        obj.remove("measurement");
+        obj.remove("construction_blueprint");
+    }
     let mut metrics = report::body(&b, &job.build_prices, false);
     metrics["input_index"] = base["metrics"]["input_index"].clone();
     base["metrics"] = metrics;
     base["verified"] = json!(false);
     base["search"] = json!({"outlet_replacements":changes.len()});
+    if exchange_passes>0 {base["search"]["exchange_passes"]=json!(exchange_passes.min(24));}
+    if pipe_passes>0 {base["search"]["pipe_passes"]=json!(pipe_passes.min(12));}
     Ok(base.to_string())
 }
 

@@ -3,7 +3,7 @@
 
 use crate::board::{tiles, Board, Entity, P, STACK};
 use crate::catalog::{data, Rates};
-use crate::inserters::{belt_service, hand_capacity, throughput, LONG};
+use crate::inserters::{belt_service, hand_capacity, throughput};
 use crate::plan::{Process, EPS};
 
 struct Contact<'a> {
@@ -31,26 +31,40 @@ impl Contact<'_> {
         if belt {
             return belt_service(name, item, self.feed, batch);
         }
-        throughput(name, "direct") * batch as f64 / max as f64
+        let direct = throughput(name, "direct") * batch as f64 / max as f64;
+        if self.feed {
+            if let Some(crate::salvage::Role::Outlet { outputs_s, .. }) =
+                self.end.and_then(|e| e.recovery.as_deref())
+            {
+                return direct.min(outputs_s.get(item).copied().unwrap_or_default());
+            }
+        }
+        direct
     }
 }
 
 /// A subset of ingredients may have fewer eligible hands than the entire
 /// recipe. Each eligible arm contributes at most its fastest rate in the set.
 fn service(contacts: &[Contact<'_>], rates: &Rates, adjustable: bool) -> f64 {
+    with_supply(contacts, rates, adjustable, &Rates::new())
+}
+
+// Automatic drops do not consume arm swings. Each co-product has a separate
+// supply bound derived from the same upstream crafting rate.
+fn with_supply(contacts: &[Contact<'_>], rates: &Rates, adjustable: bool, drops: &Rates) -> f64 {
     let items = rates
         .iter()
         .filter(|(k, &q)| q > EPS && !data().is_fluid(k))
         .collect::<Vec<_>>();
-    if contacts.is_empty() || items.is_empty() {
+    if (contacts.is_empty() && drops.is_empty()) || items.is_empty() {
         return f64::INFINITY;
     }
     if let &[(name, &q)] = items.as_slice() {
-        return contacts
+        let available = contacts
             .iter()
             .map(|h| h.rate(name, adjustable))
-            .sum::<f64>()
-            / q;
+            .sum::<f64>();
+        return (available + drops.get(name).copied().unwrap_or_default()) / q;
     }
     let hands = contacts
         .iter()
@@ -65,9 +79,10 @@ fn service(contacts: &[Contact<'_>], rates: &Rates, adjustable: bool) -> f64 {
     for subset in 1..1usize << items.len() {
         let mut demand = 0.;
         let mut available = 0.;
-        for (j, (_, &q)) in items.iter().enumerate() {
+        for (j, (name, &q)) in items.iter().enumerate() {
             if subset & (1 << j) != 0 {
                 demand += q;
+                available += drops.get(*name).copied().unwrap_or_default();
             }
         }
         for speeds in &hands {
@@ -90,13 +105,31 @@ pub(super) fn limit(b: &Board, pos: P, op: &Process, commissioned: bool) -> f64 
     };
     let mut input = Vec::new();
     let mut output = Vec::new();
+    let mut drops = Rates::new();
     for p in tiles(pos, machine.size + P(4, 4)) {
-        let Some(arm) = b.get(p).filter(|e| e.name.ends_with("inserter")) else {
+        let Some(arm) = b.get(p) else { continue };
+        if arm.name == "recycler" {
+            // Count the outlet once, at the edge tile behind the chute.
+            let drop = arm.recycler_drop();
+            if p == drop.step(arm.d ^ 2, 1) && b.get(drop).is_some_and(|e| e.pos == pos) {
+                if let Some(crate::salvage::Role::Outlet { outputs_s, .. }) =
+                    arm.recovery.as_deref()
+                {
+                    for (k, q) in outputs_s {
+                        if op.inputs.contains_key(k) {
+                            *drops.entry(k.clone()).or_default() += q;
+                        }
+                    }
+                }
+            }
             continue;
-        };
-        let reach = if arm.name == LONG { 2 } else { 1 };
-        let a = b.get(arm.pos.step(arm.d, reach));
-        let z = b.get(arm.pos.step(arm.d, -reach));
+        }
+        if !arm.name.ends_with("inserter") {
+            continue;
+        }
+        let Some(stroke) = arm.stroke() else { continue };
+        let a = b.get(stroke.pickup.tile);
+        let z = b.get(stroke.drop.tile);
         if a.is_some_and(|e| e.pos == pos) {
             output.push(Contact {
                 arm,
@@ -111,12 +144,24 @@ pub(super) fn limit(b: &Board, pos: P, op: &Process, commissioned: bool) -> f64 
             });
         }
     }
-    // A recycler ejects directly from its output inventory without a drop arm.
+    let inbound = with_supply(&input, &op.inputs, false, &drops);
     if machine.name == "recycler" {
-        return service(&input, &op.inputs, false);
+        if output.is_empty() {
+            return inbound;
+        }
+        let sink = b
+            .get(machine.recycler_drop())
+            .and_then(|e| data().recipes.get(&e.recipe));
+        let manual = op
+            .outputs
+            .iter()
+            .filter(|(k, _)| !sink.is_some_and(|r| r.inputs.iter().any(|(item, _)| item == *k)))
+            .map(|(k, &v)| (k.clone(), v))
+            .collect();
+        return inbound.min(service(&output, &manual, false));
     }
     let adjustable = !commissioned && op.outputs.len() == 1;
-    service(&input, &op.inputs, false).min(service(&output, &op.outputs, adjustable))
+    inbound.min(service(&output, &op.outputs, adjustable))
 }
 
 #[cfg(test)]
@@ -227,6 +272,37 @@ mod tests {
             feed: true,
         };
         assert_eq!(service(&[reserved], &rates, false), 0.);
+    }
+
+    #[test]
+    fn automatic_input_has_a_separate_product_budget() {
+        let job = Job::parse(
+            r#"{"surface":"fulgora","per_min":{"accumulator":60},"raw":["battery","iron-plate"]}"#,
+        )
+        .unwrap();
+        let plan = plan::for_layout(&job).unwrap();
+        let op = plan
+            .processes
+            .iter()
+            .find(|p| p.recipe == "accumulator")
+            .unwrap();
+        let mut b = Board::default();
+        let center = P(4, 0);
+        b.machine(op, center, N).unwrap();
+        let x = center.0 - b.get(center).unwrap().size.0 / 2 - 2;
+        let source = b.add("recycler", P(x, 0), E, json!({})).unwrap();
+        b.entities[source].recipe = "iron-gear-wheel-recycling".into();
+        let face = center.step(N, b.get(center).unwrap().size.1 / 2 + 1);
+        let arm = b.add(crate::board::BULK, face, N, json!({})).unwrap();
+        b.entities[arm].cargo.push("battery".into());
+        assert_eq!(limit(&b, center, op, false), 0.);
+        b.entities[source].recovery = Some(std::sync::Arc::new(crate::salvage::Role::Outlet {
+            capacity_s: 0.4,
+            outputs_s: Rates::from([("iron-plate".into(), 0.2)]),
+        }));
+        assert_eq!(limit(&b, center, op, false), 0.1);
+        b.entities[source].d = crate::board::W;
+        assert_eq!(limit(&b, center, op, false), 0.);
     }
 
     #[test]

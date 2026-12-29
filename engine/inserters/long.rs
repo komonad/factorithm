@@ -2,7 +2,7 @@
 //! same machine. Shorten only the final straight section of a private feed.
 use super::{long_feed, LONG};
 use crate::{
-    board::{Board, Entity, BULK, EXPRESS, LOAD, P, TURBO},
+    board::{BeltTier, Board, Entity, BULK, LOAD, P},
     catalog::data,
     plan::{Job, Plan},
     towers,
@@ -45,10 +45,9 @@ fn candidates(b: &Board, plan: &Plan, utilization: f64) -> Vec<(usize, P)> {
         return vec![];
     }
     let mut contacts = BTreeMap::<P, usize>::new();
-    for e in b.entities.iter().filter(|e| e.name.ends_with("inserter")) {
-        let reach = if e.name == LONG { 2 } else { 1 };
-        for n in [-reach, reach] {
-            *contacts.entry(e.pos.step(e.d, n)).or_default() += 1;
+    for s in b.entities.iter().filter_map(Entity::stroke) {
+        for p in [s.pickup.tile, s.drop.tile] {
+            *contacts.entry(p).or_default() += 1;
         }
     }
     let wired: BTreeSet<_> = b
@@ -96,7 +95,7 @@ fn candidates(b: &Board, plan: &Plan, utilization: f64) -> Vec<(usize, P)> {
         let d = (arm.d + 2) % 4;
         if ![tail, source].iter().all(|&p| {
             b.get(p).is_some_and(|e| {
-                matches!(e.name.as_str(), TURBO | EXPRESS)
+                BeltTier::by_name(&e.name).is_some_and(|t| e.name == t.ground)
                     && e.d == d
                     && e.cargo == arm.cargo
                     && e.attrs.as_object().is_some_and(|a| a.is_empty())
@@ -168,6 +167,7 @@ mod tests {
             "raw":["iron-plate", "iron-gear-wheel", "electronic-circuit"],
             "buildings":{"inserter":"assembling-machine-3"},
             "objective":"cost",
+            "joint_search_steps":0,
             "attempts":1,
             "seed":1
         })

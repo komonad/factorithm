@@ -61,14 +61,21 @@ impl Policy {
                 .get("objective")
                 .and_then(Value::as_str)
                 .unwrap_or(match job.objective.as_str() {
-                    "area" | "compact" | "machine_occupancy" => "area",
+                    "area"
+                    | "compact"
+                    | "machine_occupancy"
+                    | "non_routing_occupancy"
+                    | "manhattan_hull" => "area",
                     "cost" => "cost",
                     _ => "arms",
                 })
                 .into(),
             direct: flag("direct", true),
-            dense: job.machine_density(),
+            dense: flag("dense",job.machine_density()),
             contact: None,
+            series: None,
+            island_depth: 0,
+            compose:None,
             row_limit: None,
             duplex: false,
             allow_spur: job.discharge != "straight",
@@ -139,6 +146,14 @@ impl Policy {
                         })
                 };
                 match choice[1].as_str() {
+                    Some("compose") => {
+                        let [depth, index]:[usize;2]=serde_json::from_value(choice[2].clone())
+                            .map_err(|_|format!("{item} 的组合参数需要层数和序号"))?;
+                        if !(1..=64).contains(&depth){return Err("组合深度应在 1 到 64 之间".into())}
+                        local.compose=Some((depth,index));
+                    }
+                    Some("island_depth") => local.island_depth=amount(0,3)?,
+                    Some("series") => local.series = Some(amount(0, 7)?),
                     Some("contact") => {
                         local.contact = Some(
                             choice[2]
@@ -352,7 +367,8 @@ impl Builder {
         owner
     }
 
-    fn targets(&mut self, job: &Job, plan: &Plan, policy: &Policy, trial: usize) -> Answer<()> {
+    fn targets(&mut self, job: &Job, plan: &Plan, policy: &Policy, trial: usize,
+        rows:&[crate::solver::assembly::Program]) -> Answer<()> {
         for k in order::targets(job, plan) {
             let policy = policy.for_item(job, k)?;
             let amount = plan.outputs_s[k];
@@ -363,13 +379,19 @@ impl Builder {
                 continue;
             }
             let (belts, q, both) = output_load(k, amount);
+            // A materialized discharge delivers a single belt, including
+            // a two-lane belt from opposed banks. It needs no second join.
+            if rows.iter().any(|p|p.rows.iter().any(|(name,_)|name==k)){
+                self.add(junction(k,&[amount],true)?,true);
+                continue;
+            }
             for _ in 0..belts {
-                let combined = if policy.duplex && both {
+                let combined = if policy.compose.is_none() && policy.duplex && both {
                     Some(
                         duplex::build(plan, &policy, k, q)
                             .ok_or_else(|| format!("{k} 无法在同一排汇集两条车道"))?,
                     )
-                } else if policy.direct && policy.towers >= 7 && policy.fan {
+                } else if policy.compose.is_none() && policy.island_depth==0 && policy.direct && policy.towers >= 7 && policy.fan {
                     clusters::fan_variant(
                         plan,
                         k,
@@ -440,6 +462,14 @@ impl Builder {
                 as usize)
                 .max(1);
             if group {
+                if op.outputs.len() > 1 && job.floor.get("headers").is_some_and(|v|v==true) {
+                    if let Some(row) = headers::bank(plan, step, n, policy.variant)
+                        .filter(|r| job.max_depth.is_none_or(|w| r.cell.size.0 <= w))
+                    {
+                        pure.push(row);
+                        continue;
+                    }
+                }
                 if let Some(row) = liquid::bank(plan, step, n, policy.variant)
                     .filter(|r| job.max_depth.is_none_or(|w| r.cell.size.0 <= w))
                 {
@@ -663,6 +693,19 @@ impl Supply<'_> {
         self.rows
             .entry(q.to_bits())
             .or_insert_with(|| {
+                if let Some(mode) = self.policy.series {
+                    return transfer_rows::series(self.plan, self.policy, self.item, q, mode);
+                }
+                if let Some((depth,index))=self.policy.compose {
+                    let options=plane::derive::catalog(self.plan,self.policy,self.step,self.item,q,depth,24);
+                    return Block::alternatives(options,index);
+                }
+                if self.policy.island_depth>0 {
+                    if let Some(block)=plane::search(self.plan,self.policy,self.step,self.item,q,
+                        self.policy.island_depth,24) {
+                        return Some(block);
+                    }
+                }
                 if let Some(b) =
                     transfer_rows::select(self.plan, self.policy, self.step, self.item, q)
                 {
@@ -720,6 +763,8 @@ impl Supply<'_> {
         let full = consumer.full.contains(&target.port);
         if !full
             && self.policy.contact.is_none()
+            && self.policy.compose.is_none()
+            && self.policy.island_depth==0
             && self.policy.direct
             && self.policy.towers >= 7
             && q <= 110.
@@ -797,7 +842,7 @@ impl Supply<'_> {
     }
 
     fn combine(&mut self, groups: &VecDeque<Group>) -> Option<Block> {
-        if self.policy.contact.is_some() {
+        if self.policy.series.is_some() || self.policy.compose.is_some() || self.policy.contact.is_some() || self.policy.island_depth>0 {
             return None;
         }
         if let Some(row) = self.through_row(groups) {
@@ -871,12 +916,12 @@ impl Supply<'_> {
                 }
                 continue;
             }
-            if self.policy.switches {
+            if self.policy.switches && self.policy.compose.is_none() {
                 if let Some(switched) = batch::coalesce(self.plan, &row) {
                     row = switched;
                 }
             }
-            if endpoints.len() >= 2
+            if self.policy.compose.is_none() && endpoints.len() >= 2
                 && self.policy.opposed > 0
                 && !self.balance_mixed(b, &row, &endpoints)
                 && !self.plan.outputs_s.contains_key(self.item)
@@ -1027,7 +1072,27 @@ fn build(job: &Job, plan: &Plan, trial: usize, inputs: Inputs) -> Answer<Graph> 
     let order = order::solids(job, plan, &ops)?;
     let probe = plane::probe(plan, trial);
     let mut b = Builder::default();
-    b.targets(job, plan, &policy, trial)?;
+    let programs:Vec<crate::solver::assembly::Program>=job.design.get("assembly")
+        .map(|raw|serde_json::from_value(raw.clone())).transpose()
+        .map_err(|e|format!("接触面选择无效 {e}"))?.unwrap_or_default();
+    b.targets(job, plan, &policy, trial,&programs)?;
+    for pr in programs{
+        let mut rates=BTreeMap::new();
+        for (k,_) in &pr.rows{
+            let endpoints=b.pending.get(k).ok_or_else(||format!("缺少 {k} 的下游接口"))?;
+            rates.insert(k.clone(),b.sum(endpoints));
+        }
+        let row=crate::solver::assembly::compile(plan,&pr,&rates)?;
+        // A product on one discharge lane can also feed the other recipe.
+        // Only the requests priced above belong to this block's outputs.
+        let captured=row.cell.outputs.iter().map(|out| {
+            b.pending.remove(&out.name).ok_or("接触面重复供应")
+        }).collect::<Result<Vec<_>,_>>()?;
+        let owner=b.add(row,true);
+        for (port,requests) in captured.iter().enumerate(){
+            b.split_to(Endpoint{owner,port},requests)?;
+        }
+    }
     if inputs == Inputs::External && stone_loop(plan) {
         let mut sinks = casting::stone_sinks(job, plan, trial)?;
         if sinks.len() == 1 && policy.direct && trial % 3 != 2 {
@@ -1066,6 +1131,9 @@ fn build(job: &Job, plan: &Plan, trial: usize, inputs: Inputs) -> Answer<Graph> 
             continue;
         };
         for (step, requests) in b.allocate_sources(plan, &k, requests, trial, inputs)? {
+            if data().machines[&plan.processes[step].machine].vector_to_place_result.is_some() {
+                return Err(format!("{k} 的自动出料口尚未绑定接收端"));
+            }
             let limit = policy
                 .lane
                 .min(data().belt_rate(&k) * 0.5)
@@ -1821,6 +1889,33 @@ mod tests {
             assert!((recovered.iter().map(|&p| graph.sink(p).rate).sum::<f64>() - 97.).abs() < EPS);
         }
         Ok(())
+    }
+
+    #[test]
+    fn common_belt_keeps_intra_recipe_demand_upstream() -> Answer<()> {
+        let mut cfg:Value=serde_json::from_str(include_str!("../../examples/circuit-bus.json")).unwrap();
+        cfg["per_min"]=json!({"electronic-circuit":120,"advanced-circuit":60});
+        cfg["beacons"]=json!(false);
+        cfg["machine_modules"]=json!(false);
+        cfg["design"]=json!({"shared":true,"assembly":[{"rows":[
+            ["electronic-circuit",0],["advanced-circuit",0]
+        ]}]});
+        let job=Job::parse(&cfg.to_string())?;
+        let plan=crate::plan::for_layout(&job)?;
+        job.inserters.scope(||job.quality.build(job.modules,||crate::inserters::dispatch(&job,&plan,||{
+            let g=lower(&job,&plan,0)?;
+            assert!(g.edges.iter().all(|(a,b)|a.owner!=b.owner));
+            let row=g.blocks.iter().find(|b|b.kind=="assembly").unwrap();
+            assert!(row.cell.board.entities.iter().any(|e|e.size==P(4,4)));
+            assert_eq!(row.cell.outputs.len(),2);
+            assert!(row.cell.inputs.iter().any(|i|i.name=="electronic-circuit"));
+            for (i,op) in plan.processes.iter().enumerate(){
+                let used=g.blocks.iter().flat_map(|b|&b.cell.services).filter(|s|s.step==i)
+                    .map(|s|s.required).sum::<f64>();
+                assert!((op.runs_s-used).abs()<EPS,"{} {used} vs {}",op.recipe,op.runs_s);
+            }
+            Ok(())
+        })))
     }
 
     #[test]

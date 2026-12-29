@@ -197,7 +197,7 @@ pub(super) fn preferences(m: &Model, share: f64) -> BTreeMap<P, f64> {
             let mut below = false;
             for &id in &s.ids {
                 let c = &m.clients[id];
-                let offset = 2 * (c.pos.1 - s.pos.1) + c.side % 2 - 1;
+                let offset = 2 * (c.pos.1 - s.pos.1) + c.size.1 % 2 - 1;
                 above |= offset <= -6;
                 below |= offset >= 6;
             }

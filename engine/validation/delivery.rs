@@ -17,7 +17,16 @@ pub(crate) fn instrument<'a>(
             .as_array()
             .is_some_and(|a| a.iter().any(|s| s["fluid_products"].is_object()))
     });
+    let bins=specs.iter().any(|v|v["storage"].is_array());
     let base = control(super::supply::control(specs), period);
+    let base=if bins {
+        Cow::Owned(super::supply::apply(base.into_owned(),[
+            ("local function inspect(c,at_start)",format!("{}\nlocal function inspect(c,at_start)\n  inventory_boundary(c,at_start)",include_str!("lua/storage.lua"))),
+            ("local function track(c)","local function track(c)\n  if c.bin_arms then track_storage(c) end".into()),
+            ("local function measure(c,elapsed)", "local function measure(c,elapsed)\n  if cfg.stall then storage_stall(c,elapsed) end".into()),
+            ("buffer_checks=buffer_checks,","storage=c.storage,storage_pressure=c.storage_pressure,buffer_checks=buffer_checks,".into()),
+        ]))
+    }else{base};
     if !fluid || period.is_null() {
         return base;
     }

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tomllib
 import zipfile
+import zlib
 from pathlib import Path
 
 
@@ -48,7 +49,7 @@ def main(site, exe, output):
     lines = [
         f"# Factorithm {version}",
         "",
-        "双击 `Factorithm.html` 打开离线生成器。接入基地时，请替换 Editor Extensions 测试接口并连接电网。",
+        "双击 `Factorithm.html` 打开离线生成器。`blueprints` 目录提供施工图，接入基地原料与电网即可使用。`fixtures` 目录保留带 Editor Extensions 接口的测试图。",
         "",
         "在解压目录打开 PowerShell，运行 `.\\factorithm.exe generate examples/rocket-90.json -o output/rocket` 生成蓝图。",
         "",
@@ -71,7 +72,12 @@ def main(site, exe, output):
             key,
         )
         files[f"examples/{key}.json"] = Path(f"examples/{key}.json").read_bytes()
-        files[f"blueprints/{key}.txt"] = (result["blueprint"] + "\n").encode()
+        built = result.get("construction_blueprint")
+        check(built and sha(built.encode()) == record.get("construction_sha256"), key + " construction")
+        construction = json.loads(zlib.decompress(base64.b64decode(built[1:])))["blueprint"]
+        check(all(not e["name"].startswith("ee-") for e in construction["entities"]), key + " fixture")
+        files[f"blueprints/{key}.txt"] = (built + "\n").encode()
+        files[f"fixtures/{key}.txt"] = (result["blueprint"] + "\n").encode()
         files[f"measurements/{key}.json"] = (
             json.dumps(record, ensure_ascii=False, indent=2) + "\n"
         ).encode()

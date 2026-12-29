@@ -8,11 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) mod cut;
 pub(super) mod pose;
 pub(super) mod sequence;
+pub(crate) use sequence::grouped;
 pub(crate) mod supply;
 
 pub(crate) fn enabled(job: &Job, plan: &Plan, standard: Option<&crate::report::Candidate>) -> bool {
-    job.placement == PlacementMode::Adaptive
-        && job.floor.is_empty()
+    job.placement == PlacementMode::Adaptive && eligible(job, plan, standard)
+}
+
+fn eligible(job: &Job, plan: &Plan, standard: Option<&crate::report::Candidate>) -> bool {
+    job.floor.is_empty()
         && job.design.is_empty()
         && job.allocation.is_empty()
         && job.layout_search.is_empty()
@@ -30,6 +34,15 @@ pub(crate) fn enabled(job: &Job, plan: &Plan, standard: Option<&crate::report::C
         && !data().lightning.contains_key(&plan.surface)
         && !job.platform()
         && !super::regions::large(job, plan)
+}
+
+pub(crate) fn can_refit(job: &Job, plan: &Plan) -> bool {
+    (job.best_effort || job.placement == PlacementMode::Adaptive)
+        && (job.max_depth.is_some() || job.max_interface.is_some())
+        && job.joint_search_steps != Some(0)
+        && plan.processes.len() > 1
+        && eligible(job, plan, None)
+        && (job.placement == PlacementMode::Adaptive || !explore::large(job, plan))
 }
 
 pub(crate) fn apply(job: &Job, graph: &mut Graph) -> Answer<()> {
@@ -97,7 +110,10 @@ fn decompose(job: &Job, demand: &Plan, trial: usize) -> Answer<Graph> {
 
 /// A long production row can be broken at a rate boundary. Rebuild all
 /// upstream allocations because splitting its outlet changes every input.
-fn split(job: &mut Job, g: &Graph, extent: i32) -> bool {
+pub(crate) fn split(job: &mut Job, g: &Graph, extent: i32) -> bool {
+    if extent < 1 {
+        return false;
+    }
     let mut limits = BTreeMap::<&str, f64>::new();
     for b in &g.blocks {
         if !matches!(b.kind, "row" | "coupled") || b.cell.size.0 <= extent {
@@ -156,6 +172,10 @@ fn fits_cell(job: &Job, block: &crate::synthesis::Block) -> bool {
 }
 
 pub(crate) fn proposal(base: &Job, demand: &Plan, trial: usize) -> Answer<Job> {
+    proposed_frame(base,demand,trial).map(|pair|pair.0)
+}
+
+fn proposed_frame(base: &Job, demand: &Plan, trial: usize) -> Answer<(Job,Option<crate::board::P>)> {
     let (mut job, mut g) = explore::seed_floor(base, demand, trial)?;
     // A transfer fixes the distance between production rows. If neither
     // orientation fits, give those stages independent positions and rebuild
@@ -250,14 +270,18 @@ pub(crate) fn proposal(base: &Job, demand: &Plan, trial: usize) -> Answer<Job> {
             }
         }
     }
-    if sequence::optimize(&mut job, &g, trial, &rotations)? {
-        return Ok(job);
+    let frame=sequence::optimize(&mut job, &g, trial, &rotations)?;
+    if frame.is_some() {
+        return Ok((job,frame));
     }
     if !rotations.is_empty() {
         job.floor.insert("rotations".into(), json!(rotations));
     }
-    Ok(job)
+    Ok((job,None))
 }
+
+mod profiles;
+pub(crate) use profiles::frontier;
 
 #[cfg(test)]
 mod tests {

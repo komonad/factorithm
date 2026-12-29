@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[path = "heat/battery.rs"]
 mod battery;
+mod boundary;
+pub(crate) use boundary::{bank_access, extend_ports, ignition as ignition_load};
 #[path = "heat/compact.rs"]
 mod compact;
 #[path = "heat/crossings.rs"]
@@ -74,6 +76,7 @@ fn controlled_at(b: &mut Board, p: P, pickup: P, dir: u8, fuel: &str) -> Answer<
 }
 
 pub fn reserve(b: &mut Board, size: P, plan: &Plan, trial: usize, job: &Job) -> Answer<()> {
+    let existing = b.ports.len();
     let t = &data().thermal;
     let load = heating(b);
     let count = battery::planned(load, plan.processes.len(), trial);
@@ -92,7 +95,9 @@ pub fn reserve(b: &mut Board, size: P, plan: &Plan, trial: usize, job: &Job) -> 
         })
         .ok_or("没有可供独立计量的供热燃料")?;
     if count > 2 {
-        return battery::reserve(b, size, count, trial, k);
+        battery::reserve(b, size, count, trial, k)?;
+        b.ports.rotate_left(existing);
+        return Ok(());
     }
     if count * 3 > size.1 {
         return Err("热源供料端口数量不足".into());
@@ -110,6 +115,9 @@ pub fn reserve(b: &mut Board, size: P, plan: &Plan, trial: usize, job: &Job) -> 
             };
         add_tower(b, p, y, k)?;
     }
+    // Thermal routing treats the first bank as the dedicated fuel supply.
+    // A mounted production row can already have product ports on the board.
+    b.ports.rotate_left(existing);
     Ok(())
 }
 
@@ -465,7 +473,8 @@ pub fn finish(b: &mut Board) -> Answer<Value> {
         e.attrs["control_behavior"] = json!({"circuit_enabled":true,"circuit_condition":{
             "first_signal":{"type":"virtual","name":"signal-T"},"comparator":"<","constant":c}});
     }
-    let k = &b.ports[0].1;
+    let (_, k, _) = b.ports.first().filter(|(_, k, out)| !out && t.fuels.contains_key(k))
+        .ok_or("供热网络缺少独立燃料入口")?;
     Ok(
         json!({"networks":network::Network::trace(b)?.counts.len(),"edge_columns":network::columns(b),
             "watts":demand,"capacity_watts":tower_watts()*n as f64,"sources":n,"pipes":steps.len(),"setpoint_c":c,"longest_path":longest,

@@ -141,7 +141,10 @@
                   <option value="area">最小面积</option>
                   <option value="compact">紧凑布局</option>
                   <option value="machine_occupancy">生产建筑占地率</option>
+                  <option value="non_routing_occupancy">非管带占地率</option>
+                  <option value="manhattan_hull">整厂曼哈顿凸包</option>
                   <option value="alignment">设备成排</option>
+                  <option value="pattern_score">排布规律度</option>
                   <option value="layout_complexity">简化布局</option>
                   <option value="occupancy">地面利用率</option>
                   <option value="arms">最少机械臂</option>
@@ -302,6 +305,20 @@
                   <div class="field">
                     <input type="number" min="0" max="100" step="any" inputmode="decimal"
                       id="min_machine_occupancy" aria-describedby="machine-occupancy-info" placeholder="不限" /><small>%</small>
+                  </div>
+                </div>
+                <div>
+                  <label for="min_non_routing_occupancy">最低非管带占地率</label>
+                  <div class="field">
+                    <input type="number" min="0" max="100" step="any" inputmode="decimal"
+                      id="min_non_routing_occupancy" aria-describedby="envelope-info" placeholder="不限" /><small>%</small>
+                  </div>
+                </div>
+                <div>
+                  <label for="max_manhattan_hull">最大曼哈顿凸包</label>
+                  <div class="field">
+                    <input type="number" min="1" step="1" inputmode="numeric"
+                      id="max_manhattan_hull" aria-describedby="envelope-info" placeholder="不限" /><small>格</small>
                   </div>
                 </div>
                 <div>
@@ -497,6 +514,9 @@
             <button type="button" id="download-text" data-icon="save">
               下载蓝图串 <small>TXT</small>
             </button>
+            <button type="button" id="download-test" data-icon="save" hidden>
+              带测试接口的蓝图串 <small>TXT</small>
+            </button>
             <button type="button" id="download-image" data-icon="image">
               保存全图 <small>PNG</small>
             </button>
@@ -545,6 +565,7 @@
               <option value="heat">供热网络</option>
             </select>
             <button type="button" id="grid" aria-pressed="false">网格</button>
+            <button type="button" id="hull" aria-pressed="false">整厂曼哈顿凸包</button>
             <button type="button" id="beltLinks" aria-pressed="false">地下带连线</button>
             <button type="button" id="pipeLinks" aria-pressed="false">地下管连线</button>
             <button type="button" id="wires" aria-pressed="false">供电与信号连线</button>
@@ -674,6 +695,7 @@
           <summary>插件与插件塔 <small id="modules-hint"></small><i data-icon="angle"></i></summary>
           <div class="equipment-switches">
             <label><input type="checkbox" id="machine-modules" />机内插件</label>
+            <label><input type="checkbox" id="fill-machine-slots" />自动填槽</label>
             <label><input type="checkbox" id="allow-beacons" />插件塔</label>
           </div>
           <table class="module-fields" aria-label="插件等级与品质">
@@ -728,8 +750,8 @@
             <div>
               <label for="alignment">电网对齐</label>
               <select id="alignment">
-                <option value="adaptive">自适应</option>
                 <option value="free">自由布局</option>
+                <option value="adaptive">优先横竖连线</option>
                 <option value="strict">严格对齐</option>
               </select>
             </div>
@@ -977,7 +999,7 @@
         <h3 id="timing-title">整组更新耗时</h3>
         <p id="timing-run"></p>
         <h3>数据适用范围</h3>
-        <p>实测对应当前示例的蓝图串、增产研究和测试接口。测试在平整地表运行，供料充足，电网可用。调整配置后生成的新图需要单独验证。</p>
+        <p>实测对应当前示例的蓝图串、增产研究和测试接口。测试在平整地表运行，供料充足，电网可用。施工蓝图用普通带口和管口接入外供，需自接电网。调整配置后生成的新图需要单独验证。</p>
       </div>
     </dialog>
 
@@ -1061,7 +1083,7 @@
         </p>
         <h3>设备与电网</h3>
         <p id="machine-help">
-          取消勾选“插件塔”会禁用全厂的插件塔。取消“机内插件”会清空所有生产设备的插件槽。也可以在每道配方下限定机型、允许的产能插件数量和速度插件数量，两者总数小于槽位数时，剩余槽位留空。
+          取消勾选“插件塔”会禁用全厂的插件塔。取消“机内插件”会清空所有生产设备的插件槽。开启机内插件、取消“自动填槽”，可只给指定工序装插件。也可以在每道配方下限定机型、允许的产能插件数量和速度插件数量，两者总数小于槽位数时，剩余槽位留空。
         </p>
         <p>
           预览中红色为加长机械臂，绿色为集装机械臂。加长臂可跨带取料或出料，热能机械臂用于供暖启动。禁用堆叠机械臂后，厂内出货按单层运力规划。传送带、管道、箱子和电路元件使用普通品质。
@@ -1111,6 +1133,12 @@
         <p id="occupancy-info">
           用建筑占用的格数除以主体矩形面积，外部接口和地板均不计入。选择“地面利用率”目标可兼顾空地、面积和物流成本。也可以在“布局条件”中指定最低百分比，与任何目标组合使用。
         </p>
+        <h3>非管带占地率与整厂曼哈顿凸包</h3>
+        <p id="envelope-info">
+          非管带占地率是厂内设备去掉带、分流器、管道、泵及溢流阀后的占地格数除以厂区矩形面积。地下出入口也归入管带。
+          整厂曼哈顿凸包包含这些管带。在每个格子上沿两条坐标轴划分四个闭象限，四个象限都能找到工厂格时，该格计入凸包。
+          两项指标均排除测试接口与测试电源。可在“图层与辅助线”中打开凸包边界。
+        </p>
         <h3>紧凑布局、设备成排与简化布局</h3>
         <p>
           “紧凑布局”把占地面积和物流用量相加。传送带、管道计入地下跨度，机械臂、箱子、储液罐和热管按占用的格数计。
@@ -1154,7 +1182,7 @@
         <p>
           启用《异星工厂》太空时代和 Editor
           Extensions。复制蓝图串，在游戏快捷栏选择“导入字符串”并粘贴。图纸使用永续输入和输出。
-          行星工厂没有内置测试电源时，请接入外部电网。太空平台由地板配电，需另备发电设备。
+          行星工厂需接入外部电网。太空平台由地板配电，需另备发电设备。
         </p>
         <p>
           载入示例会复制生产配置和布局种子，搜索强度默认为“均衡”，轮数上限留空。示例卡片记录生成这张图使用的种子和轮数。继续搜索时可能找到更好的布局。点击“游戏实测”可查看定速取货记录。

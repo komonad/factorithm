@@ -169,7 +169,7 @@ pub(super) fn build(
         weight: 0.,
         optimize: true,
     };
-    let links = banks::connect(&graph, plan, &mut b, dims, &[P(0, 0)], policy)?;
+    let links = banks::connect(&graph, plan, &mut b, dims, &[P(0, 0)], policy,None)?;
     let mut original = BTreeMap::new();
     for ((i, k), mut points) in liquids {
         let key = format!("{k}:{i}");

@@ -1,14 +1,17 @@
 import { $, button, element, showDialog } from "./controls.js";
 
 const labels = {
-  compact: "占地与物流合计", logistics_tiles: "物流用量",
+  recycler_sorting: "机内分料覆盖率",
+  compact: "占地与物流合计", logistics_tiles: "物流用量", cohesion_cost: "内聚排布代价",
+  equipment_gaps: "设备间空隙", largest_equipment_gap: "设备间最大空矩形", irregular_tiles: "未成组设备占地",
   beacon_run_score: "塔排平方分",
   machine_run_score: "机器排平方分", arm_run_score: "机械臂排平方分",
-  row_score: "成排总分", alignment: "设备成排分",
+  row_score: "成排总分", alignment: "设备成排分", pattern_score: "排布规律度", arm_symmetry: "抓手镜像占比",
   layout_complexity: "布局复杂度", belt_changes: "传送带变化点",
   double_beacon_span: "背靠背塔排重叠",
   area: "占地面积", interface_width: "接口宽度", depth: "进深", occupancy: "地面利用率",
   machine_occupancy: "生产建筑占地率",
+  non_routing_occupancy: "非管带占地率", manhattan_hull: "整厂曼哈顿凸包",
   aspect_ratio: "长宽比", empty_tiles: "空地", largest_void: "最大空矩形", open_area: "开放空地",
   inlet_open_area: "入口空地", used: "实体占地", cost: "造价", inputs: "输入消耗", input_belts: "输入带数",
   wiring: "总走线长度", belts: "传送带长度", pipes: "管线长度", turns: "总转弯数",
@@ -28,8 +31,8 @@ const aliases = {
   cost_index: "cost", input_index: "inputs", routing_tiles: "wiring", belt_tiles: "belts",
   pipe_tiles: "pipes", underground_pairs: "underground",
 };
-const maximize = new Set(["occupancy", "machine_occupancy", "shared_rows", "direct", "beacon_joins", "beacon_run_score",
-  "machine_run_score", "arm_run_score", "row_score", "alignment"]);
+const maximize = new Set(["occupancy", "machine_occupancy", "non_routing_occupancy", "shared_rows", "direct", "beacon_joins", "beacon_run_score",
+  "machine_run_score", "arm_run_score", "row_score", "alignment", "pattern_score", "arm_symmetry", "recycler_sorting"]);
 const metric = (key) => Object.hasOwn(aliases, key) ? aliases[key] : key;
 
 export function readOrder(order = []) {

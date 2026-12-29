@@ -1,15 +1,23 @@
 {
   "surface": "fulgora",
   "per_min": {
-    "electromagnetic-science-pack": 60
+    "electromagnetic-science-pack": 120
   },
   "raw": [
     "scrap",
     "heavy-oil"
   ],
   "planner": "auto",
-  "objective": "area",
+  "objective": "inputs",
+  "optimize": ["area", "pattern_score", "wiring"],
   "levels": {
+    "steel-plate": 0,
+    "low-density-structure": 0,
+    "processing-unit": 0,
+    "plastic-bar": 0,
+    "asteroid": 0,
+    "rocket-fuel": 0,
+    "rocket-part": 0,
     "scrap-recycling": 0
   },
   "expected": true,
@@ -17,7 +25,7 @@
   "recycle_overflow": true,
   "constraints": {
     "construction": "connected",
-    "max_interface_width": 28
+    "minimum_input_belts": true
   },
   "seed": 3,
   "attempts": 6,
@@ -36,15 +44,14 @@
   "belts": {
     "allowed": [
       "basic",
-      "fast",
-      "express"
+      "fast"
     ],
     "input": {
-      "tier": "express",
+      "tier": "fast",
       "stacked": false
     },
     "output": {
-      "tier": "express",
+      "tier": "basic",
       "stacked": false
     }
   },
@@ -75,5 +82,6 @@
   "power": {
     "pole": "substation",
     "quality": "normal"
-  }
+  },
+  "beacons": true
 }

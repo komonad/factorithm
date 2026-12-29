@@ -3,7 +3,7 @@ use crate::board::{dimensions, Entity, P};
 use crate::catalog::data;
 
 mod boxes;
-pub(crate) use boxes::circuits;
+pub(crate) use boxes::{circuits, Circuit};
 
 pub fn footprint(name: &str, turns: u8) -> (i32, i32) {
     let P(w, h) = dimensions(name, turns);
@@ -16,8 +16,22 @@ pub struct Socket {
     pub dx: i32,
     pub dy: i32,
     pub primary: bool,
+    pub bidirectional: bool,
     pub direction: u8,
     pub inlet: bool,
+}
+
+/// Ports of the same recipe input share a box. Both directions must pass
+/// fluid across the machine for an end-fed row to be possible.
+pub(crate) fn opposed_inlet(ports: &[Socket], face: Option<u8>) -> bool {
+    ports.iter().any(|p| {
+        p.inlet
+            && p.bidirectional
+            && face.is_none_or(|d| p.direction == d)
+            && ports.iter().any(|q| {
+                q.inlet && q.bidirectional && q.direction == p.direction ^ 2 && q.fluid == p.fluid
+            })
+    })
 }
 
 pub fn heating_sockets() -> impl Iterator<Item = (i32, i32, u8)> {
@@ -73,7 +87,12 @@ pub fn oriented_sockets(
     let rotation = rotation % 4;
     let mut result = Vec::new();
     for (stream, quantities) in [("input", &recipe.inputs), ("output", &recipe.outputs)] {
-        let sockets: Vec<_> = m.fluid_ports.iter().filter(|p| p.0 == stream).collect();
+        let sockets: Vec<_> = m
+            .fluid_ports
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.0 == stream)
+            .collect();
         let shared = recipe.shared_sockets.get(kind).and_then(|v| v.get(stream));
         let indices = recipe.socket_indices.get(kind).and_then(|v| v.get(stream));
         for (i, (k, _)) in quantities
@@ -87,7 +106,7 @@ pub fn oriented_sockets(
                 active.extend(group.iter().copied().filter(|&j| j != idx));
             }
             for j in active {
-                let (_, d, x, y) = *sockets.get(j).ok_or("设备缺少配方所需的流体接口")?;
+                let (index, (_, d, x, y)) = *sockets.get(j).ok_or("设备缺少配方所需的流体接口")?;
                 let direction = *d as u8 / 4;
                 let (x, direction) = if mirror {
                     (-*x, (4 - direction) % 4)
@@ -101,6 +120,7 @@ pub fn oriented_sockets(
                     dx: offset.0,
                     dy: offset.1,
                     primary: j == idx,
+                    bidirectional: m.bidirectional_ports.contains(&index),
                     direction: face,
                     inlet: stream == "input",
                 });

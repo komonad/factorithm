@@ -70,6 +70,7 @@ pub(super) fn parse(job: &Job, value: &Value) -> Answer<Equipment> {
                 0
             };
             let allowed = match counts {
+                None if !job.fill_machine_slots => vec![job.productivity_modules.get(name).copied().unwrap_or(0)],
                 None => (0..=slots).collect(),
                 Some(v) if v == "all" => (0..=slots).collect(),
                 Some(v) => {

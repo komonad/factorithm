@@ -1,0 +1,86 @@
+{
+  "surface": "aquilo",
+  "per_min": {
+    "cryogenic-science-pack": 120
+  },
+  "raw": [
+    "holmium-plate",
+    "ammoniacal-solution",
+    "fluorine",
+    "lithium-brine",
+    "crude-oil"
+  ],
+  "recycle": [
+    "solid-fuel"
+  ],
+  "planner": "auto",
+  "objective": "compact",
+  "productivity_modules": {
+    "solid-fuel-from-ammonia": 0
+  },
+  "levels": {
+    "steel-plate": 0,
+    "low-density-structure": 0,
+    "processing-unit": 0,
+    "plastic-bar": 0,
+    "asteroid": 0,
+    "rocket-fuel": 0,
+    "rocket-part": 0,
+    "scrap-recycling": 0
+  },
+  "quality": {
+    "machines": "normal",
+    "inserters": "normal",
+    "beacons": "normal",
+    "modules": "normal",
+    "heating_towers": "normal"
+  },
+  "power": {
+    "pole": "medium-electric-pole",
+    "quality": "normal"
+  },
+  "machine_modules": true,
+  "beacons": false,
+  "modules": {
+    "productivity": {
+      "tier": 2
+    },
+    "speed": {
+      "tier": 2
+    },
+    "beacon": {
+      "tier": 2
+    }
+  },
+  "inserters": [
+    "inserter",
+    "fast-inserter",
+    "long-handed-inserter",
+    "bulk-inserter",
+    "burner-inserter",
+    "stack-inserter"
+  ],
+  "inserter_capacity_level": 7,
+  "attempts": 5,
+  "keep": 1,
+  "seed": 49,
+  "seconds": 3600,
+  "period": 1,
+  "warmup": 1200,
+  "belt_stack_size": 4,
+  "belts": {
+    "allowed": [
+      "basic",
+      "fast",
+      "express"
+    ],
+    "input": {
+      "tier": "express",
+      "stacked": true
+    },
+    "output": {
+      "tier": "express",
+      "stacked": true
+    }
+  }
+}

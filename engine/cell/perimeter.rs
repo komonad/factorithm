@@ -273,7 +273,49 @@ fn surround(b: &mut Board, side: i32, needed: usize, phase: usize) -> Answer<()>
     Err("侧面进料缺少插件塔接触位置".into())
 }
 
-pub(super) fn build(row: Row<'_>) -> Answer<Cell> {
+pub(super) fn preferred(op: &Process, solids: usize, phase: usize) -> bool {
+    solids >= 3 && phase % 2 == 1 || orient(op, solids > 0).is_err()
+}
+
+fn through(group: &[crate::geometry::Socket]) -> bool {
+    group.iter().filter(|s| s.bidirectional).nth(1).is_some()
+}
+
+fn choices(group: &[crate::geometry::Socket]) -> usize {
+    group.len() + usize::from(through(group))
+}
+
+/// An intake and a return can occupy different axes of a four-sided cell.
+/// Each fluid box contributes its own single taps and at most one shared path.
+pub(super) fn combinations(op: &Process, phase: usize) -> Option<usize> {
+    let db = data();
+    if db.machines[&op.machine].bidirectional_ports.is_empty() {
+        return None;
+    }
+    let solids = op.inputs.keys().filter(|k| !db.is_fluid(k)).count();
+    if !preferred(op, solids, phase) {
+        return None;
+    }
+    let ports = crate::geometry::fluid_sockets(&op.machine, &op.recipe, N).ok()?;
+    let total = ports.chunk_by(|_, next| !next.primary)
+        .try_fold(1usize, |n, group| n.checked_mul(choices(group)))?;
+    (total > 1).then_some(total)
+}
+
+fn taps(ports: &[crate::geometry::Socket], mut code: usize) -> Vec<bool> {
+    let mut selected = Vec::with_capacity(ports.len());
+    for group in ports.chunk_by(|_, next| !next.primary) {
+        let count = choices(group);
+        let index = code % count;
+        code /= count;
+        selected.extend(group.iter().enumerate().map(|(i, s)| {
+            i == index || index == group.len() && s.bidirectional
+        }));
+    }
+    selected
+}
+
+pub(super) fn build(row: Row<'_>, access: usize) -> Answer<Cell> {
     let op = row.op;
     let m = &data().machines[&op.machine];
     let side = m.size;
@@ -301,11 +343,12 @@ pub(super) fn build(row: Row<'_>) -> Answer<Cell> {
         let mut b = Board::default();
         b.machine(op, center, rotation)?;
         let mut used = 0u32;
-        for socket in crate::geometry::fluid_sockets(&op.machine, &op.recipe, rotation)? {
+        let sockets = crate::geometry::fluid_sockets(&op.machine, &op.recipe, rotation)?;
+        for (socket, selected) in sockets.iter().zip(taps(&sockets, access)) {
             let p = center + P(socket.dx, socket.dy);
             b.openings.insert(p, socket.fluid.clone());
             b.faces.push((p, socket.direction, socket.fluid.clone()));
-            if socket.primary {
+            if selected {
                 b.pipe(p, &socket.fluid)?;
                 let pos = if socket.direction % 2 == 0 { p.0 } else { p.1 };
                 if !(0..side).contains(&pos) {
@@ -341,4 +384,31 @@ pub(super) fn build(row: Row<'_>) -> Answer<Cell> {
         });
     }
     Err("侧面进料与流体或供热接口冲突".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::fluid_sockets;
+
+    #[test]
+    fn taps_apply_independently_to_intake_and_return() -> Answer<()> {
+        for direction in [N, E, S, W] {
+            let ports = fluid_sockets("electromagnetic-plant", "quantum-processor", direction)?;
+            let selections = (0..9).map(|n| taps(&ports, n)).collect::<BTreeSet<_>>();
+            assert_eq!(selections.len(), 9);
+            for mask in selections {
+                assert!(mask[0] || mask[1]);
+                assert!(mask[2] || mask[3]);
+            }
+            assert_eq!(taps(&ports, 0), [true, false, true, false]);
+            assert!(taps(&ports, 8).iter().all(|&used| used));
+            let iron = fluid_sockets("foundry", "tungsten-plate", direction)?;
+            assert_eq!(choices(&iron), iron.len());
+            for k in 0..iron.len() {
+                assert_eq!(taps(&iron, k).into_iter().filter(|&used| used).count(), 1);
+            }
+        }
+        Ok(())
+    }
 }

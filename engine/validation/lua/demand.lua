@@ -26,6 +26,7 @@ end
 
 local function sample_sink(c,t,tick)
   if tick==0 then return end
+  if cfg.stall and tick>cfg.stall[1]*60 and tick<=cfg.stall[2]*60 then return end
   local warm=cfg.warmup*60
   local elapsed=tick>warm and tick-warm or tick
   local d=t.demand

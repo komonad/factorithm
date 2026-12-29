@@ -3,16 +3,22 @@
 use super::{data, design_plan, resolve, Answer, Candidate, Job, Plan};
 use crate::{placement::explore, synthesis};
 use serde_json::{json, Value};
+pub(super) mod shelves;
+pub(super) mod bands;
 
 fn sample(job: &Job, round: usize) -> Option<usize> {
     let style = |key: &str| {
         matches!(
             key,
             "alignment"
+                | "pattern_score"
                 | "row_score"
                 | "machine_run_score"
                 | "arm_run_score"
                 | "beacon_run_score"
+                | "beacon_periodic_links"
+                | "beacon_periodic_sites"
+                | "longest_periodic_run"
                 | "balanced"
         )
     };
@@ -123,13 +129,79 @@ fn draw(job: &Job, plan: &Plan, index: usize, base: Option<&Candidate>) -> Answe
     Ok(fallback.map(|(_, cfg)| cfg))
 }
 
+/// A bidirectional box can join machines in a single process. Keep both
+/// independent and end-fed layouts until belts, coverage and supply are checked.
+pub(super) fn end_fed(job: &Job, plan: &Plan, round: usize) -> Option<Job> {
+    if super::default_shared(plan)
+        || !job.design.is_empty()
+        || !job.floor.is_empty()
+        || !job.layout_search.is_empty()
+        || job.recycle_overflow
+        || !plan.recycle_s.is_empty()
+        || !plan.fluid_void_s.is_empty()
+        || data().heating.contains(&plan.surface)
+    {
+        return None;
+    }
+    let possible = plan.processes.iter().any(|op| {
+        op.solid_output().is_some()
+            && !data().machines[&op.machine].bidirectional_ports.is_empty()
+            && crate::geometry::fluid_sockets(&op.machine, &op.recipe, crate::board::N)
+                .is_ok_and(|ports| crate::geometry::opposed_inlet(&ports, None))
+    });
+    if !possible {
+        return None;
+    }
+    let first = crate::weave::Front::MOST_JOINED;
+    let variant = if round == 0 {
+        first
+    } else if round == first {
+        0
+    } else {
+        round
+    };
+    let mut cfg = job.clone();
+    cfg.design.insert("shared".into(), json!(true));
+    cfg.floor.insert("variant".into(), json!(variant));
+    Some(cfg)
+}
+
+pub(super) fn perimeter_taps<'a>(
+    job: &'a Job,
+    plan: &'a Plan,
+    round: usize,
+) -> impl Iterator<Item = Job> + 'a {
+    let available = job.floor.is_empty()
+        && job.layout_search.is_empty()
+        && !job.recycle_overflow
+        && plan.recycle_s.is_empty()
+        && plan.fluid_void_s.is_empty()
+        && job.design.iter().all(|(k, v)| k == "shared" && v == false);
+    let phase = (job.seed as usize).wrapping_add(round);
+    available.then_some(plan).into_iter().flat_map(move |p| {
+        crate::cell::tap_choices(p, phase).map(move |(index, code)| {
+            let mut proposal = job.clone();
+            proposal.design.insert("shared".into(), json!(false));
+            proposal.floor.insert("variant".into(), json!(round));
+            proposal.floor.insert(
+                "perimeter_taps".into(),
+                json!([p.processes[index].recipe, code]),
+            );
+            proposal
+        })
+    })
+}
+
 pub(super) fn proposal(
     job: &Job,
     plan: &Plan,
     round: usize,
     base: Option<&Candidate>,
 ) -> Option<Job> {
-    let index = sample(job, round)?;
+    // A full output can require a different collector before a feasible
+    // floor exists. Ranking preferences only schedule optional refinements.
+    let bounded = job.max_depth.is_some() || job.max_interface.is_some();
+    let index = sample(job, round).or_else(|| (bounded && base.is_none()).then_some(round))?;
     if !job.design.is_empty()
         || !job.floor.is_empty()
         || !job.allocation.is_empty()
@@ -203,7 +275,7 @@ pub(super) fn reclaims(before: &Value, after: &Value) -> bool {
 }
 
 pub(super) fn density(job: &Job, plan: &Plan, replay: &Value, round: usize) -> Vec<Job> {
-    if !job.machine_density()
+    if !(job.machine_density() || job.vary_rows())
         || job.beacons
         || job.platform()
         || !job.design.is_empty()
@@ -229,6 +301,9 @@ pub(super) fn density(job: &Job, plan: &Plan, replay: &Value, round: usize) -> V
         return Vec::new();
     };
     let seed = job.seed.wrapping_add(round as u32);
+    if job.vary_rows() {
+        cfg.design.insert("dense".into(),json!(true));
+    }
     if cfg.floor.contains_key("refit") {
         return crate::placement::density::proposals(&cfg, plan, trial, seed);
     }
@@ -304,6 +379,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unsatisfied_size_bound_admits_full_output_alternatives_for_area() {
+        let mut config = order(14400);
+        config["objective"] = json!("area");
+        config["constraints"] = json!({"max_depth": 120});
+        let job = Job::parse(&config.to_string()).unwrap();
+        let plan = crate::plan::for_layout(&job).unwrap();
+        let sibling = proposal(&job, &plan, 0, None).unwrap();
+        assert!(sibling.design["choices"].as_array().unwrap()
+            .iter().any(|v| v[1] == "duplex" && v[2] == true));
+        assert_eq!(sibling.max_depth, job.max_depth);
+    }
+
+    #[test]
     fn a_full_output_row_is_selected_and_replays_from_its_resolved_settings() {
         let mut config = order(14400);
         let solve = |config: &Value| {
@@ -325,6 +413,67 @@ mod tests {
             .extend(replay.as_object().unwrap().clone());
         let copy = solve(&config);
         assert!(copy["blueprint"] == result["blueprint"]);
+    }
+
+    #[test]
+    fn one_process_can_feed_an_entire_row_through_connected_boxes() {
+        let mut cfg = json!({
+            "surface":"fulgora","per_min":{"superconductor":1200},
+            "raw":["holmium-plate","copper-plate","plastic-bar","light-oil"],
+            "quality":{"machines":"normal","modules":"normal","beacons":"normal","inserters":"normal"},
+            "objective":"area","attempts":1,"seed":3
+        });
+        let solve = |cfg: &Value| {
+            let mut search = Search::new(&cfg.to_string()).unwrap();
+            search.step();
+            serde_json::from_str::<Value>(&search.finish().unwrap()).unwrap()
+        };
+        let layout = solve(&cfg);
+        let replay = &layout["search"]["replay"];
+        assert_eq!(replay["design"]["shared"], true);
+        let ports = layout["layout"]["fluid_ports"].as_array().unwrap();
+        let boxes = layout["layout"]["fluid_boxes"].as_array().unwrap();
+        assert!(boxes.len() > 1);
+        let joined = ports
+            .iter()
+            .filter(|a| {
+                a[2] == 4
+                    && ports.iter().any(|b| {
+                        b[2] == 12
+                            && a[1] == b[1]
+                            && a[3] == b[3]
+                            && a[0].as_f64().unwrap() == b[0].as_f64().unwrap() + 1.
+                    })
+            })
+            .count();
+        assert_eq!(joined + 1, boxes.len());
+        cfg.as_object_mut()
+            .unwrap()
+            .extend(replay.as_object().unwrap().clone());
+        assert_eq!(solve(&cfg)["blueprint"], layout["blueprint"]);
+    }
+
+    #[test]
+    fn end_fed_proposals_respect_box_directions_and_resolved_topologies() {
+        let available = |cfg: &Value| {
+            let job = Job::parse(&cfg.to_string()).unwrap();
+            let plan = crate::plan::for_layout(&job).unwrap();
+            end_fed(&job, &plan, 0).is_some()
+        };
+        let mut cfg = json!({
+            "per_min":{"processing-unit":1200},
+            "raw":["electronic-circuit","advanced-circuit","sulfuric-acid"]
+        });
+        assert!(available(&cfg));
+        cfg["design"] = json!({"shared":false});
+        assert!(!available(&cfg));
+        cfg["design"] = json!({});
+        cfg["floor"] = json!({"variant":0});
+        assert!(!available(&cfg));
+        assert!(!available(&json!({
+            "per_min":{"carbon":1200},"raw":["coal","sulfuric-acid"],
+            "buildings":{"carbon":"chemical-plant"}
+        })));
     }
 
     #[test]

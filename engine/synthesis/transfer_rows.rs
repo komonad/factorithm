@@ -9,6 +9,7 @@ mod interleaved;
 mod local;
 pub(super) use facing::select as facing_rows;
 mod paths;
+pub(super) use paths::series;
 mod side;
 #[cfg(test)]
 mod tests;

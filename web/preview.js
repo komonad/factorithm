@@ -18,6 +18,7 @@ const directions = [
   [-1, 0],
 ];
 const fullPlan = {
+  hull: false,
   grid: false,
   beltLinks: false,
   pipeLinks: false,
@@ -61,6 +62,7 @@ function family([, , , , , name, recipe]) {
   if (name.includes("combinator")) return "control";
   if (
     recipe ||
+    name.endsWith("mining-drill") ||
     name === "recycler" ||
     name.includes("assembling-machine") ||
     name.endsWith("furnace")
@@ -75,6 +77,7 @@ const layer = {
   belts: ({ family: f, mark }) => ["arm", "belt"].includes(f) || mark[5] === "ee-infinity-loader",
   pipes: ({ family: f, mark }) => f === "pipe" || mark[5] === "ee-infinity-pipe",
   power: ({ family: f }) => f === "power",
+  beacons: ({ family: f }) => f === "beacon",
   heat: ({ family: f, mark }) => f === "heat" || f === "tower" || mark[5] === "burner-inserter",
 };
 
@@ -124,11 +127,12 @@ function plateGroup(kind, name) {
   return kind === "machine" ? "assembly" : kind;
 }
 
-// Recycler centers lie on grid intersections. The output occupies the
-// tile to the left of the forward axis, including after a quarter turn.
-export function recyclerDrop([x, y, w, h, direction = 0]) {
+// The center lies on a grid intersection. A mirrored chute is on the right.
+export function recyclerDrop(mark) {
+  const [x, y, w, h, direction = 0] = mark;
   const [dx, dy] = directions[direction / 4];
-  return [Math.floor(x + dx * (w + 1) / 2 + dy / 2), Math.floor(y + dy * (h + 1) / 2 - dx / 2)];
+  const side = mark[12] ? -0.5 : 0.5;
+  return [Math.floor(x + dx * (w + 1) / 2 + dy * side), Math.floor(y + dy * (h + 1) / 2 - dx * side)];
 }
 
 export function scene(result, label) {
@@ -139,7 +143,10 @@ export function scene(result, label) {
     links = [],
     wires = [],
     fluid_ports = [],
+    fluid_boxes = [],
+    bidirectional_ports,
     heat_ports = [],
+    hull_rows = [],
   } = result.layout;
   const lookup = new Map();
   const ports = (result.ports || []).map((p) => ({
@@ -148,7 +155,8 @@ export function scene(result, label) {
   }));
   const processes = new Map((result.processes || []).map((r) => [r.recipe, r]));
   const materials = new Map();
-  const units = entities.map((mark) => {
+  const units = entities.map((mark, index) => {
+    const drain = result.layout.drains?.[index];
     const [x, y, w, h, , name, recipe, , , , items] = mark;
     const kind = family(mark);
     const group = plateGroup(kind, name);
@@ -160,31 +168,38 @@ export function scene(result, label) {
         : null;
     const process = processes.get(recipe);
     const imported = result.recipe_materials?.[recipe];
-    const consumes = process ? Object.keys(process.inputs) : imported?.inputs || [];
+    const consumes = drain ? [drain[0]] : process ? Object.keys(process.inputs) : imported?.inputs || [];
     const fallback = port
       ? [port.item]
       : process
         ? Object.keys(process.outputs)
         : imported?.outputs || [];
-    const flow = (items?.length ? items : fallback).filter(Boolean);
+    const flow = drain ? [] : (items?.length ? items : fallback).filter(Boolean);
     const primary = group === "recycling" ? recipe || name : flow[0];
     const unit = {
       mark,
       family: kind,
       group,
       name: label(name),
-      recipe: recipe && label(recipe),
+      recipe: drain ? "切配方销液" : recipe && label(recipe),
+      drain,
       port,
       flow,
       consumes,
       primary,
       fill,
       edge,
-      title: label(primary || recipe || name),
-      code: shortName(primary || recipe || name, label(primary || recipe || name)),
+      title: drain ? label(drain[0]) + " · 销液" : label(primary || recipe || name),
+      code: drain ? "销液" : shortName(primary || recipe || name, label(primary || recipe || name)),
       upgrades: upgradeInfo(mark, label),
     };
+    const landing = result.layout.belt_drops?.[index];
+    if (landing) {
+      unit.landing = landing;
+      unit.lane = landing[2] === 1 ? "左道" : "右道";
+    }
     if (name === "recycler") unit.drop = recyclerDrop(mark);
+    if (landing && name.endsWith("mining-drill")) unit.drop = landing.slice(0, 2);
     for (const key of new Set([...flow, ...consumes])) {
       if (!materials.has(key)) materials.set(key, label(key));
     }
@@ -196,6 +211,15 @@ export function scene(result, label) {
     x < 0 || y < 0 || x >= width || y >= height
       ? null
       : lookup.get(Math.floor(y) * width + Math.floor(x));
+  for (const unit of units) {
+    if (!unit.landing) continue;
+    const [u, v, side] = unit.landing;
+    const belt = get(u, v);
+    if (belt?.family !== "belt") continue;
+    const [dx, dy] = directions[belt.mark[4] / 4];
+    const offset = side === 1 ? 0.23 : -0.23;
+    unit.lanePoint = [u + 0.5 + dy * offset, v + 0.5 - dx * offset];
+  }
   const groups = [];
   const machines = units
     .filter((e) => e.family === "machine" && e.primary)
@@ -236,6 +260,7 @@ export function scene(result, label) {
     height,
     units,
     ejectors: units.filter((e) => e.drop),
+    hull: hull_rows,
     ports,
     groups,
     links: links.map((link) => tunnelPath(link, get)).filter(Boolean),
@@ -243,8 +268,11 @@ export function scene(result, label) {
     get,
     materials,
     fluid_ports,
+    fluid_boxes,
+    bidirectional_ports,
     heat_ports,
   };
+  plan.grid = electricGrid(plan, result.layout.power);
   Object.assign(plan, buildTracks(plan));
   for (const { e, host, u, direct } of plan.sockets) {
     if (!u) continue;
@@ -389,7 +417,7 @@ function pump(g, e, z, selected, overview) {
   }
 }
 
-function device(g, e, z, selected, overview) {
+function device(g, e, z, selected, overview, colors) {
   const [x, y, w, h, d, name] = e.mark;
   if (name === "pump") return pump(g, e, z, selected, overview);
   if (overview) {
@@ -409,7 +437,7 @@ function device(g, e, z, selected, overview) {
     return;
   }
   if (e.family === "pipe" || e.family === "heat" || e.family === "belt") {
-    drawJunction(g, e, selected, z);
+    drawJunction(g, e, selected, z, colors);
     return;
   }
   if (e.family === "port") {
@@ -466,7 +494,15 @@ function showDrops(g, plan, z, active, hot) {
       line(g, x - dx * 0.96, y - dy * 0.96, x - dx * lead, y - dy * lead, color, weight);
       arrow(g, x - dx * lead, y - dy * lead, dx * head, dy * head, color, weight);
     }
-    if (z >= 10 || e === hot) {
+    if (e.lanePoint && (z >= 15 || e === hot)) {
+      g.beginPath();
+      g.arc(...e.lanePoint, 0.14, 0, 2 * Math.PI);
+      g.fillStyle = e.landing[2] === 1 ? "#1464c2" : "#a54509";
+      g.fill();
+      g.lineWidth = 0.045;
+      g.strokeStyle = "#ffffff";
+      g.stroke();
+    } else if (z >= 10 || e === hot) {
       g.lineWidth = clamp(1.3 / z, 0.04, 0.14);
       g.strokeStyle = ink;
       g.strokeRect(x - 0.43, y - 0.43, 0.86, 0.86);
@@ -587,6 +623,172 @@ function viewBox(width, height, plan, zoom = 1, pan = [0, 0], exporting = false)
   };
 }
 
+// Rows use half-open intervals. Shared edges cancel, including at steps
+// where one row is strictly contained inside the next.
+export function hullEdges(rows) {
+  const edges = [];
+  let previous;
+  for (const [y, l, r] of rows) {
+    edges.push([l, y, l, y + 1], [r, y, r, y + 1]);
+    if (previous) {
+      const [p, a, b] = previous;
+      if (y !== p + 1 || l >= b || a >= r) {
+        edges.push([a, p + 1, b, p + 1], [l, y, r, y]);
+      } else {
+        if (a !== l) edges.push([a, y, l, y]);
+        if (b !== r) edges.push([b, y, r, y]);
+      }
+    } else edges.push([l, y, r, y]);
+    previous = [y, l, r];
+  }
+  if (previous) {
+    const [p, a, b] = previous;
+    edges.push([a, p + 1, b, p + 1]);
+  }
+  return edges;
+}
+
+function electricGrid(plan, power) {
+  if (!power?.sources?.length) return null;
+  const poles = [];
+  const loads = power.loads.map((i) => plan.units[i]);
+  for (const u of loads) u.suppliers = [];
+  for (const [i, radius, reach] of power.sources) {
+    const p = plan.units[i];
+    const [x, y] = p.mark;
+    const served = new Set();
+    // A single occupied tile in the square connects the entire receiver.
+    for (let j = y - radius; j < y + radius; j++) {
+      for (let k = x - radius; k < x + radius; k++) {
+        const unit = plan.get(k, j);
+        if (unit?.suppliers) served.add(unit);
+      }
+    }
+    p.supply = { radius, reach, served: [...served], links: [] };
+    poles.push(p);
+    for (const u of served) u.suppliers.push(p);
+  }
+  for (const p of poles) {
+    p.supply.exclusive = p.supply.served.filter((u) => u.suppliers.length === 1).length;
+  }
+  const links = [];
+  for (const [x, y, u, v, kind] of plan.wires) {
+    if (kind !== 5) continue;
+    const a = plan.get(x, y);
+    const b = plan.get(u, v);
+    if (!a?.supply || !b?.supply) continue;
+    const link = { a, b, diagonal: x !== u && y !== v, length: Math.hypot(x - u, y - v) };
+    a.supply.links.push(link);
+    b.supply.links.push(link);
+    links.push(link);
+  }
+  const seen = new Set();
+  let components = 0;
+  for (const pole of poles) {
+    if (seen.has(pole)) continue;
+    components++;
+    const visit = [pole];
+    while (visit.length) {
+      const p = visit.pop();
+      if (seen.has(p)) continue;
+      seen.add(p);
+      for (const { a, b } of p.supply.links) visit.push(a === p ? b : a);
+    }
+  }
+  const close = [];
+  const sorted = [...poles].sort((a, b) => a.mark[0] - b.mark[0]);
+  for (const [i, a] of sorted.entries()) {
+    const [x, y] = a.mark;
+    for (let j = i + 1; j < sorted.length && sorted[j].mark[0] <= x + 2; j++) {
+      const b = sorted[j];
+      const distance = Math.hypot(x - b.mark[0], y - b.mark[1]);
+      if (distance <= 2) close.push({ a, b, distance });
+    }
+  }
+  close.sort((a, b) => a.distance - b.distance);
+  return { poles, loads, links, components, close };
+}
+
+export function electricInfo(e) {
+  if (e.supply) {
+    const { radius, reach, served, exclusive, links } = e.supply;
+    return [
+      '供电 ' + 2 * radius + ' × ' + 2 * radius + ' 格 · 跨距 ' + reach + ' 格',
+      '覆盖 ' + served.length + ' 台 · 独立供电 ' + exclusive + ' 台 · 铜线 ' + links.length + ' 段',
+    ];
+  }
+  return e.suppliers ? ['由 ' + e.suppliers.length + ' 处供电'] : [];
+}
+
+function drawSupply(g, plan, z, hot) {
+  const { poles, links, loads, close } = plan.grid;
+  const selected = hot?.supply ? [hot] : hot?.suppliers;
+  const active = selected?.length ? new Set(selected) : null;
+  const point = (p) => p.mark.slice(0, 2);
+  g.save();
+  g.beginPath();
+  g.rect(0, 0, plan.width, plan.height);
+  g.clip();
+  for (const p of poles) {
+    const [x, y] = p.mark;
+    const r = p.supply.radius;
+    const show = active?.has(p);
+    g.fillStyle = show ? "#129f9b36" : active ? "#3192a005" : "#139f9b21";
+    g.strokeStyle = show ? "#007b73" : active ? "#639ca315" : "#38868965";
+    g.lineWidth = (show ? 2 : 0.85) / z;
+    g.fillRect(x - r, y - r, 2 * r, 2 * r);
+    g.strokeRect(x - r, y - r, 2 * r, 2 * r);
+  }
+  for (const u of loads) {
+    const [x, y, w, h] = u.mark;
+    const served = u.suppliers.length;
+    if (served && !u.suppliers.some((p) => active?.has(p))) continue;
+    const ink = !served ? "#c5352a" : served === 1 ? "#1455bb" : "#0a978c";
+    g.fillStyle = ink + "38";
+    g.strokeStyle = ink;
+    g.lineWidth = 1.5 / z;
+    g.fillRect(x - w / 2, y - h / 2, w, h);
+    g.strokeRect(x - w / 2, y - h / 2, w, h);
+  }
+  g.lineCap = "round";
+  for (const { a, b } of links) {
+    const show = active?.has(a) || active?.has(b);
+    const width = show ? 3 : Math.max(1.4, Math.min(2.8, z * 0.19));
+    g.globalAlpha = !active || show ? 1 : 0.32;
+    g.beginPath();
+    g.moveTo(...point(a));
+    g.lineTo(...point(b));
+    g.strokeStyle = "#ffffffd8";
+    g.lineWidth = (width + 1.6) / z;
+    g.stroke();
+    g.strokeStyle = "#164e83";
+    g.lineWidth = width / z;
+    g.stroke();
+  }
+  for (const { a, b } of close) {
+    if (active && !active.has(a) && !active.has(b)) continue;
+    g.globalAlpha = 1;
+    g.beginPath();
+    g.arc((a.mark[0] + b.mark[0]) / 2, (a.mark[1] + b.mark[1]) / 2,
+      Math.hypot(a.mark[0] - b.mark[0], a.mark[1] - b.mark[1]) / 2 + Math.max(5 / z, .53),
+      0, Math.PI * 2);
+    g.strokeStyle = "#cf4614";
+    g.lineWidth = 2 / z;
+    g.stroke();
+  }
+  for (const p of poles) {
+    g.globalAlpha = !active || active.has(p) ? 1 : 0.5;
+    g.beginPath();
+    g.arc(...point(p), Math.max(2.6 / z, Math.min(0.38 * p.mark[2], 7 / z)), 0, Math.PI * 2);
+    g.fillStyle = active?.has(p) ? "#00665c" : "#183b5b";
+    g.fill();
+    g.strokeStyle = "#fff";
+    g.lineWidth = 1.35 / z;
+    g.stroke();
+  }
+  g.restore();
+}
+
 function paint(g, frame, plan, options, hot, overview) {
   const { z, x, y, width, height } = frame;
   const trace = options.trace;
@@ -613,14 +815,14 @@ function paint(g, frame, plan, options, hot, overview) {
       continue;
     const on = active(e);
     g.globalAlpha = on || e === hot ? 1 : 0.16;
-    device(g, e, z, trace && on, overview);
+    device(g, e, z, trace && on, overview, options.fluidColors);
   }
   g.globalAlpha = 1;
   if (options.beltLinks || options.pipeLinks) {
     for (const link of plan.links) {
       if (!tunnelVisible(link, options)) continue;
       if (trace && !(active(link.start) && active(link.end))) continue;
-      drawTunnel(g, link, z, Boolean(trace), overview);
+      drawTunnel(g, link, z, Boolean(trace), overview, options.fluidColors);
     }
   }
   if (!overview) {
@@ -628,7 +830,24 @@ function paint(g, frame, plan, options, hot, overview) {
     drawSockets(g, plan, z, options, active);
   }
   if (options.wires) drawWires(g, plan.wires, z);
-  showDrops(g, plan, z, active, hot);
+  if (options.layer === "power" && plan.grid) drawSupply(g, plan, z, hot);
+  else showDrops(g, plan, z, active, hot);
+  if (options.hull) {
+    g.save();
+    g.lineCap = "round";
+    g.beginPath();
+    for (const [l, t, r, b] of hullEdges(plan.hull)) {
+      g.moveTo(l, t);
+      g.lineTo(r, b);
+    }
+    g.strokeStyle = "#fffffff0";
+    g.lineWidth = 4 / z;
+    g.stroke();
+    g.strokeStyle = "#a32979";
+    g.lineWidth = 2 / z;
+    g.stroke();
+    g.restore();
+  }
   if (hot) {
     const [a, b, w, h] = hot.mark;
     g.strokeStyle = "#154ad5";
@@ -654,7 +873,10 @@ function description(e, label) {
   };
   const items = [];
   if (e.recipe) items.push(e.name);
+  if (e.supply) items.push(...electricInfo(e));
   if (e.drop) items.push("出货格 (" + e.drop.join(", ") + ")");
+  if (e.lane) items.push("沿带前进方向的" + e.lane);
+  if (e.mark[12]) items.push("已翻转");
   if (e.port) items.push(e.port.role === "input" ? "输入" : "输出");
   if (e.port?.stack_limit) items.push("堆叠上限 " + e.port.stack_limit + " 层");
   if (!e.recipe && e.flow.length) items.push(e.flow.map(label).join("、"));
@@ -688,6 +910,13 @@ function savePreference(key, value) {
   } catch {
     // Offline documents and restricted browsing contexts may deny storage.
   }
+}
+
+// Shared scenes can use the same world-to-screen transform in several panes.
+export function drawScene(context, frame, plan, options = {}, hot = null) {
+  const view = { ...fullPlan, ...options };
+  const overview = useThumbnail(view.mode || "auto", frame.z, Boolean(view.trace));
+  paint(context, frame, plan, view, hot, overview);
 }
 
 export function drawExample(canvas, result, label) {
@@ -945,7 +1174,7 @@ export function makePreview(root, label) {
   root.querySelector("#minus").onclick = () => resize(0.8);
   root.querySelector("#fit").onclick = fit;
   root.querySelector("#scale").onclick = fit;
-  for (const key of ["beltLinks", "pipeLinks", "grid", "wires"]) {
+  for (const key of ["beltLinks", "pipeLinks", "grid", "wires", "hull"]) {
     const toggle = root.querySelector("#" + key);
     const persist = key === "pipeLinks";
     if (persist) {
@@ -1062,6 +1291,7 @@ export function makePreview(root, label) {
       root.querySelector("#beltLinks").disabled = !plan?.links.some((link) => !link.fluid);
       root.querySelector("#pipeLinks").disabled = !plan?.links.some((link) => link.fluid);
       root.querySelector("#wires").disabled = !plan?.wires.length;
+      root.querySelector("#hull").disabled = !plan?.hull.length;
       if (!refresh || layers.selectedOptions[0]?.hidden) layers.value = "all";
       if (!refresh || !plan) {
         fit();

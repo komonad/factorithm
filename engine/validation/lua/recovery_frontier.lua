@@ -17,17 +17,21 @@ local function place(surface, pose, mix, quality, copy)
   local n = #cells
   local x, y = (n % 20) * 12 - 120, math.floor(n/20) * 14 - 120
   local powered,bins,machines = {}, {}, {}
-  local function put(name, a, b, d)
+  local function put(name, a, b, d, mirror)
     local e=assert(surface.create_entity{name=name, position={x+a,y+b}, force="player",
-      direction=4*(d or 0),quality=quality})
+      direction=4*(d or 0),quality=quality,mirror=mirror})
     if name~="steel-chest" then powered[#powered+1]=e end
     return e
   end
   local links=pose.chest_transfer_directions
   for i, machine in ipairs(pose.machines) do
-    local e=put("recycler",machine.x,machine.y,machine.direction)
+    local e=put("recycler",machine.x,machine.y,machine.direction,machine.mirror)
     assert(e.get_module_inventory().insert{name="speed-module-3",quality=quality,count=4}==4)
     machines[i]=e
+    local grip=pose.pickup_arms[i]
+    if grip then
+      put("bulk-inserter",grip.x+0.5,grip.y+0.5,grip.direction)
+    end
     local dir=links[i]
     if dir then
       local delta=({{0,-1},{1,0},{0,1},{-1,0}})[dir+1]
@@ -49,7 +53,8 @@ local function place(surface, pose, mix, quality, copy)
     ctrl.circuit_condition={first_signal={type="virtual",name="signal-everything"},comparator="<",constant=80}
   end
   local row={feed=mix.name,quality=quality,copy=copy,
-    ab=links[1] and "bin" or "direct",ba=links[2] and "bin" or "direct"}
+    ab=links[1] and "bin" or pose.pickup_arms[1] and "arm" or "direct",
+    ba=links[2] and "bin" or pose.pickup_arms[2] and "arm" or "direct"}
   rows[#rows+1]=row
   cells[n+1]={src=src,arm=arm,items=mix.items,next=copy,added=0,driven=powered,
     machines=machines,bins=bins,row=row}

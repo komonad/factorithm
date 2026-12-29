@@ -20,9 +20,12 @@ mod duplex;
 mod flank;
 pub(crate) mod forms;
 mod hands;
+mod headers;
 mod inline;
 mod island;
 mod lower;
+pub(crate) mod overflow;
+pub(crate) mod parallel;
 mod plane;
 pub(crate) mod returns;
 mod rows;
@@ -32,11 +35,15 @@ mod sharing;
 mod transfer_rows;
 mod upstream;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use lower::resized;
 pub(crate) use lower::{
     can_contact, line_groups, lower, orient_feeds, paired_rows, row_moves, unfed,
 };
+
+pub(crate) fn composed(job:&crate::plan::Job)->bool{
+    job.design.get("choices").and_then(Value::as_array).is_some_and(|edits|
+        edits.iter().any(|v|v[1]=="compose"))
+}
 
 #[derive(Clone)]
 struct Policy {
@@ -49,6 +56,9 @@ struct Policy {
     direct: bool,
     dense: bool,
     contact: Option<String>,
+    series: Option<usize>,
+    island_depth: usize,
+    compose: Option<(usize,usize)>,
     row_limit: Option<f64>,
     duplex: bool,
     allow_spur: bool,

@@ -51,13 +51,26 @@ const DESIGN: &[&str] = &[
     "independent_feeds",
     "feed_mode",
     "return_lanes",
+    "assembly",
+    "dense",
 ];
 const FLOOR: &[&str] = &[
+    "resolved",
+    "perimeter_taps",
     "assignment",
     "recovery_supply",
+    "headers",
+    "parallel_rows",
     "recovery_links",
+    "recovery_contacts",
+    "recovery_capacity",
+    "recovery_overlap",
+    "recovery_reserve",
+    "recovery_band",
     "recovery_sort",
     "recovery_faces",
+    "recovery_rows",
+    "recovery_columns",
     "contacts",
     "row_counts",
     "rotations",
@@ -112,6 +125,8 @@ const FLOOR: &[&str] = &[
     "frontage",
     "balance_ports",
     "residual",
+    "pickup_routes",
+    "paired_feeds",
     "collect",
     "spines",
     "route_focus",
@@ -138,6 +153,12 @@ const ALLOCATION: &[&str] = &[
     "share",
     "turns",
     "swap_lanes",
+    "arrival_limit",
+    "inlet_run",
+    "movable_inputs",
+    "inventory_contacts",
+    "source_turns",
+    "handoffs",
     "polish",
     "express",
     "simplify",
@@ -153,6 +174,7 @@ const ALLOCATION: &[&str] = &[
     "relocate",
     "reserve_power",
     "belt_price",
+    "hull_price",
     "bend_price",
     "extra_pairs",
     "negotiate",
@@ -167,13 +189,16 @@ const ALLOCATION: &[&str] = &[
 ];
 const MINIMIZE: &[&str] = &[
     "area",
+    "manhattan_hull",
     "compact",
     "logistics_tiles",
+    "route_shape",
     "depth",
     "interface_width",
     "arms",
     "unpaired_arms",
     "unpaired_output_arms",
+    "unpaired_chutes",
     "beacons",
     "machines",
     "entities",
@@ -191,6 +216,10 @@ const MINIMIZE: &[&str] = &[
     "belt_entities",
     "pipe_entities",
     "largest_void",
+    "equipment_gaps",
+    "largest_equipment_gap",
+    "irregular_tiles",
+    "cohesion_cost",
     "belt_backtrack",
     "longest_belt_backtrack",
     "open_area",
@@ -226,10 +255,17 @@ const MINIMIZE: &[&str] = &[
     "underground",
 ];
 const MAXIMIZE: &[&str] = &[
+    "pattern_score",
+    "arm_symmetry",
+    "recycler_sorting",
     "occupancy",
+    "non_routing_occupancy",
     "machine_occupancy",
     "beacon_joins",
     "beacon_run_score",
+    "beacon_periodic_links",
+    "beacon_periodic_sites",
+    "longest_periodic_run",
     "arm_run_score",
     "machine_run_score",
     "row_score",
@@ -294,6 +330,7 @@ pub struct Job {
     pub productivity_modules: Map<usize>,
     pub speed_modules: Map<usize>,
     pub machine_modules: bool,
+    pub fill_machine_slots: bool,
     pub beacons: bool,
     #[serde(skip)]
     pub(crate) equipment: super::alternatives::Equipment,
@@ -309,6 +346,7 @@ pub struct Job {
     pub effort: Option<Effort>,
     pub byproducts: bool,
     pub molten_copper_overflow: Option<u8>,
+    pub fluid_overflow: Map<u8>,
     pub recycle_overflow: bool,
     pub surplus_strategy: SurplusStrategy,
     pub recycle: Vec<String>,
@@ -327,7 +365,10 @@ pub struct Job {
     pub layout_search: Map<Value>,
     pub floor: Map<Value>,
     pub beacon_passes: Vec<usize>,
+    pub joint_compaction: Option<bool>,
+    pub joint_search_steps: Option<usize>,
     pub allocation: Map<Value>,
+    pub(crate) service_allocation: Option<Map<Value>>,
     pub area_slack: f64,
     pub towers: usize,
     pub utilization: f64,
@@ -433,6 +474,26 @@ fn target_names<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D
     d.deserialize_map(Keys)
 }
 
+fn check_allocation(prices: &Map<Value>) -> Answer<()> {
+    if let Some(k) = prices.keys().find(|k| !ALLOCATION.contains(&k.as_str())) {
+        return Err(format!("未知布局设置 {k}"));
+    }
+    if prices.get("hull_price").is_some_and(|v| v.as_u64().is_none_or(|n| n > 64)) {
+        return Err("allocation.hull_price 需要 0 至 64 的整数".into());
+    }
+    for name in ["source_turns", "handoffs", "movable_inputs", "inventory_contacts"] {
+        if prices.get(name).is_some_and(|v| !v.is_boolean()) {
+            return Err(format!("allocation.{name} 需要布尔值"));
+        }
+    }
+    if let Some(v) = prices.get("reserve_margin") {
+        if !v.as_f64().is_some_and(|x| (0.0..=1.0).contains(&x)) {
+            return Err("allocation.reserve_margin 需要 0 至 1 的数值".into());
+        }
+    }
+    Ok(())
+}
+
 impl Job {
     pub fn parse(input: &str) -> Answer<Self> {
         let value = serde_json::from_str(input.trim_start_matches('\u{feff}'))
@@ -499,6 +560,7 @@ impl Job {
             ("towers", json!(8)),
             ("beacons", json!(true)),
             ("machine_modules", json!(true)),
+            ("fill_machine_slots", json!(true)),
             ("utilization", json!(1.)),
             ("area_slack", json!(0.05)),
         ] {
@@ -618,7 +680,8 @@ impl Job {
         profile(&self.game).expect("validated game profile")
     }
     pub(crate) fn overflow_threshold(&self) -> u8 {
-        self.molten_copper_overflow.unwrap_or(70)
+        self.fluid_overflow.get("molten-copper").copied()
+            .or(self.molten_copper_overflow).unwrap_or(70)
     }
     pub(super) fn external(&self) -> BTreeSet<String> {
         let standard: &[&str] = if self.game == "base" {
@@ -654,9 +717,37 @@ impl Job {
         }
     }
 
+    pub(crate) fn envelope(&self) -> bool {
+        self.constraints.contains_key("max_manhattan_hull")
+            || self.constraints.contains_key("min_non_routing_occupancy")
+            || ["manhattan_hull", "non_routing_occupancy"]
+                .iter()
+                .any(|&key| {
+                    self.objective == key
+                        || self
+                            .optimize
+                            .iter()
+                            .any(|s| s == key || s.get(key).is_some())
+                })
+    }
+
+    pub(crate) fn footprint_key(&self) -> &'static str {
+        if self.envelope() { "manhattan_hull" } else { "area" }
+    }
+
+    /// Unbeaconed rows can trade service headroom for a different number
+    /// of machines. Keep the rated row as a peer until both are routed.
+    pub(crate) fn vary_rows(&self)->bool {
+        self.joint_search_steps!=Some(0) && !self.beacons && !self.recycle_overflow
+            && !self.platform()
+            && (self.placement==PlacementMode::Adaptive
+                || matches!(self.objective.as_str(),"area"|"compact"|"non_routing_occupancy"|"manhattan_hull"))
+    }
+
     pub(crate) fn machine_density(&self) -> bool {
         const KEY: &str = "machine_occupancy";
-        self.constraints.contains_key("min_machine_occupancy")
+        self.envelope()
+            || self.constraints.contains_key("min_machine_occupancy")
             || if self.optimize.is_empty() {
                 self.objective == KEY
             } else {
@@ -693,8 +784,19 @@ impl Job {
     pub(super) fn goal(&self) -> &str {
         match self.objective.as_str() {
             "balanced" if self.recycle_overflow && self.surface == "fulgora" => "inputs",
-            "underground" | "wiring" | "belts" | "pipes" | "entities" | "occupancy"
-            | "machine_occupancy" | "compact" | "alignment" | "layout_complexity" => "area",
+            "underground"
+            | "wiring"
+            | "belts"
+            | "pipes"
+            | "entities"
+            | "occupancy"
+            | "machine_occupancy"
+            | "non_routing_occupancy"
+            | "manhattan_hull"
+            | "compact"
+            | "pattern_score"
+            | "alignment"
+            | "layout_complexity" => "area",
             other => other,
         }
     }
@@ -718,6 +820,26 @@ impl Job {
                 .get("construction")
                 .is_some_and(|v| v == "connected")
     }
+    pub(crate) fn grid_alignment(&self) -> &str {
+        if let Some(mode) = self.power.get("alignment").and_then(Value::as_str) {
+            return mode;
+        }
+        let geometric = |k: &str| matches!(k, "diagonal_wires" | "pole_axes");
+        if self.constraints.contains_key("max_diagonal_wires")
+            || self.constraints.contains_key("max_pole_axes")
+            || (self.optimize.is_empty() && geometric(&self.objective))
+            || self.optimize.iter().any(|v| {
+                v.as_str()
+                    .or_else(|| v.as_object()?.keys().next().map(String::as_str))
+                    .is_some_and(geometric)
+            })
+        {
+            "adaptive"
+        } else {
+            "free"
+        }
+    }
+
     pub(super) fn grid_size(&self) -> Answer<u64> {
         let option = |name: &str| self.power.get(name).and_then(Value::as_str);
         if let Some(k) = self.power.iter().find_map(|(k, v)| {
@@ -726,7 +848,7 @@ impl Job {
             return Err(format!("电网设置无效 {k}"));
         }
         if !matches!(
-            option("alignment").unwrap_or("adaptive"),
+            self.grid_alignment(),
             "adaptive" | "free" | "strict"
         ) {
             return Err("未知电网对齐方式".into());
@@ -751,18 +873,57 @@ impl Job {
         if self
             .floor
             .get("recovery_sort")
-            .is_some_and(|v| !matches!(v.as_str(), Some("splitters" | "arms")))
+            .is_some_and(|v| !matches!(v.as_str(), Some("splitters" | "arms" | "parallel" | "mixed" | "reserve")))
         {
-            return Err("floor.recovery_sort 需要 splitters 或 arms".into());
+            return Err("floor.recovery_sort 需要 splitters、reserve、mixed、parallel 或 arms".into());
+        }
+        if let Some(raw) = self.floor.get("recovery_columns") {
+            crate::salvage::validate_columns(raw)?;
+            if self.floor.contains_key("recovery_rows") || self.floor.contains_key("recovery_band") {
+                return Err("回收进料轴不能同时按行和列布置".into());
+            }
+        }
+        if self.floor.get("recovery_rows").is_some_and(|v| {
+            v.as_u64().is_none_or(|n| n == 0 || n > i32::MAX as u64)
+        }) {
+            return Err("floor.recovery_rows 需要正整数".into());
+        }
+        if self.floor.get("recovery_band").is_some_and(|v| v.as_u64().is_none_or(|x|x>i32::MAX as u64)){
+            return Err("floor.recovery_band 需要非负的行号".into())
+        }
+        if self.floor.get("recovery_reserve").is_some_and(|v|
+            v.as_f64().is_none_or(|x| !x.is_finite() || x<0.)) {
+            return Err("floor.recovery_reserve 需要非负的回收产能余量".into());
+        }
+        if self.floor.get("headers").is_some_and(|v| !v.is_boolean()) {
+            return Err("floor.headers 需要布尔值".into());
+        }
+        if let Some(value) = self.floor.get("parallel_rows") {
+            crate::synthesis::parallel::validate(value)?;
+        }
+        if self.floor.get("recovery_overlap").is_some_and(|v| {
+            v.as_u64().is_none_or(|n| n > crate::fabric::GRID_TILES as u64)
+        }) {
+            return Err("floor.recovery_overlap 需要非负的重叠行数".into());
+        }
+        if self.floor.get("recovery_capacity").is_some_and(|v| {
+            !matches!(v.as_str(), Some("peak" | "envelope" | "continuous"))
+        }) {
+            return Err("floor.recovery_capacity 需要 peak、envelope 或 continuous".into());
+        }
+        if self.floor.get("recovery_contacts").is_some_and(|v| {
+            !matches!(v.as_str(), Some("belt" | "chute" | "pickup" | "hybrid"))
+        }) {
+            return Err("floor.recovery_contacts 需要 belt、chute、pickup 或 hybrid".into());
         }
         if self.floor.get("recovery_links").is_some_and(|v| {
             !matches!(
                 v.as_str(),
-                Some("buffered" | "shallow" | "narrow" | "inlet" | "return")
+                Some("buffered" | "cascade" | "shallow" | "narrow" | "inlet" | "return" | "pickup")
             )
         }) {
             return Err(
-                "floor.recovery_links 需要 buffered、shallow、narrow、inlet 或 return".into(),
+                "floor.recovery_links 需要 buffered、cascade、shallow、narrow、inlet、return 或 pickup".into(),
             );
         }
         if self.floor.get("recovery_supply").is_some_and(|v| {
@@ -779,6 +940,18 @@ impl Job {
             return Err("熔融铜溢流阈值应为 1 到 99，填 0 可停用".into());
         }
         let db = profile(&self.game)?;
+        for (fluid, &level) in &self.fluid_overflow {
+            if !db.is_fluid(fluid) || level > 99 {
+                return Err(format!("fluid_overflow.{fluid} 需要有效的流体与 0 到 99 的整数阈值"));
+            }
+            if level != 0 && (self.per_min.contains_key(fluid)
+                || self.raw.as_ref().is_some_and(|raw| raw.contains(fluid))) {
+                return Err(format!("销液不能用于外供或目标产物 {fluid}"));
+            }
+            if fluid == "molten-copper" && self.molten_copper_overflow.is_some_and(|v|v!=level) {
+                return Err("熔融铜溢流阈值重复且不一致".into());
+            }
+        }
         if let Some(fuel) = &self.furnace_fuel {
             if !db.furnace_fuels.contains_key(fuel) {
                 return Err(format!("{} 中的燃料炉不能使用 {fuel}", self.game));
@@ -796,10 +969,15 @@ impl Job {
         {
             return Err("纯本体仅支持普通品质".into());
         }
-        if let Some(v) = self.allocation.get("reserve_margin") {
-            if !v.as_f64().is_some_and(|x| (0.0..=1.0).contains(&x)) {
-                return Err("allocation.reserve_margin 需要 0 至 1 的数值".into());
+        check_allocation(&self.allocation)?;
+        if let Some(prices) = &self.service_allocation {
+            if self.floor.get("resolved").is_none_or(|v| v != true) || self.attempts != Some(1) {
+                return Err("service_allocation 仅适用于单轮回放".into());
             }
+            check_allocation(prices)?;
+        }
+        if self.joint_search_steps.is_some_and(|n|n>32) {
+            return Err("joint_search_steps 须在 0 到 32 之间".into());
         }
         for &radius in &self.beacon_passes {
             crate::normalize::validate_radius(radius)?;
@@ -810,8 +988,17 @@ impl Job {
         if !matches!(
             self.objective.as_str(),
             "balanced"
+                | "pattern_score"
                 | "alignment"
+                | "route_shape"
+                | "beacon_periodic_links"
+                | "beacon_periodic_sites"
+                | "longest_periodic_run"
                 | "layout_complexity"
+                | "manhattan_hull"
+                | "non_routing_occupancy"
+                | "depth"
+                | "interface_width"
                 | "area"
                 | "compact"
                 | "occupancy"
@@ -970,11 +1157,13 @@ impl Job {
         for (map, allowed) in [
             (&self.design, DESIGN),
             (&self.floor, FLOOR),
-            (&self.allocation, ALLOCATION),
         ] {
             if let Some(k) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
                 return Err(format!("未知布局设置 {k}"));
             }
+        }
+        if self.design.get("dense").is_some_and(|v|!v.is_boolean()) {
+            return Err("design.dense 需要布尔值".into());
         }
         if let Some(v) = self.design.get("return_lanes") {
             crate::synthesis::returns::selection(v)?;
@@ -1003,6 +1192,21 @@ impl Job {
             .is_some_and(|v| v.as_u64().is_none_or(|n| n > u32::MAX as u64))
         {
             return Err("floor.variant 需要非负 32 位整数".into());
+        }
+        if self.floor.get("resolved").is_some_and(|v| {
+            !v.is_boolean() || (v == true && !self.floor.contains_key("variant"))
+        }) {
+            return Err("floor.resolved 需要布尔值，启用时须提供 floor.variant".into());
+        }
+        if let Some(taps) = self.floor.get("perimeter_taps") {
+            if !taps.as_array().is_some_and(|v| v.len() == 2)
+                || !taps[0].is_string()
+                || taps[1].as_u64().is_none_or(|n| n == 0)
+                || self.floor.keys().any(|k| !matches!(k.as_str(), "resolved" | "perimeter_taps" | "variant"))
+                || self.design.get("shared").is_some_and(|v| v != false)
+            {
+                return Err("floor.perimeter_taps 需要独立生产排的配方名和正整数编号".into());
+            }
         }
         if self.floor.get("contacts").is_some_and(|v| !v.is_boolean()) {
             return Err("floor.contacts 需要布尔值".into());
@@ -1064,7 +1268,7 @@ impl Job {
                 "minimum_input_belts" | "switches" => value.is_boolean(),
                 "heat_network" => matches!(value.as_str(), Some("connected" | "stackable")),
                 "construction" => matches!(value.as_str(), Some("connected" | "perimeter")),
-                "min_occupancy" | "min_machine_occupancy" => {
+                "min_occupancy" | "min_machine_occupancy" | "min_non_routing_occupancy" => {
                     value.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v))
                 }
                 "max_aspect_ratio" => value.as_f64().is_some_and(|v| v >= 1.),

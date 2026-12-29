@@ -25,11 +25,12 @@ end
 local function trial(q, arm, mode, payload)
   local n=#cells
   local x,y=-138.5+18*(n%16),-136.5+10*math.floor(n/16)
-  local reach = arm=="long-handed-inserter" and 2 or 1
-  local src,dst=y-reach,y+reach
   build("substation",x-3.5,y+3.5)
   build("ee-infinity-accumulator-primary-output",x-5.5,y+3.5)
   local a=build(arm,x,y,0,{quality=q})
+  local p,z=a.pickup_position,a.drop_position
+  assert(math.floor(p.x)==math.floor(x) and math.floor(z.x)==math.floor(x))
+  local src,dst=math.floor(p.y)+0.5,math.floor(z.y)+0.5
   if payload then a.inserter_stack_size_override=payload end
   if arm=="burner-inserter" then
     assert(a.get_fuel_inventory().insert({name="rocket-fuel",count=10})==10)

@@ -2,7 +2,7 @@
 //! can have unequal speeds even when they share a common service target.
 use super::{discharge, extract_capacity, LONG};
 use crate::{
-    board::{Board, STACK, TURBO},
+    board::{BeltTier, Board, P, STACK},
     catalog::data,
     plan::{Plan, EPS},
     towers,
@@ -76,6 +76,24 @@ struct Drop {
     peak: f64,
 }
 
+/// A straight lane includes both ends of a tunnel. An adjacent mouth
+/// facing away from the current tile belongs to a different segment.
+fn next_belt(b: &Board, p: P, d: u8, reverse: bool) -> Option<P> {
+    let belt = b.get(p)?;
+    let tier = BeltTier::by_name(&belt.name)?;
+    let entering = if reverse { "output" } else { "input" };
+    if belt.name == tier.underground && belt.attrs["type"] == entering {
+        return b.tunnels.iter().find_map(|u| {
+            let (a, z) = if reverse { (u.b, u.a) } else { (u.a, u.b) };
+            (a == p && u.layer == tier.layer && u.d == d).then_some(z)
+        });
+    }
+    let q = p.step(d, if reverse { -1 } else { 1 });
+    let next = b.get(q)?;
+    let kind = BeltTier::by_name(&next.name)?;
+    (next.d == d && (next.name == kind.ground || next.attrs["type"] == entering)).then_some(q)
+}
+
 /// A slow producer at the head of a shared lane can set the release
 /// cadence of the whole row. A smaller full-stack batch leaves more
 /// frequent gaps for downstream hands without capping the head's peak.
@@ -105,7 +123,7 @@ pub(crate) fn stagger(b: &mut Board, plan: &Plan) -> usize {
         let tile = arm.pos.step(arm.d, -1);
         let Some(belt) = b
             .get(tile)
-            .filter(|e| e.name == TURBO && e.d % 2 != arm.d % 2)
+            .filter(|e| BeltTier::by_name(&e.name).is_some() && e.d % 2 != arm.d % 2)
         else {
             continue;
         };
@@ -141,20 +159,17 @@ pub(crate) fn stagger(b: &mut Board, plan: &Plan) -> usize {
         {
             continue;
         }
-        let neighbors = |step| {
-            (1..)
-                .map(move |dist| p.step(head.direction, dist * step))
-                .take_while(|&q| {
-                    b.get(q)
-                        .is_some_and(|e| e.name == TURBO && e.d == head.direction)
-                })
+        let board = &*b;
+        let neighbors = |reverse| {
+            std::iter::successors(Some(p), move |&q| next_belt(board, q, head.direction, reverse))
+                .skip(1)
                 .filter_map(|q| drops.get(&(q, side)))
         };
-        if neighbors(-1).next().is_some() {
+        if neighbors(true).next().is_some() {
             continue;
         }
         let mut faster = false;
-        let aligned = neighbors(1).all(|peer| {
+        let aligned = neighbors(false).all(|peer| {
             faster |= peer.peak > extract_capacity(head.batch - 4) + EPS;
             peer.process == head.process && peer.batch == head.batch && peer.peak + EPS >= head.peak
         });
@@ -171,8 +186,21 @@ pub(crate) fn stagger(b: &mut Board, plan: &Plan) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::{E, N, P};
+    use crate::board::{E, N};
     use crate::plan::{self, Job};
+    #[test]
+    fn a_collector_crosses_only_its_own_tunnel() {
+        let mut board = Board::default();
+        board.underground(P(0, 0), P(5, 0), E, 7).unwrap();
+        board.belt(P(3, 0), E).unwrap();
+        board.belt(P(4, 0), E).unwrap();
+        board.belt(P(6, 0), E).unwrap();
+        assert_eq!(next_belt(&board, P(0, 0), E, false), Some(P(5, 0)));
+        assert_eq!(next_belt(&board, P(5, 0), E, true), Some(P(0, 0)));
+        assert_eq!(next_belt(&board, P(5, 0), E, false), Some(P(6, 0)));
+        assert_eq!(next_belt(&board, P(4, 0), E, false), None);
+    }
+
     #[test]
     fn only_the_slow_head_of_a_shared_lane_can_reduce_its_batch() {
         let job = Job::parse(&json!({

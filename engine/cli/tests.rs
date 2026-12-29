@@ -171,6 +171,9 @@ fn inspection_uses_the_encoded_entities_and_rejects_books() {
         "machines",
         "machine_tiles",
         "machine_occupancy",
+        "non_routing_tiles",
+        "non_routing_occupancy",
+        "manhattan_hull",
     ] {
         assert_eq!(stats[k], layout["metrics"][k], "{k}");
     }
@@ -252,7 +255,7 @@ fn regularization_and_archive_arguments_have_separate_scopes() {
 
 #[test]
 fn arm_experiments_and_performance_alias_share_runtime_parsing() {
-    for op in ["phase", "probe"] {
+    for op in ["phase","probe","relay","belt-transfer"] {
         let cmd = parse(&format!(
             "{op} --job isolated --fresh --seconds 12 --warmup 60"
         ))

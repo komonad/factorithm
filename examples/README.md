@@ -8,11 +8,11 @@
 
 [打开布局对照](https://factorithm.pages.dev/?gallery=layouts)。同组使用相同的产量、原料、设备和科技。尺寸按进深 × 接口宽度排列，不含外侧测试接口。各文件保留自己的种子和轮数。
 
-- **前期 · 黄带炼铁**　[56 × 11](stone-smelting.json) 和 [13 × 60](stone-smelting-depth.json) 都用 52 台石炉和一对地下带。后者从两列石炉之间收走铁板。
-- **中期 · 铜线直插**　[36 × 11](green-circuits.json) 和 [13 × 37](green-circuits-depth.json) 都用 16 只机械臂直接传递铜线。铁板和成品绿板各占一条车道。
-- **中后期 · 三色电路**　[85 × 25](circuit-bus.json) 以横排为主。[36 × 68](circuit-bus-depth.json) 把处理器留在上方，铜线、绿板和红板改用纵排。两座工厂都单独外送三种电路。
-- **后期 · 炼油与铸造**　[68 × 46](circuits-normal.json) 和 [55 × 59](circuits-normal-depth.json) 都从原油和熔融金属起步。限制进深后，带长减少 108 格，管长增加 17 格。
-- **传说 · 六色科技**　[254 × 59](science-legendary.json) 和[三种场地的配置](#在同一六色目标下比较布局)都用 10 级增产科技、传说变电站和最少固体输入带。
+- **前期 · 黄带炼铁**　[56 × 11](stone-smelting.json) 和 [11 × 60](stone-smelting-depth.json) 都用 52 台石炉和一对地下带。后者从两列石炉之间收走铁板。
+- **中期 · 铜线直插**　[30 × 12](green-circuits.json) 和 [12 × 31](green-circuits-depth.json) 都用 11 只机械臂直接传递铜线。二级组装机空槽运行，全线使用黄带。
+- **中后期 · 三色电路**　[90 × 23](circuit-bus.json) 以横排为主。[25 × 85](circuit-bus-depth.json) 沿接口一侧纵向展开。两座工厂都单独外送三种电路。
+- **后期 · 炼油与铸造**　[81 × 42](circuits-normal.json) 和 [60 × 56](circuits-normal-depth.json) 都从原油和熔融金属起步。限制进深后，带长减少 121 格，管长减少 47 格。
+- **传说 · 六色科技**　[260 × 56](science-legendary.json) 和[三种场地的配置](#在同一六色目标下比较布局)都用 10 级增产科技、传说变电站和最少固体输入带。
 
 ## 单厂生产
 
@@ -20,8 +20,10 @@
 | --- | --- |
 | [stone-smelting.json](stone-smelting.json) | 石炉、黄爪和黄带，每分钟 900 铁板 |
 | [green-circuits.json](green-circuits.json) | 二级组装机直插铜线，每分钟 600 绿板 |
-| [rocket-90.json](rocket-90.json) | 三级组装机，红带接口。处理器、轻质结构和火箭燃料各 90 件/分，生产建筑占 1,565 格，主体 114 × 35 格 |
-| [fulgora-arrival.json](fulgora-arrival.json) | 电磁科技包 60 SPM，单层蓝带，二级插件，普通品质，废料回收增产 0 级 |
+| [rocket-90.json](rocket-90.json) | 处理器、轻质框架和火箭燃料各 90 件/分。全线黄带和小电杆，二级组装机，只给处理器工序每台装一块一级产能插件 |
+| [fulgora-arrival.json](fulgora-arrival.json) | 电磁科技包 120 SPM，红带进料、黄带出料，二级插件，普通品质，废料回收增产 0 级 |
+| [fulgora-recovery-1.json](fulgora-recovery-1.json) | 电磁科技包 120 SPM，废料回收增产 1 级，四带进料，面积优先 |
+| [fulgora-sorting.json](fulgora-sorting.json) | 电磁科技包 120 SPM，废料回收增产 1 级，优先在回收机内分料，比较出料臂负载 |
 | [science-pair.json](science-pair.json) | 铜铁板输入，红绿科技包各 2,400 个/分 |
 | [circuit-bus.json](circuit-bus.json) | 同时外送绿板、红板和蓝板 |
 | [metallurgy.json](metallurgy.json) | 普通品质设备生产冶金科技包，与双满带方案比较 |
@@ -82,7 +84,7 @@
 [三种场地的等比例预览](../docs/examples/science-sites.png)使用传说变电站和 10 级增产科技，种子均为 49。轮数写在每份配置的 `attempts` 字段中。
 
 - [只限进深 150 格](science-legendary-depth.json) 得到 132 × 125，搜索 3 轮。[蓝图串](../docs/examples/science-legendary-depth.txt)
-- [只限宽度 122 格](science-legendary-width.json) 得到 156 × 102，搜索 12 轮。[蓝图串](../docs/examples/science-legendary-width.txt)
+- [只限宽度 122 格](science-legendary-width.json) 得到 155 × 102，搜索 12 轮。[蓝图串](../docs/examples/science-legendary-width.txt)
 - [两边同时受限](science-legendary-box.json) 得到 147 × 114，搜索 12 轮。[蓝图串](../docs/examples/science-legendary-box.txt)
 
 还可以改变科技、分排策略或优化目标。下表中的任务分别记录这些设置。
@@ -91,8 +93,8 @@
 | --- | --- |
 | [science-compact.json](science-compact.json) | 接口边最多 59 格，本体最多 16,384 格。要求最少固体入口和连通的机器人网络 |
 | [science-61.json](science-61.json) | 接口边最多 61 格，以进深换取更短的接口。可[查看缩略图](../docs/figures/science-61.png)或[复制交换串](../docs/figures/science-61.txt) |
-| [science-75.json](science-75.json) | [216 × 74](../docs/examples/science-75.png)，分排搜索，普通变电站 · [蓝图串](../docs/examples/science-75.txt) |
-| [science-75-legendary.json](science-75-legendary.json) | [222 × 71](../docs/examples/science-75-legendary.png)，四项增产 10 级 · [蓝图串](../docs/examples/science-75-legendary.txt) |
+| [science-75.json](science-75.json) | [216 × 73](../docs/examples/science-75.png)，分排搜索，普通变电站 · [蓝图串](../docs/examples/science-75.txt) |
+| [science-75-legendary.json](science-75-legendary.json) | [221 × 70](../docs/examples/science-75-legendary.png)，四项增产 10 级 · [蓝图串](../docs/examples/science-75-legendary.txt) |
 | [science-narrow.json](science-narrow.json) | 接口限宽 70，种子 24，面积目标，最少输入带与连通的机器人网络 |
 | [science.json](science.json) | 先看面积，在接近的候选之间比较接口边长和物流 |
 | [slender.json](slender.json) | 接口边最多 78 格，铺 32 份测量更新耗时 |

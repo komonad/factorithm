@@ -99,6 +99,10 @@ pub struct Burner {
 }
 #[derive(Deserialize)]
 pub struct Machine {
+    pub footprint: Option<[i32; 2]>,
+    pub vector_to_place_result: Option<[f64; 2]>,
+    #[serde(default)]
+    pub use_mirroring: bool,
     #[serde(default)]
     pub automatic: bool,
     pub size: i32,
@@ -108,6 +112,9 @@ pub struct Machine {
     pub beacons: bool,
     pub burner: Option<Burner>,
     pub fluid_ports: Vec<(String, i32, f64, f64)>,
+    /// Indices into fluid_ports whose pipe connection permits flow in both directions.
+    #[serde(default)]
+    pub bidirectional_ports: Vec<usize>,
     categories: Vec<String>,
     surface_conditions: Vec<Condition>,
     #[serde(default)]
@@ -166,7 +173,27 @@ impl Recipe {
 }
 
 #[derive(Deserialize)]
+pub struct Drill {
+    pub footprint: [i32; 2],
+    pub vector_to_place_result: [f64; 2],
+    pub use_mirroring: bool,
+    pub burner: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Inserter {
+    pub use_mirroring: bool,
+    pub pickup: [f64; 2],
+    pub insert: [f64; 2],
+    pub filters: usize,
+    pub wait_for_full_hand: bool,
+    pub belt_layers: usize,
+    pub burner: bool,
+}
+
+#[derive(Deserialize)]
 pub struct Beacon {
+    pub reach: i32,
     pub base: f64,
     pub per_quality: f64,
     pub profile: Vec<f64>,
@@ -229,6 +256,10 @@ pub struct Catalog {
     pub lightning: Rates,
     #[serde(default)]
     pub thermal: Thermal,
+    pub drills: Map<Drill>,
+    pub inserters: Map<Inserter>,
+    pub steel_chest_slots: usize,
+    pub pipe_reach: i32,
     pub belts: Map<Belt>,
     pub beacon: Beacon,
 }
@@ -265,8 +296,13 @@ impl Catalog {
     pub fn is_fluid(&self, k: &str) -> bool {
         self.fluids.contains_key(k)
     }
+    pub(crate) fn inventory_stack(&self, item: &str) -> Option<usize> {
+        self.stack_sizes.get(item).copied()
+    }
+
+    /// All calibrated inserters carry at most sixteen items per swing.
     pub fn stack(&self, k: &str) -> usize {
-        self.stack_sizes.get(k).copied().unwrap_or(16)
+        self.inventory_stack(k).unwrap_or(16).min(16)
     }
     pub fn belt_rate(&self, k: &str) -> f64 {
         if self.game == "base" {

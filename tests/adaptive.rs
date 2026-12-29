@@ -30,7 +30,7 @@ fn check(job: &Value, result: &Value) {
 
 fn circuits() -> Value {
     let mut j: Value =
-        serde_json::from_str(include_str!("../examples/green-circuits.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/green-pair.json")).unwrap();
     j["placement"] = json!("adaptive");
     j["constraints"]["max_depth"] = json!(24);
     j["attempts"] = json!(4);
@@ -105,7 +105,7 @@ fn mixed_feed_sections_can_share_a_narrow_interface() {
 #[cfg_attr(debug_assertions, ignore = "multi-process floor search")]
 fn a_shallow_strip_replays_the_secondary_seed_and_keeps_both_outputs() {
     let job = strip(
-        include_str!("../examples/science-pair.json"),
+        include_str!("fixtures/stacked-science-pair.json"),
         "max_depth",
         20,
         3,

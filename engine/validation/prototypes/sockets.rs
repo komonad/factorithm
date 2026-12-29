@@ -122,24 +122,33 @@ fn attach(rules: &mut Value, jobs: &[Value], answer: &Value) -> Result<()> {
     for (task, record) in jobs.iter().zip(groups) {
         let name = text(&task["name"])?;
         let recipe = text(&task["recipe"])?;
+        let through = rules["machines"][name]["bidirectional_ports"].as_array();
         let mut shared = json!({});
         let mut indices = json!({});
         for flag in ["input", "output"] {
             let ports = rows(&rules["machines"][name]["fluid_ports"])?
                 .iter()
-                .filter(|p| p[0] == flag)
+                .enumerate()
+                .filter(|(_, p)| p[0] == flag)
                 .collect::<Vec<_>>();
             let mut sets = Vec::new();
             for fluid_box in rows(record)? {
                 let mut choices = Vec::new();
                 for pos in rows(fluid_box)? {
-                    let [x, y, _, _] = rows(pos)? else {
+                    let [x, y, _, _, flow] = rows(pos)? else {
                         return Err(format!("无效管口坐标 {name}/{recipe}"));
                     };
                     if let Some(i) = ports
                         .iter()
-                        .position(|p| equivalent(&p[2], x) && equivalent(&p[3], y))
+                        .position(|(_, p)| equivalent(&p[2], x) && equivalent(&p[3], y))
                     {
+                        let port = ports[i].0;
+                        let bidirectional = through.is_some_and(|ids| ids.contains(&json!(port)));
+                        if bidirectional != (flow == "input-output")
+                            || !bidirectional && flow != flag
+                        {
+                            return Err(format!("管口流向与原型不符 {name}/{recipe} #{port}"));
+                        }
                         choices.push(i);
                     }
                 }
@@ -171,8 +180,17 @@ fn attach(rules: &mut Value, jobs: &[Value], answer: &Value) -> Result<()> {
 pub(super) fn bind(rules: &mut Value, game: &str, refresh: bool) -> Result<Value> {
     let jobs = tasks(rules)?;
     let (answer, cached) = results(&json!(jobs), game, refresh)?;
+    if !equivalent(&answer["pipe_reach"], &rules["pipe_reach"]) {
+        return Err(format!(
+            "地下管实测端点间距 {} 与原型 {} 不符",
+            answer["pipe_reach"], rules["pipe_reach"]
+        ));
+    }
     attach(rules, &jobs, &answer)?;
-    Ok(json!({"tasks":jobs.len(),"cached":cached,"cargo":map(&rules["cargo"])?.len()}))
+    Ok(
+        json!({"tasks":jobs.len(),"cached":cached,"cargo":map(&rules["cargo"])?.len(),
+        "port_pairs":answer["port_pairs"],"pipe_reach":answer["pipe_reach"]}),
+    )
 }
 
 #[cfg(test)]
@@ -191,7 +209,7 @@ mod tests {
         let jobs = tasks(&data).unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0]["properties"]["pressure"], 10);
-        let reply = json!({"sockets":[[[[0,-1,0,-1],[-1,-1,0,-1]]]],"cargo":{
+        let reply = json!({"sockets":[[[[0,-1,0,-1,"input"],[-1,-1,0,-1,"input"]]]],"cargo":{
             "unused":{"weight":2,"stack":10},"part":{"weight":5,"stack":20}
         }});
         attach(&mut data, &jobs, &reply).unwrap();
@@ -200,5 +218,10 @@ mod tests {
         assert_eq!(r["socket_indices"]["cleaner"]["input"], json!([1]));
         assert_eq!(data["cargo"], json!({"part":{"weight":5,"stack":20}}));
         assert!(attach(&mut data, &[], &reply).is_err());
+        let mut mixed = reply;
+        mixed["sockets"][0][0][0][4] = json!("input-output");
+        assert!(attach(&mut data, &jobs, &mixed).is_err());
+        data["machines"]["cleaner"]["bidirectional_ports"] = json!([2]);
+        attach(&mut data, &jobs, &mixed).unwrap();
     }
 }

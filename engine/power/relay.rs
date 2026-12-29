@@ -9,7 +9,6 @@ use std::collections::{BTreeSet, BinaryHeap};
 struct Network<'a> {
     nodes: &'a [(P, usize)],
     components: &'a [usize],
-    degree: &'a [usize],
     start: usize,
 }
 
@@ -23,9 +22,6 @@ impl Network<'_> {
         let id = |p: P| p.index(size.0);
         let mut goals = Vec::new();
         for (i, &(p, _)) in self.nodes.iter().enumerate() {
-            if self.degree[i] >= 5 {
-                continue;
-            }
             if self.components[i] == self.start {
                 dist[id(p)] = 0;
                 queue.push(Reverse((0, p)));
@@ -82,7 +78,6 @@ pub(super) fn bridge(
     size: P,
     nodes: &mut [(P, usize)],
     component: &[usize],
-    degree: &[usize],
 ) -> Answer<Vec<P>> {
     let mut counts = vec![0; nodes.len()];
     for &k in component {
@@ -95,7 +90,6 @@ pub(super) fn bridge(
     let network = Network {
         nodes,
         components: component,
-        degree,
         start,
     };
     let mut costs = vec![0; size.area() as usize];
@@ -176,7 +170,6 @@ mod tests {
         let network = Network {
             nodes: &[(P(1, 5), 0), (P(9, 5), 1)],
             components: &[0, 1],
-            degree: &[0, 0],
             start: 0,
         };
         let mut costs = vec![0; size.area() as usize];

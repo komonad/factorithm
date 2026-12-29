@@ -5,7 +5,14 @@
     "low-density-structure": 90,
     "rocket-fuel": 90
   },
-  "raw": ["coal", "water", "crude-oil", "iron-plate", "copper-plate", "steel-plate"],
+  "raw": [
+    "coal",
+    "water",
+    "crude-oil",
+    "iron-plate",
+    "copper-plate",
+    "steel-plate"
+  ],
   "quality": {
     "machines": "normal",
     "beacons": "normal",
@@ -13,54 +20,65 @@
     "inserters": "normal"
   },
   "buildings": {
-    "copper-cable": "assembling-machine-3",
-    "electronic-circuit": "assembling-machine-3",
-    "advanced-circuit": "assembling-machine-3",
-    "processing-unit": "assembling-machine-3",
-    "low-density-structure": "assembling-machine-3",
+    "copper-cable": "assembling-machine-2",
+    "electronic-circuit": "assembling-machine-2",
+    "advanced-circuit": "assembling-machine-2",
+    "processing-unit": "assembling-machine-2",
+    "low-density-structure": "assembling-machine-2",
     "plastic-bar": "chemical-plant",
     "sulfur": "chemical-plant",
     "sulfuric-acid": "chemical-plant",
     "heavy-oil-cracking": "chemical-plant",
     "light-oil-cracking": "chemical-plant",
-    "advanced-oil-processing": "oil-refinery"
+    "advanced-oil-processing": "oil-refinery",
+    "rocket-fuel": "assembling-machine-2"
   },
   "beacons": false,
-  "machine_modules": false,
-  "inserters": ["inserter", "long-handed-inserter", "fast-inserter", "bulk-inserter"],
+  "machine_modules": true,
+  "fill_machine_slots": false,
+  "productivity_modules": {
+    "processing-unit": 1
+  },
+  "inserters": [
+    "inserter",
+    "long-handed-inserter",
+    "fast-inserter"
+  ],
   "power": {
-    "pole": "medium-electric-pole"
+    "pole": "small-electric-pole"
   },
   "belts": {
-    "allowed": ["basic", "fast", "express"],
+    "allowed": [
+      "basic"
+    ],
     "input": {
-      "tier": "fast",
+      "tier": "basic",
       "stacked": false
     },
     "output": {
-      "tier": "fast",
+      "tier": "basic",
       "stacked": false
     }
   },
   "levels": {
     "steel-plate": 0,
     "low-density-structure": 0,
-    "plastic-bar": 0,
     "processing-unit": 0,
+    "plastic-bar": 0,
     "asteroid": 0,
     "rocket-fuel": 0,
     "rocket-part": 0,
     "scrap-recycling": 0
   },
-  "objective": "machine_occupancy",
+  "objective": "compact",
   "seed": 4,
   "keep": 1,
-  "attempts": 4,
+  "attempts": 2,
   "placement": "adaptive",
   "period": 4,
   "warmup": 1800,
   "seconds": 1200,
-  "utilization": 1.0,
+  "utilization": 0.97,
   "recipes": {
     "copper-cable": "copper-cable",
     "electronic-circuit": "electronic-circuit",
@@ -68,6 +86,17 @@
     "processing-unit": "processing-unit",
     "low-density-structure": "low-density-structure"
   },
-  "inserter_capacity_level": 5,
-  "belt_stack_size": 1
+  "inserter_capacity_level": 2,
+  "belt_stack_size": 1,
+  "modules": {
+    "productivity": {
+      "tier": 1
+    },
+    "speed": {
+      "tier": 1
+    },
+    "beacon": {
+      "tier": 1
+    }
+  }
 }

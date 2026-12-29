@@ -13,6 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const DEFAULT_PRICE: f64 = 590.;
 
+pub(crate) fn margin(job:&Job)->f64 {
+    job.allocation.get("margin").and_then(|v|v.as_f64())
+        .unwrap_or(0.014).clamp(0.,0.5)
+}
+
 struct Settings {
     lines: bool,
     margin: f64,
@@ -40,7 +45,7 @@ impl Settings {
             .unwrap_or(job.seed);
         Self {
             lines: job.allocation.get("regular").is_some_and(|v| v == true),
-            margin: option("margin", 0.014).clamp(0., 0.5),
+            margin: margin(job),
             price: option("price", DEFAULT_PRICE).clamp(0., 10_000.),
             share: option("share", 0.41).clamp(0., 0.95),
             reserve: option("reserve_power", 5.).clamp(0., 64.) as usize,
@@ -768,21 +773,26 @@ fn preview(
         offsets: &p.offsets,
         settings: Settings::new(job, trial),
     };
-    let model = env.model(&p.b, &p.links);
-    let pool = job
+    env.preview(&p.b)
+}
+
+impl Layout<'_> {
+fn preview(&self, b:&Board) -> (Model,Solution) {
+    let model = self.model(b, self.links);
+    let pool = self.job
         .design
         .get("pool_capacity")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(true);
     let rows = solve::rows(
         &model,
-        &cells,
-        &p.offsets,
+        self.cells,
+        self.offsets,
         pool,
         false,
-        Some((&p.b, &p.links)),
+        Some((b, self.links)),
     );
-    let costs = env.preferences(&model);
+    let costs = self.preferences(&model);
     let result = solve::solve(
         &model,
         &rows,
@@ -791,11 +801,42 @@ fn preview(
             side: 1,
             needs: Vec::new(),
         },
-        env.settings.margin,
+        self.settings.margin,
         0,
         &BTreeSet::new(),
     );
     (model, result)
+}
+}
+
+pub(crate) struct Projection {
+    pub routes: fabric::Preview,
+    pub cover: Coverage,
+    pub initial: f64,
+    pub lost: Vec<P>,
+}
+
+/// An occupied tile invalidates the entire beacon footprint. Recompute maximal
+/// service on the surviving sites, since one site can replace several others.
+pub(crate) fn project(job:&Job, plan:&Plan, trial:usize, g:&crate::synthesis::Graph,
+                      p:&crate::placement::Placement) -> Answer<Projection> {
+    let cells = g.blocks.iter().map(|b| b.cell.clone()).collect::<Vec<_>>();
+    let env = Layout { size:p.size, links:&p.links, job, plan, cells:&cells, offsets:&p.offsets, settings:Settings::new(job,trial) };
+    let cfg=&env.settings;
+    let (model,plan)=env.preview(&p.b);
+    let costs=env.preferences(&model);
+    let prices=fees(&plan,&costs,cfg.price,false,&BTreeMap::new());
+    let routes=fabric::priced_probe(&p.b,p.size,&p.links,cfg.seed,job,&prices)?;
+    let lost=plan.anchors.iter().filter(|&&a|square(a,3).any(|q|routes.occupied.contains(&q))).copied().collect::<Vec<_>>();
+    let initial=plan.minimum;
+    let (model,solution)=if lost.is_empty(){
+        (model,plan)
+    } else {
+        let mut draft=p.b.clone();
+        draft.reserved.extend(&routes.occupied);
+        env.preview(&draft)
+    };
+    Ok(Projection {routes,cover:Coverage::new(&model,&solution),initial,lost})
 }
 
 pub(crate) struct Coverage {
@@ -812,6 +853,11 @@ pub(crate) fn coverage(
     p: &crate::placement::Placement,
 ) -> Coverage {
     let (model, allocation) = preview(job, plan, trial, graph, p);
+    Coverage::new(&model,&allocation)
+}
+
+impl Coverage {
+fn new(model:&Model,allocation:&Solution)->Self{
     let weak = allocation
         .weak
         .iter()
@@ -822,6 +868,7 @@ pub(crate) fn coverage(
         weak,
         pads: allocation.anchors.iter().copied().collect(),
     }
+}
 }
 
 pub(crate) fn estimated_coverage(

@@ -32,6 +32,9 @@
     "express-transport-belt": 0.65,
     "express-underground-belt": 3.4,
     "fast-inserter": 2,
+    "fast-splitter": 2.9383,
+    "fast-transport-belt": 0.2231,
+    "fast-underground-belt": 1.2677,
     "foundry": 52,
     "heat-pipe": 3,
     "heating-tower": 15,
@@ -54,12 +57,15 @@
     "speed-module": 2.0625,
     "speed-module-2": 8.25,
     "speed-module-3": 33,
+    "splitter": 1.008,
     "stack-inserter": 9,
     "steel-chest": 1.8,
     "storage-tank": 1,
     "substation": 15,
+    "transport-belt": 0.0291,
     "turbo-splitter": 12,
     "turbo-transport-belt": 1.0,
-    "turbo-underground-belt": 5
+    "turbo-underground-belt": 5,
+    "underground-belt": 0.2275
   }
 }

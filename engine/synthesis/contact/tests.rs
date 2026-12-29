@@ -188,3 +188,37 @@ fn disabled_pairing_keeps_two_independent_suppliers() {
     let g = lower(&job, &plan, 3).unwrap();
     assert!(g.blocks.iter().all(|b| b.details["share"].is_null()));
 }
+
+#[test]
+fn a_continuous_inlet_shares_lane_capacity_across_stations() -> Answer<()> {
+    let job = Job::parse(include_str!("../../../examples/circuit-bus.json"))?;
+    let plan = for_layout(&job)?;
+    job.inserters.scope(|| {
+        job.quality.build(job.modules, || {
+            crate::inserters::supply(&plan, || {
+                let mut ctrl = Policy::new(&job, 0)?;
+                ctrl.independent_feeds = false;
+                let item = "electronic-circuit";
+                let step = provider(&plan, item).unwrap();
+                let build = |policy: &Policy| {
+                    adjacent(&plan, policy, step, item, 80., "copper-cable")
+                };
+                let mut row = build(&ctrl).unwrap();
+                check(&row, &plan);
+                assert!(row.details["count"].as_u64().unwrap() > 1);
+                let ports = &row.cell.inputs;
+                assert_eq!(ports.len(), 2);
+                assert_eq!(ports[0].pin.p, ports[1].pin.p);
+                assert_eq!(ports[0].pin.d, ports[1].pin.d ^ 2);
+                assert!((ports.iter().map(|p| p.rate).sum::<f64>() - 70.).abs() < EPS);
+                row.cell.board.open_spans()?;
+                row.cell.board.check_belt_spans()?;
+                ctrl.lane = 32.;
+                assert!(build(&ctrl).is_none());
+                ctrl.independent_feeds = true;
+                assert!(build(&ctrl).unwrap().cell.inputs.len() > ports.len());
+                Ok(())
+            })
+        })
+    })
+}

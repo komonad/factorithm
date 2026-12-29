@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>__TITLE__ · Factorithm</title>
+<style>
+:root{--ink:#192e49;--dim:#576d84;--line:#d9e3ed;--blue:#214fc4;--ok:#08775c;--hint:#995115}
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:var(--ink);font:14px/1.62 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+main,header>div{width:min(1220px,94%);margin:auto}header{background:#fff;border-bottom:1px solid var(--line)}
+header>div,.head,.actions{display:flex;align-items:center;justify-content:space-between;gap:13px;flex-wrap:wrap}
+header>div{padding:15px 0}header b{font-size:19px;letter-spacing:-.04em}a{text-decoration:none;color:var(--blue)}a:hover{text-decoration:underline}main{padding:21px 0 55px}h1,h2,p{margin:0}h1{font-size:25px;line-height:1.35}h2{font-size:17px}
+p{color:var(--dim)}section{margin-top:16px;padding:18px 20px;border:1px solid var(--line);border-radius:14px;background:#fff}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);padding:18px 0}.cards div{padding:0 20px}.cards div+div{border-left:1px solid var(--line)}
+.cards small,.caption{font-size:13px;color:var(--dim)}.cards strong{display:block;font-size:26px;line-height:1.25}.cards .gain,.ok{color:var(--ok)}.cards i{font-size:16px;color:#9aabc0;font-style:normal}
+select,button,input{font:inherit;color:inherit;background:#fff;border:1px solid #ccd9e6;border-radius:7px;padding:6px 11px;max-width:100%}
+button,select{cursor:pointer}button:hover{color:var(--blue);border-color:#aabee8}button:disabled{opacity:.5;pointer-events:none}.primary{background:var(--blue);color:white;border-color:var(--blue)}.primary:hover{background:#153f9f;color:#fff}
+.scroll{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:right;font-size:13px;margin:8px 0}
+th,td{border-bottom:1px solid #e5ebf2;padding:8px 13px}th{color:var(--dim);background:#f5f8fc;font-weight:500}th:first-child,td:first-child{text-align:left}
+thead th:first-child{border-radius:6px 0 0}tr:last-child td{border-bottom:none}tbody tr:hover{background:#f6f9fd}#body tr{cursor:pointer}#body tr[aria-selected=true]{background:#ebf2ff}
+#body button{border:0;background:transparent;color:var(--blue);padding:0}.focus{background:#f6f9fd;border-radius:9px;padding:13px 16px;margin:10px 0}.focus p{margin:4px 0;overflow-wrap:anywhere}
+.hot{color:var(--hint)}.compact{gap:7px}.small{font-size:12px}#note{margin-top:6px}details{border-top:1px solid var(--line);padding-top:8px}summary{cursor:pointer;color:var(--blue)}
+#search{width:110px}#hero{max-width:900px}#hero strong{color:var(--ink)}.inputs{display:flex;gap:9px;flex-wrap:wrap}.badge{font-size:12px;background:#e5f6ef;color:var(--ok);padding:4px 10px;border-radius:20px}
+@media(max-width:760px){.cards{grid-template-columns:1fr 1fr;row-gap:15px}.cards div{padding:0 13px}.cards div:nth-child(3){border-left:none}.cards strong{font-size:21px}section{padding:13px 12px}.cards small,.caption{font-size:12px}header>div{gap:6px}h1{font-size:21px}th,td{padding:7px 9px}.inputs select{min-width:0}header b{font-size:17px}}
+</style>
+</head>
+<body>
+<header><div><b>Factorithm · 求解空间检查</b>__FOLDS____CONTACTS__<a id="witness" href="../index.html#trio-witness">查看游戏验证的布线对比 →</a></div></header>
+<main>
+<div class="head"><h1>快检漏掉了哪些可布通的排布？</h1><span class="badge">同一批候选 · 全量复跑</span></div>
+<div class="head"><p id="hero"></p><a id="other" hidden></a></div>
+<p id="versions" class="caption"></p>
+<section id="metrics" class="cards"></section>
+<section>
+<div class="head"><h2>快检结论与完整布线</h2><span class="caption">每个格子按候选编号配对统计</span></div>
+<div class="scroll"><table><thead><tr><th>快检结果</th><th>基线候选</th><th>其中布通</th><th>新流程候选</th><th>其中布通</th><th>新流程布通比例</th></tr></thead><tbody id="stage"></tbody></table></div>
+<p id="roundtrip" class="focus"></p>
+<p class="caption">快检只评估布线路径。完整布线还会尝试入口方向、共用干线、局部改道和边界收缩。两次实验使用同一批输入，流程差异包含多项修改，不能把改善全部归给某一项。</p>
+</section>
+<section id="windows" hidden>
+<div class="head"><h2>边界收缩的完整枚举</h2><span class="caption">两种算法独立枚举 · 逐一对照位置集合</span></div>
+<div class="scroll"><table><thead><tr><th>宽、高收缩</th><th>额外平移</th><th>起始图</th><th>不重叠的排布</th><th>预留格冲突</th><th>基线布通</th><th>新流程布通</th><th>冲突中布通</th></tr></thead><tbody id="movements"></tbody></table></div>
+<p class="caption">把每个生产单元当作刚体，同时平移所有单元。每个方向最多移动对应的收缩量，另可在额外平移范围内双向移动。表格只统计指定范围内的离散位置，物料端点、布线和供电另行检查。预留格冲突指按原来的出入口或末端留空要求会越界或重叠。</p>
+</section>
+<section>
+<div class="head"><h2>逐个核对与复现</h2><div class="inputs">
+<select id="group" aria-label="筛选候选"><option value="recovered">基线快检漏解</option><option value="gained">新增布通</option><option value="smaller">两边布通且面积更小</option><option value="congested">有冲突但最终布通</option><option value="missed">新流程快检漏解</option><option value="lost">新流程丢失</option><option value="all">全部候选</option></select>
+<input id="search" aria-label="按编号查找" type="search" inputmode="numeric" placeholder="查编号"></div></div>
+<div class="focus" id="detail"></div>
+<div class="scroll"><table><thead><tr><th>编号</th><th>初始矩形</th><th>基线快检</th><th>基线成图</th><th>新快检</th><th>新成图</th><th>新带长</th><th>斜线</th></tr></thead><tbody id="body"></tbody></table></div>
+<div class="actions"><span id="count" class="caption"></span><div class="actions compact"><button id="prev">上一页</button><button id="next">下一页</button></div></div>
+</section>
+<section>
+<div class="head"><h2>独立枚举校验</h2><span class="caption">单排直线接触面 · 表示能力</span></div>
+<p class="caption">一套算法从机械臂在格子上的实际取放位置出发，另一套从伸距、机械臂站位和车道分组出发。比较每个可行组合，包括机械臂种类、站位、带子位置、材料与所需臂数。</p>
+<div class="scroll"><table><thead><tr><th>任务</th><th>校验工序 / 全部</th><th>参考组合</th><th>漏生成</th><th>多生成</th><th>向外出料</th><th>出料差集</th><th>双排共带</th><th>多组选择</th></tr></thead><tbody id="local"></tbody></table></div>
+<p class="caption">双排共带按产品和机器数量计数，包含有插件塔的设计。多组选择统计产品不重复的非空组合，可选单排、同品拆排、跨品共带，未选的产品沿用通用合成流程。它不含位置、具体路径和相互冲突的检查，不能视为可用蓝图数。</p>
+<p class="caption">向外出料按无插件塔的单排直带模型计数，出料带位于最外侧，进料可分布在两面。出料差集为枚举多出或漏掉的组合之和。自动出料口和超过六个固体端口的工序不计入该项差集。产生空集的工序也参与比较。零差集只对该模型成立，不能证明整厂搜索完备。</p>
+<details><summary>展开工序与长臂组合</summary><div class="scroll"><table><thead><tr><th>工序</th><th>快照任务</th><th>组合</th><th>同面进出</th><th>两面进出且向外出料</th><th>跨带</th><th>偏移站位</th><th>最小排厚</th></tr></thead><tbody id="roles"></tbody></table></div></details>
+</section>
+<section id="links" hidden>
+<div class="head"><h2>机器之间的直接传递</h2><span class="caption">逐格正推与接收端反推</span></div>
+<p class="caption">每个工序对枚举全部朝向、机械臂站位和投料口镜像。取放位置相同的不同型号按同一种几何关系计。自动出料要求下游能接收全部产物。</p>
+<div class="scroll"><table><thead><tr><th>任务</th><th>物料关系</th><th>取放组合</th><th>自动出料</th><th>漏生成</th><th>多生成</th></tr></thead><tbody id="direct"></tbody></table></div>
+<details><summary>展开每条传递关系</summary><div class="scroll"><table><thead><tr><th>物料</th><th>生产工序</th><th>消费工序</th><th>任务</th><th>相对位置</th><th>仅长臂可达</th><th>取放组合</th><th>自动出料</th></tr></thead><tbody id="transfers"></tbody></table></div></details>
+<p class="caption">每条关系独立计数。机械臂的速度、多个工序同时争用同一格和布线冲突由后续阶段检查。</p>
+</section>
+<section><h2>检查范围</h2>
+<p id="note"></p>
+<p class="caption">点击候选编号可下载固定布局输入。安装同一版本的求解器后，可用 <code>factorithm generate 文件名.json</code> 复现。版本变化会影响路由和排序。游戏计量结果以蓝图对比页的独立验证记录为准。</p>
+<div class="actions" style="margin-top:10px"><a href="__FOLDER__/candidates.json.gz" download>下载全部候选</a><a href="__FOLDER__/before.json.gz" download>基线记录</a><a href="__FOLDER__/after.json.gz" download>新流程记录</a></div></section>
+</main>
+<script id="model" type="application/octet-stream">__MODEL__</script>
+<script>
+const $=id=>document.getElementById(id);
+async function show(){
+const data=Uint8Array.from(atob($("model").textContent),c=>c.charCodeAt(0));
+const stream=new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate"));
+const {cases,reference,base,patches,versions,related,witness,windows}=await new Response(stream).json();
+$("versions").hidden=!versions;
+$("versions").textContent=versions;
+if(witness)$("witness").href=witness;
+if(related){
+ $("other").hidden=false;
+ $("other").href=related[0];
+ $("other").textContent=related[1]+" →";
+}
+const fmt=n=>n.toLocaleString("zh-CN");
+const esc=s=>String(s).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+const status={unresolved:"未找到路径",blocked:"入口受阻",congested:"有冲突",clear:"无冲突"};
+const passed=r=>r[2]!=null;
+const miss=r=>passed(r) && ["blocked","unresolved"].includes(r[0]);
+const groups={
+ recovered:r=>miss(r[2]), gained:r=>passed(r[3])&&!passed(r[2]), lost:r=>passed(r[2])&&!passed(r[3]),
+ smaller:r=>passed(r[2])&&passed(r[3])&&r[3][2]*r[3][3]<r[2][2]*r[2][3],
+ congested:r=>r[3][0]==="congested"&&passed(r[3]), missed:r=>miss(r[3]), all:()=>true
+};
+const count=f=>cases.filter(f).length;
+const total=fmt(cases.length);
+if(!count(groups.recovered))$("group").value=count(groups.gained)?"gained":"all";
+if(windows.length){
+  $("windows").hidden=false;
+  for(const [step,drift,parents,placements,contested,before,previous,after,current] of windows){
+    const columns=[step?step.join(" × "):"单边一格",drift.join(" × "),parents,placements,contested,before,after,fmt(previous)+" → "+fmt(current)];
+    $("movements").insertAdjacentHTML("beforeend","<tr>"+columns.map(n=>"<td>"+(typeof n==="number"?fmt(n):esc(n))+"</td>").join("")+"</tr>");
+  }
+}
+const transitions=[2,3].map(j=>count(r=>passed(r[j])));
+const card=(title,extent,note,ok=false)=>'<div><p>'+title+'</p><strong class="'+(ok?"gain":"")+'">'+extent+'</strong><small>'+note+'</small></div>';
+$("metrics").innerHTML=card("固定候选",total,"每个候选都执行完整布线")+card("完整布通",transitions.map(fmt).join(" <i>→</i> "),"实际构建出完整蓝图",true)+card("快检漏解",[count(groups.recovered),count(groups.missed)].join(" <i>→</i> "),"未找到路径或入口受阻，最终布通")+card("新增布通","+"+fmt(count(groups.gained)),"原有方案丢失 "+fmt(count(groups.lost))+" 个",true);
+$("hero").textContent="比较 "+total+" 个不同的三色生产布局。两套流程逐一使用相同的机器组、端口配置和初始位置。";
+const replayed=cases.filter(c=>c[3][10]!=null);
+$("roundtrip").hidden=!replayed.length;
+if(replayed.length){
+ const exact=replayed.filter(c=>c[3][10]).length;
+ $("roundtrip").textContent="回放一致　"+fmt(exact)+" / "+fmt(replayed.length)+"　使用每张成图保存的配置重新生成，逐一核对完整蓝图串。";
+ $("roundtrip").classList.add(exact===replayed.length?"ok":"hot");
+}
+$("note").textContent="样本来自红绿共带的紧凑布局。快检有冲突仍可进入完整布线。布通不等于按时交付，这批数据也不能用于推算全部任务的通过率。";
+for(const [k,v] of Object.entries(status)){
+ const [a,b,c,d]=[2,3].flatMap(i=>[count(r=>r[i][0]===k),count(r=>r[i][0]===k&&passed(r[i]))]);
+ $("stage").insertAdjacentHTML("beforeend",'<tr><td>'+v+'</td><td>'+fmt(a)+'</td><td>'+b+'</td><td>'+fmt(c)+'</td><td class="ok">'+d+'</td><td>'+(c?(100*d/c).toFixed(1)+"%":"—")+'</td></tr>');
+}
+const names={"early-trio":"三色科技","early-pair":"红绿科技","science-legendary":"六色科技","circuit-bus":"三色电路","circuits-normal":"普通电路","fulgora-arrival":"电磁初期","rocket-90":"火箭部件"};
+for(const r of reference){
+ const name=esc(names[r.name]||r.name);
+ if(r.transfers.length){
+   $("links").hidden=false;
+   const sum=k=>fmt(r.transfers.reduce((n,t)=>n+t[k],0));
+   const cells=items=>items.map(n=>"<td>"+n+"</td>").join("");
+   $("direct").insertAdjacentHTML("beforeend","<tr>"+cells([name,r.transfers.length,...["arms","automatic","missing","extra"].map(sum)])+"</tr>");
+   for(const t of r.transfers){
+     $("transfers").insertAdjacentHTML("beforeend","<tr>"+cells([esc(t.cargo),esc(t.start),esc(t.end),name,t.locations,t.long_only,t.arms,t.automatic])+"</tr>");
+   }
+ }
+ $("local").insertAdjacentHTML("beforeend",'<tr><td>'+name+'</td><td>'+r.audited+' / '+r.total+'</td><td>'+fmt(r.reference)+'</td><td>'+r.missing+'</td><td>'+r.extra+'</td><td>'+fmt(r.exposed??"—")+'</td><td>'+fmt(r.uncovered??"—")+'</td><td>'+fmt(r.families)+'</td><td>'+fmt(r.selections??"—")+'</td></tr>');
+ for(const p of r.rows.filter(p=>p.checked)){
+   $("roles").insertAdjacentHTML("beforeend",'<tr><td>'+esc(p.name)+'</td><td>'+name+'</td>'+["admitted","same_face","opposite_feeds","reach_over_belt","offset_hand","minimum_depth"].map(k=>'<td>'+fmt(p.stats[k]??"—")+'</td>').join("")+'</tr>');
+ }
+}
+function download(id){
+ const job={...base};
+ for(const [k,v] of Object.entries(patches[id])){
+   job[k]=k in base?{...base[k],...v}:v;
+ }
+ const url=URL.createObjectURL(new Blob([JSON.stringify(job,null,2)],{type:"application/json"}));
+ const el=document.createElement("a");el.href=url;el.download="placement-"+id+".json";el.click();setTimeout(()=>URL.revokeObjectURL(url),3000);
+}
+const plan=r=>passed(r)?r[2]+" × "+r[3]:"—";
+const detail=r=>esc(r[7]||status[r[0]])+" · "+(passed(r)?"布通 "+plan(r)+"，带长 "+r[4]+" 格，凸包 "+r[5]+" 格"+(r[10]==null?"":r[10]?"，回放一致":"，回放有差异"):esc(r[8]||"无成图"));
+let page=0,chosen=-1;
+function update(){
+ const filter=$("search").value.trim().replace(/^#/,"");
+ const rows=cases.filter(r=>filter?String(r[0])===filter:groups[$("group").value](r));
+ rows.sort((a,b)=>(a[3][2]*a[3][3]||Infinity)-(b[3][2]*b[3][3]||Infinity)||(a[3][4]||Infinity)-(b[3][4]||Infinity)||a[0]-b[0]);
+ const batch=rows.slice(page*9,page*9+9);
+ const selection=batch.find(r=>r[0]===chosen)||batch[0];chosen=selection?.[0]??-1;
+ $("prev").disabled=page===0;$("next").disabled=(page+1)*9>=rows.length;
+ $("count").textContent=rows.length?"第 "+(page*9+1)+" 至 "+(page*9+batch.length)+" 个，共 "+fmt(rows.length)+" 个":"没有符合条件的候选";
+ $("detail").hidden=!selection;
+ if(selection){
+   const [id,,a,b]=selection;
+   $("detail").innerHTML='<div class="actions"><strong>候选 #'+id+'</strong><button class="primary">下载此输入</button></div><p>基线　'+detail(a)+'</p><p>新流程　'+detail(b)+'</p>';
+   $("detail").querySelector("button").onclick=()=>download(id);
+ }
+ $("body").innerHTML=batch.map(([id,box,a,b])=>'<tr data-id="'+id+'" aria-selected="'+(id===chosen)+'"><td><button>#'+id+'</button></td><td>'+box.join(" × ")+'</td><td>'+status[a[0]]+'</td><td>'+plan(a)+'</td><td>'+status[b[0]]+'</td><td class="ok">'+plan(b)+'</td><td>'+(b[4]??"—")+'</td><td>'+(b[6]??"—")+'</td></tr>').join("");
+}
+$("body").onclick=e=>{const row=e.target.closest("[data-id]");if(row){chosen=Number(row.dataset.id);update();}};
+$("group").onchange=()=>{page=0;chosen=-1;$("search").value="";update();};
+$("search").oninput=()=>{page=0;chosen=-1;update();};
+$("prev").onclick=()=>{page--;update();};$("next").onclick=()=>{page++;update();};update();
+}
+show().catch(()=>{$("hero").textContent="数据载入失败，请检查文件完整性和浏览器解压支持。";});
+</script>
+</body></html>

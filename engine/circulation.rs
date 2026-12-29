@@ -10,6 +10,7 @@ use crate::{
 use serde_json::{json, Value};
 
 mod bundle;
+mod split;
 mod rows;
 mod start;
 mod strip;
@@ -132,9 +133,6 @@ fn hand(b: &mut Board, p: P, d: u8, k: &str, stack: bool, filter: bool) -> Answe
 }
 
 fn tube(b: &mut Board, p: P, q: P, d: u8, item: &str) -> Answer<()> {
-    if p.distance(q) < 2 || p.distance(q) > 10 || p.step(d, p.distance(q)) != q {
-        return Err(format!("地下管长度或方向无效 {p:?} {q:?}"));
-    }
     b.underground(p, q, d, 3)?;
     for t in [p, q] {
         b.tag(t, item);
@@ -189,6 +187,9 @@ fn loads(b: &Board, plan: &Plan) -> Answer<Value> {
 }
 
 pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
+    if let Some(line) = split::Line::recognize(plan) {
+        return line.build(job, plan, trial);
+    }
     let cycle =
         Cycle::match_graph(plan, job).ok_or("余料回收需要可连接的供料、回流及自供热单元")?;
     let partitions = rows::partitions(&cycle)?;

@@ -101,6 +101,14 @@ fn machine(m: &Value, fuels: &Fuels, smelter: bool) -> Result<Value> {
         out["planning_only"] = json!(true);
         out["footprint"] = json!([w, h]);
     }
+    if let Some(v) = m.get("vector_to_place_result") {
+        num(&v[0])?;
+        num(&v[1])?;
+        out["vector_to_place_result"] = v.clone();
+    }
+    if m["use_mirroring"] == true {
+        out["use_mirroring"] = json!(true);
+    }
     out["size"] = json!(w);
     out["slots"] = json!(slots);
     out["speed"] = m["crafting_speed"].clone();
@@ -114,9 +122,13 @@ fn machine(m: &Value, fuels: &Fuels, smelter: bool) -> Result<Value> {
                 || rows(&m["allowed_effects"])?.iter().any(|v| v == "speed"))
     );
     let mut ports = Vec::new();
+    let mut bidirectional = Vec::new();
     for fluid in rows(&m["fluid_boxes"])? {
         for conn in rows(&fluid["pipe_connections"])? {
             let p = &conn["position"];
+            if conn["flow_direction"] == "input-output" {
+                bidirectional.push(ports.len());
+            }
             ports.push(json!([
                 fluid["production_type"],
                 conn["direction"],
@@ -126,6 +138,9 @@ fn machine(m: &Value, fuels: &Fuels, smelter: bool) -> Result<Value> {
         }
     }
     out["fluid_ports"] = json!(ports);
+    if !bidirectional.is_empty() {
+        out["bidirectional_ports"] = json!(bidirectional);
+    }
     Ok(out)
 }
 
@@ -210,7 +225,52 @@ fn devices(raw: &Value, rules: &mut Value) -> Result<()> {
             v.clone()
         });
     }
+    let chest=&raw["container"]["steel-chest"];
+    let bounds=&chest["collision_box"];
+    if !(0..2).all(|axis|bounds[0][axis].as_f64().is_some_and(|x|x>=-0.5)
+        && bounds[1][axis].as_f64().is_some_and(|x|x<=0.5)) {
+        return Err("钢箱占地需要一格".into());
+    }
+    rules["steel_chest_slots"]=chest["inventory_size"].clone();
+    rules["drills"] = json!({});
+    for (name, drill) in map(&raw["mining-drill"])? {
+        let Some(vector) = drill.get("vector_to_place_result") else { continue };
+        if num(&vector[0])? == 0. && num(&vector[1])? == 0. {
+            continue;
+        }
+        let size = |axis: usize| -> Result<i64> {
+            let bounds = &drill["collision_box"];
+            Ok((num(&bounds[1][axis])? - num(&bounds[0][axis])?).ceil() as i64)
+        };
+        rules["drills"][name] = json!({
+            "footprint":[size(0)?,size(1)?],
+            "vector_to_place_result":vector,
+            "use_mirroring":drill["use_mirroring"] == true,
+            "burner":drill["energy_source"]["type"] == "burner"
+        });
+    }
+    rules["inserters"] = json!({});
+    for (name, hand) in map(&raw["inserter"])? {
+        let vector =
+            |key: &str| -> Result<[f64; 2]> { Ok([num(&hand[key][0])?, num(&hand[key][1])?]) };
+        rules["inserters"][name] = json!({
+            "use_mirroring":field(hand,"use_mirroring",json!(true)),
+            "pickup":vector("pickup_position")?,
+            "insert":vector("insert_position")?,
+            "filters":field(hand,"filter_count",json!(0)),
+            "wait_for_full_hand":hand["wait_for_full_hand"]==true,
+            "belt_layers":field(hand,"max_belt_stack_size",json!(1)),
+            "burner":hand["energy_source"]["type"]=="burner"
+        });
+    }
+    let underground =
+        rows(&raw["pipe-to-ground"]["pipe-to-ground"]["fluid_box"]["pipe_connections"])?
+            .iter()
+            .find(|port| port["connection_type"] == "underground")
+            .ok_or("地下管缺少连接口")?;
+    rules["pipe_reach"] = underground["max_underground_distance"].clone();
     rules["beacon"] = json!({
+        "reach":beacon["supply_area_distance"],
         "base":beacon["distribution_effectivity"],
         "per_quality":beacon["distribution_effectivity_bonus_per_quality_level"],
         "profile":profile,"slots":beacon["module_slots"]
@@ -259,7 +319,7 @@ pub(super) fn rules(raw: &Value, game: &str, version: &str) -> Result<Value> {
             if let Some(v) = x.get("heating_energy") {
                 heat[name] = json!(energy(v)?);
             }
-            if x["stack_size"].as_u64().is_some_and(|n| n < 16) {
+            if x["stack_size"].as_u64().is_some_and(|n| n > 0) {
                 stacks[name] = x["stack_size"].clone();
             }
             if x["spoil_ticks"].as_u64().is_some_and(|n| n > 0) {

@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 fn line() -> Value {
     let mut cfg: Value =
-        serde_json::from_str(include_str!("../examples/iron-smelting.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/iron-turbo.json")).unwrap();
     cfg["attempts"] = json!(18);
     cfg
 }

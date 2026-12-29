@@ -71,9 +71,7 @@ fn outlets(layout: &Value, b: &Board, active: &BTreeSet<&str>) -> Result<Vec<Val
             return Err(format!("单层进料口没有限制堆叠高度 {:?}", e.pos));
         }
         if config.input.tier != config.allowed.primary().key
-            && !b
-                .get(e.pos.step(E, 1))
-                .is_some_and(|q| q.name == config.input.belt().ground && q.d == E)
+            && !crate::belts::matches_tier(b,e.pos,config.input.belt())
         {
             return Err(format!("入口传送带等级不符 {:?}", e.pos));
         }
@@ -192,14 +190,24 @@ fn power(b: &Board) -> Result<Value> {
             )
         })
         .collect::<BTreeSet<_>>();
-    if kinds.len() > 1 {
-        return Err("供电设施型号或品质不一致".into());
+    if kinds.len()>1 {
+        let qualities=kinds.iter().map(|q|q.1).collect::<BTreeSet<_>>();
+        if qualities.len()!=1{return Err("供电设施品质不一致".into());}
+        let quality=*qualities.first().unwrap();
+        let mut devices=Vec::new();
+        for e in b.entities.iter().filter(|e|e.is_pole()){
+            let spec=&poles[&e.name][quality];
+            if !spec["size"].is_number(){return Err(format!("未知供电设备 {} / {quality}",e.name));}
+            let (x,y)=e.center();
+            devices.push(json!({"name":e.name,"x":x,"y":y}));
+        }
+        return Ok(json!({"quality":quality,"devices":devices,"aligned":false,"alignment":"free"}));
     }
     let (name, quality) = kinds.into_iter().next().unwrap_or((POLE, "normal"));
     let grid = &poles[name][quality];
     Ok(
         json!({"pole":name,"quality":quality,"supply":(2.*num(&grid["supply"] )?)as u64,
-        "aligned":false,"alignment":"adaptive","size":grid["size"],"reach":grid["reach"]}),
+        "aligned":false,"alignment":"free","size":grid["size"],"reach":grid["reach"]}),
     )
 }
 
@@ -248,7 +256,7 @@ fn pipe_network(b: &Board, anchors: &Value, survey: bool) -> Result<Connections>
         }
         let d = if under { (e.d + 2) % 4 } else { e.d };
         let reach = if under {
-            10
+            db.pipe_reach
         } else {
             let tier = e.name.strip_suffix("-underground-belt").unwrap_or("basic");
             db.belts.get(tier).ok_or("未知地下带等级")?.reach
@@ -276,7 +284,8 @@ fn pipe_network(b: &Board, anchors: &Value, survey: bool) -> Result<Connections>
         if under {
             edges.entry(p).or_default().insert(end);
             edges.entry(end).or_default().insert(p);
-        } else if !(1..p.distance(end)).any(|i| b.occ.contains_key(&p.step(d, i))) {
+        } else if !b.isolates_lanes(p,end,d)
+            && !(1..p.distance(end)).any(|i| b.occ.contains_key(&p.step(d, i))) {
             open_spans.push(p);
         }
     }
@@ -364,6 +373,34 @@ enum Mode {
     Benchmark,
 }
 
+/// Commissioning appends measuring devices outside the imported build. The
+/// deployed entities remain an exact prefix, including their tile positions.
+fn construction_area(layout: &Value, doc: &Value, site: &str) -> Result<Option<Value>> {
+    let Some(source) = layout.get("commissioned_blueprint") else {
+        return Ok(None);
+    };
+    let source = text(source)?;
+    if layout["construction_sha256"] != digest(source.as_bytes()) {
+        return Err("施工图与测试输入的摘要不一致".into());
+    }
+    let build = crate::exchange::decode(source)?;
+    let fixed = build["blueprint"]["entities"].as_array().ok_or("施工图缺少实体")?;
+    let all = doc["blueprint"]["entities"].as_array().ok_or("实测图缺少实体")?;
+    let extra = all.strip_prefix(fixed.as_slice()).ok_or("实测图改变了施工实体")?;
+    if fixed.is_empty() || extra.is_empty()
+        || extra.iter().any(|e| !matches!(e["name"].as_str(), Some(LOAD | FLUID | POWER | "lightning-rod")))
+    {
+        return Err("测试设备范围无效".into());
+    }
+    let b = crate::import::read_board(&build["blueprint"], Some(site))?;
+    if b.occ.is_empty() || b.entities.iter().any(|e| e.external() || e.name == POWER) {
+        return Err("施工范围必须由常规实体组成".into());
+    }
+    let (lo, hi) = b.bounds();
+    let size = hi - lo;
+    Ok(Some(json!({"left":lo.0, "top":lo.1, "width":size.0, "height":size.1})))
+}
+
 impl Spec {
     pub fn build(layout: &Value, id: &str) -> Result<Self> {
         Self::prepare(layout, id, Mode::Acceptance)
@@ -411,12 +448,12 @@ impl Spec {
         let mut power = power(&b)?;
         let external = !b.entities.iter().any(|e| e.name == POWER);
         if external && site == "space-platform" {
-            if !b.entities.iter().any(|e| power["pole"] == e.name) {
+            if !b.entities.iter().any(|e| e.is_pole()) {
                 power = json!({});
             }
             power["external"] = json!({"name":POWER, "position":{"x":lo.0-2,"y":lo.1+1}});
         } else if external {
-            let p = crate::power::external_source(&b).ok_or("厂外测试电源未接入电网")?;
+            let p = crate::power::validation_source(&b, site).ok_or("厂外没有同时满足供电和避雷条件的测试电源位置")?;
             power["external"] = json!({"name":POWER,"position":{"x":p.0,"y":p.1}});
         }
         let mut quality: crate::quality::Quality =
@@ -446,7 +483,7 @@ impl Spec {
                 quality.machines.name()
             } else if let Some(grade) = quality.entity(&e.name, db) {
                 grade.name()
-            } else if power["pole"] == e.name {
+            } else if e.is_pole() {
                 text(&power["quality"])?
             } else {
                 "normal"
@@ -530,6 +567,9 @@ impl Spec {
             "sinks":outlets(layout,&b,&active)?,"heating":heat,"lightning":lightning(&b,site)?,
             "bonuses":db.bonus,"catalyst_limits":limits,"hidden_products":hidden,"regulators":[]
         });
+        if let Some(area) = construction_area(layout, &doc, site)? {
+            raw["construction_area"] = area;
+        }
         if let Some(value) = layout.get("inserter_capacity_level") {
             let level = value
                 .as_u64()
@@ -612,6 +652,28 @@ impl Spec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commissioning_checks_only_the_verified_build_footprint() -> Result<()> {
+        let entity = |id: u32, name: &str, x: f64| {
+            json!({"entity_number":id,"name":name,"position":{"x":x,"y":1.5}})
+        };
+        let part = entity(1, "transport-belt", 2.5);
+        let raw = crate::exchange::encode(&json!({"blueprint":{"entities":[part]}}));
+        let mut layout = json!({"commissioned_blueprint":raw,"construction_sha256":digest(raw.as_bytes())});
+        let mut doc = json!({"blueprint":{"entities":[part,entity(2, LOAD, 1.5)]}});
+        let area = construction_area(&layout, &doc, "nauvis")?.unwrap();
+        assert_eq!(area, json!({"left":2,"top":1,"width":1,"height":1}));
+        doc["blueprint"]["entities"][1]["name"] = json!("transport-belt");
+        assert!(construction_area(&layout, &doc, "nauvis").is_err());
+        doc["blueprint"]["entities"][1]["name"] = json!(LOAD);
+        doc["blueprint"]["entities"][0]["position"]["x"] = json!(3.5);
+        assert!(construction_area(&layout, &doc, "nauvis").is_err());
+        doc["blueprint"]["entities"][0] = part;
+        layout["construction_sha256"] = json!("");
+        assert!(construction_area(&layout, &doc, "nauvis").is_err());
+        Ok(())
+    }
 
     #[test]
     fn only_discharge_mouths_facing_the_sink_are_output_meters() -> Result<()> {

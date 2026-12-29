@@ -7,6 +7,7 @@ import { join } from "node:path";
 
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 const records = read("web/measurements.json");
+const runs = read("web/sample-runs.json");
 const ids = new Set(read("web/gallery.json").map((item) => item.id));
 
 function summarize(path) {
@@ -17,6 +18,13 @@ function summarize(path) {
   const digest = createHash("sha256").update(layout.blueprint).digest("hex");
   assert.equal(digest, sample.blueprint_sha256);
   assert.deepEqual(run.levels, layout.levels);
+  const handLimits = sample.environment?.hand_limits;
+  if (layout.inserter_capacity_level != null) {
+    assert.equal(handLimits?.level, layout.inserter_capacity_level);
+    assert.equal(handLimits?.layers, layout.belt_stack_size ?? 1);
+  }
+  const build = layout.construction_blueprint;
+  const construction = build ? createHash("sha256").update(build).digest("hex") : undefined;
   assert.ok(sample.passed && !sample.errors.length);
   const mode = sample.delivery ? "demand" : run.strict ? "strict" : "mean";
   const products = [];
@@ -37,6 +45,7 @@ function summarize(path) {
       assert.equal(sample.delivery.period_s, run.period);
       assert.ok(sample.delivery.passed && sample.delivery.cycles === run.seconds / run.period);
       for (const port of ports) {
+        assert.equal(port.demand.late_ticks, 0);
         assert.ok(port.delivery.passed && port.delivery.end_debt < 1e-6);
         assert.equal(port.demand.series.length, run.seconds);
         assert.ok(port.demand.series.every((v, i) =>
@@ -51,14 +60,26 @@ function summarize(path) {
     products.push(measured);
   }
   assert.ok(products.length);
+  let recovery;
+  if (sample.recovery) {
+    const { feed, consumed, feed_s } = sample.recovery;
+    assert.equal(layout.recovery?.feed, feed);
+    assert.ok(layout.inputs_s[feed] > 0 && consumed > 0);
+    assert.equal(sample.flows[feed].used, consumed);
+    assert.ok(Math.abs(feed_s * run.seconds - consumed) < 1e-6);
+    recovery = { feed, consumed };
+  }
   return {
     blueprint_sha256: digest,
+    construction_sha256: construction,
+    hand_limits: handLimits,
     levels: run.levels,
     game: run.version.base,
     mode,
     warmup_s: run.warmup,
     window_s: run.seconds,
     ...(mode === "demand" ? { period_s: run.period } : {}),
+    ...(recovery ? { recovery } : {}),
     products,
   };
 }
@@ -69,7 +90,24 @@ for (const arg of pairs) {
   const i = arg.indexOf("=");
   const id = arg.slice(0, i);
   assert.ok(i > 0 && ids.has(id), arg);
-  records[id] = summarize(arg.slice(i + 1));
+  const path = arg.slice(i + 1);
+  const record = summarize(path);
+  const source = readFileSync(`examples/${id}.json`, "utf8").replaceAll("\r\n", "\n");
+  const { search } = read(join(path, "layout.json"));
+  const task = JSON.parse(source);
+  assert.equal(task.attempts, search.attempts, id + " · search budget");
+  assert.equal(task.seconds, record.window_s, id);
+  assert.equal(task.warmup, record.warmup_s, id);
+  assert.equal(task.period, record.period_s, id);
+  records[id] = record;
+  runs[id] = {
+    config_sha256: createHash("sha256").update(source).digest("hex"),
+    blueprint_sha256: record.blueprint_sha256,
+    construction_sha256: record.construction_sha256,
+    search,
+  };
 }
-const sorted = Object.fromEntries(Object.keys(records).sort().map((k) => [k, records[k]]));
-writeFileSync("web/measurements.json", JSON.stringify(sorted, null, 2) + "\n");
+for (const [path, items] of [["web/measurements.json", records], ["web/sample-runs.json", runs]]) {
+  const sorted = Object.fromEntries(Object.keys(items).sort().map((k) => [k, items[k]]));
+  writeFileSync(path, JSON.stringify(sorted, null, 2) + "\n");
+}

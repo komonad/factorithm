@@ -88,6 +88,14 @@ pub(super) fn install(
     let recipes = parts
         .each_ref()
         .map(|p| json!({"type":"recipe","name":p.process.recipe}));
+    for &id in bins {
+        let chest=&mut board.entities[id];
+        let limits=parts.iter().zip(stock).filter(|(part,_)|chest.cargo.iter().any(|k|k==part.item))
+            .map(|(part,level)|(part.item,level.high as usize + crate::inserters::hand_capacity(crate::board::STACK)));
+        if let Some(bar)=crate::contacts::storage::working_stock(limits).get("bar"){
+            chest.attrs["bar"]=bar.clone();
+        }
+    }
     let mut gates = [0; 2];
     for (i, conditions) in requests(&items, &recipes, stock).into_iter().enumerate() {
         let behavior = json!({"decider_conditions":{

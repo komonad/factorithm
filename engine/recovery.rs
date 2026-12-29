@@ -2,8 +2,8 @@
 //! recycler. A single pass returns the product to an explicit output belt.
 
 #[cfg(test)]
-use crate::board::Flow;
-use crate::board::{dimensions, modules, Board, Pin, BULK, P};
+use crate::board::{modules, Flow};
+use crate::board::{dimensions, Board, Pin, BULK, P};
 use crate::board::{E, N, S, W};
 use crate::catalog::data;
 use crate::plan::{Answer, Job, EPS};
@@ -14,16 +14,38 @@ const SPLITTER: &str = "turbo-splitter";
 
 pub(crate) mod pairs;
 
-pub(crate) fn ejection(center: P, d: u8) -> P {
-    center + [P(-1, -3), P(2, -1), P(0, 2), P(-3, 0)][d as usize]
+#[cfg(test)]
+pub(crate) fn ejection(center: P, direction: u8, mirrored: bool) -> P {
+    pairs::Machine { pos: center, direction, mirrored }.drop_tile()
 }
 
-/// A fixed recycler can eject onto a surface tile or into a forward
-/// underground entrance. The exit of a tunnel is not a free drop tile.
-pub(crate) fn belt_drop(e: &crate::board::Entity, direction: u8) -> bool {
-    crate::board::BeltTier::by_name(&e.name).is_some_and(|tier| {
-        e.name == tier.ground || (e.attrs["type"] == "input" && e.d == direction)
-    })
+/// Either transfer arm may occupy the chute. A free tile here can spill
+/// the first product even with a working side arm.
+pub(crate) fn pickup_receiver<'a>(
+    b: &'a Board,
+    source: &crate::board::Entity,
+) -> Option<(&'a crate::board::Entity, &'a crate::board::Entity)> {
+    let drop = source.recycler_drop();
+    if b.get(drop)?.name != BULK {
+        return None;
+    }
+    let mut found = None;
+    for p in source.tiles() {
+        for d in [N, E, S, W] {
+            let Some(arm) = b.get(p.step(d, 1)) else {
+                continue;
+            };
+            if arm.name != BULK || arm.d != d ^ 2 {
+                continue;
+            }
+            let dest = b.get(p.step(d, 2))?;
+            if dest.name != RECYCLER || dest.pos == source.pos || found.is_some() {
+                return None;
+            }
+            found = Some((arm, dest));
+        }
+    }
+    found
 }
 
 struct Conversion {
@@ -206,22 +228,27 @@ fn loop_options(
     for (frame, feed) in feeds {
         let sign = if frame.right() { 1 } else { -1 };
         let rotation = frame.across ^ 2;
-        for pair in pairs::catalog().iter().filter(|p| p.transfer == [None; 2]) {
+        for pair in pairs::catalog()
+            .iter()
+            .filter(|p| p.transfer == [pairs::Link::Eject; 2])
+        {
             for offset in 0..=pair.face - hands {
                 let first = pair.left + offset + if sign < 0 { hands - 1 } else { 0 };
                 let at = |x, y| frame.at((x - first) * sign, y);
                 let mut unit = feed.clone();
-                for (&(P(x, y), d), n) in pair.machines.iter().zip([slots.0, slots.1]) {
+                for (pose, n) in pair.machines.into_iter().zip([slots.0, slots.1]) {
+                    let P(x, y) = pose.pos;
+                    let d = pose.direction;
                     let P(w, h) = dimensions(RECYCLER, d);
                     let a = at(x - w / 2, y - h / 2);
                     let z = at(x + w / 2 - 1, y + h / 2 - 1);
                     let center = P((a.0 + z.0 + 1) / 2, (a.1 + z.1 + 1) / 2);
-                    let attrs = if n == 0 {
-                        json!({})
-                    } else {
-                        json!({"items":modules(0,n,4)})
-                    };
-                    unit.add(RECYCLER, center, (d + rotation) % 4, attrs)?;
+                    pairs::Machine {
+                        pos: center,
+                        direction: (d + rotation) % 4,
+                        ..pose
+                    }
+                    .install(&mut unit, n)?;
                 }
                 if unit
                     .occ
@@ -343,13 +370,12 @@ pub(crate) fn single_sink(item: &str, rate: f64, job: &Job) -> Option<Board> {
     let shared = rate / feed + returns / loose <= 0.85;
     let mut b = Board::default();
     let (center, dir) = if shared { (P(2, -3), S) } else { (P(2, 3), E) };
-    let attrs = if slots == 0 {
-        json!({})
-    } else {
-        json!({"items":modules(0,slots,4)})
-    };
-    b.add(RECYCLER, center, dir, attrs).ok()?;
-    let output = ejection(center, dir);
+    let arm = if shared { P(1, -1) } else { P(3, 1) };
+    let pose = pairs::Machine::outlets(center, dir)
+        .filter(|m| m.drop_tile() != arm)
+        .min_by_key(|m| m.drop_tile().distance(arm))?;
+    pose.install(&mut b, slots).ok()?;
+    let output = pose.drop_tile();
     b.belt(P(0, 0), E).ok()?;
     if shared {
         // Both side feeds terminate at the pickup with a lane each.
@@ -358,8 +384,9 @@ pub(crate) fn single_sink(item: &str, rate: f64, job: &Job) -> Option<Board> {
         b.belt(P(2, 0), W).ok()?;
         b.add(BULK, P(1, -1), S, json!({})).ok()?;
     } else {
-        b.belt(output, N).ok()?;
-        b.belt(P(4, 1), N).ok()?;
+        for y in 1..=output.1 {
+            b.belt(P(output.0, y), N).ok()?;
+        }
         b.belt(P(4, 0), W).ok()?;
         b.belt(P(3, 0), W).ok()?;
         b.add(BULK, P(0, 1), N, json!({})).ok()?;
@@ -475,7 +502,7 @@ pub(crate) fn probes(b: &Board) -> Vec<Value> {
     b.entities.iter().filter(|e|e.name==RECYCLER).map(|machine|{
         let arms = b.entities.iter().filter(|e| e.name.ends_with("inserter")
             && machine.tiles().any(|p| p == e.pos.step(e.d,-1))).map(|e|e.center()).collect::<Vec<_>>();
-        let target = ejection(machine.pos, machine.d);
+        let target = machine.recycler_drop();
         json!({"machine":machine.center(),"arms":arms,"drop":[target.0,target.1],"heat_w":data().heat_watts[RECYCLER]})
     }).collect()
 }

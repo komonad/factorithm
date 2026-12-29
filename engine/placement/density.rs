@@ -555,7 +555,8 @@ fn generate(job: &Job, demand: &Plan, trial: usize, seed: u32) -> Answer<Vec<Job
             &p.b,
             p.size,
             &p.links,
-            alt.floor["seed"].as_u64().unwrap_or_default() as u32,
+            alt.floor.get("seed").and_then(serde_json::Value::as_u64)
+                .map_or(alt.seed.wrapping_add(trial as u32), |s| s as u32),
             &alt,
         ) else {
             continue;

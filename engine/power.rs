@@ -1,5 +1,6 @@
 //! Electrical coverage uses tile intersections. Wire length is a separate
-//! Euclidean constraint on pole centers, with at most five neighbors per pole.
+//! Euclidean constraint on pole centers. Explicit copper edges survive
+//! blueprint revival independently of the pole's automatic connection count.
 
 use crate::board::*;
 use crate::catalog::{data, Map};
@@ -17,8 +18,74 @@ mod compact;
 pub(crate) use compact::Mobility;
 pub(crate) mod guard;
 mod lattice;
+mod network;
+pub(crate) mod mixed;
+#[cfg(not(target_arch="wasm32"))]
+pub(crate) use network::census;
 pub(crate) mod ports;
 mod relay;
+
+/// Circuit endpoints and their physical wire lengths belong to the board.
+pub(crate) fn without_service_grid(b:&Board)->Option<Board>{
+    let mut draft = b.clone();
+    draft.wires.retain(|&[i, a, j, z]| {
+        !(b.entities[i - 1].is_pole() && b.entities[j - 1].is_pole() && a == 5 && z == 5)
+    });
+    let service = |e: &Entity| e.is_pole() || e.name == POWER;
+    if draft
+        .wires
+        .iter()
+        .any(|&[a, _, z, _]| service(&b.entities[a - 1]) || service(&b.entities[z - 1]))
+    {
+        return None;
+    }
+    draft.remove_unwired(
+        &b.entities
+            .iter()
+            .filter(|e| service(e))
+            .map(|e| e.pos)
+            .collect(),
+    );
+    Some(draft)
+}
+
+pub(crate) fn supply_moves(b:&Board, job:&Job, surface:&str) -> Option<Board> {
+    let (lo,hi)=b.bounds();
+    let mut next=Board::default();
+    next.append(b, P::default()-lo).ok()?;
+    install(&mut next,hi-lo,job,surface).ok()?;
+    if next.check_belt_spans().is_err(){next.open_spans().ok()?;}
+    let next=network::improve(&next,job,surface).unwrap_or(next);
+    next.check_belt_spans().ok()?;
+    if !next.ports.is_empty(){crate::import::check_edges(&next).ok()?;}
+    Some(next)
+}
+
+pub(crate) fn cover_moves(b:&Board, job:&Job, surface:&str) -> Option<Board> {
+    let next=network::improve(b,job,surface)?;
+    let served=supplied_tiles(&next,job).ok()?;
+    next.entities.iter().filter(|e|e.electrical()).all(|e|e.tiles().any(|q|served.contains(&q))).then_some(next)
+}
+
+pub(crate) fn refine(result: &mut crate::report::Candidate, job: &Job, plan: &crate::plan::Plan) {
+    let Some(b) = network::improve(&result.b, job, &plan.surface) else {
+        return;
+    };
+    let mut physical = crate::report::estimate(&b, job, plan, &result.heating);
+    let mut next = crate::report::Candidate {
+        b,
+        ..result.clone()
+    };
+    if let (Some(row), Some(values)) = (next.metrics.as_object_mut(), physical.as_object_mut()) {
+        row.append(values);
+    }
+    if next.metrics["manhattan_hull"].as_i64() <= result.metrics["manhattan_hull"].as_i64()
+        && next.metrics["area"].as_u64() <= result.metrics["area"].as_u64()
+        && (next.check(job, plan).is_ok() || result.check(job, plan).is_err())
+    {
+        *result = next;
+    }
+}
 
 #[derive(Deserialize)]
 struct Spec {
@@ -34,6 +101,35 @@ fn grids() -> &'static Map<Map<Spec>> {
 
 pub(crate) fn supply_radius(name: &str, quality: &str) -> Option<f64> {
     Some(grids().get(name)?.get(quality)?.supply)
+}
+
+pub(crate) fn service(b: &Board) -> Option<Value> {
+    let sources: Vec<_> = b
+        .entities
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let quality = e.attrs["quality"].as_str().unwrap_or("normal");
+            let spec = grids().get(&e.name)?.get(quality)?;
+            Some((i, spec.supply, spec.reach))
+        })
+        .collect();
+    if sources.is_empty() {
+        return None;
+    }
+    let loads: Vec<_> = b
+        .entities
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| e.electrical().then_some(i))
+        .collect();
+    Some(json!({"sources":sources, "loads":loads}))
+}
+
+pub(crate) fn reach(job: &Job) -> Answer<(i32, i32, f64)> {
+    let g = Grid::parse(job)?;
+    let a = g.spec.supply as i32;
+    Ok((a, (2. * g.spec.supply) as i32 - a, g.spec.reach))
 }
 
 /// The validation source is a 2×2 consumer of pole coverage. A site outside
@@ -70,24 +166,51 @@ pub(crate) fn external_source(b: &Board) -> Option<P> {
         .min()
 }
 
+/// Test ports can sit one tile beyond the ordinary construction ports.
+/// Use a vacant exterior site between fixtures if the extra column would
+/// put the source out of reach of every installed pole.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(crate) fn validation_source(b: &Board, surface: &str) -> Option<P> {
+    let radius = data().lightning.get(surface);
+    let rods = b.entities.iter().filter(|e| e.name == "lightning-rod")
+        .map(Entity::center).collect::<Vec<_>>();
+    // The external accumulator is a physical 2×2 entity. A lightning
+    // strike can remove it even if every construction tile is protected.
+    let covered = |p: P| radius.is_none_or(|&r| rods.iter().any(|&(x, y)| {
+        (x - f64::from(p.0)).hypot(y - f64::from(p.1)) <= r
+    }));
+    if let Some(p) = external_source(b).filter(|&p| covered(p)) {
+        return Some(p);
+    }
+    let (lo,hi)=b.occ.iter().filter(|&(_, &i)| !b.entities[i].external())
+        .map(|(&p,_)|(p,p+P(1,1)))
+        .reduce(|(a,z),(p,q)| (P(a.0.min(p.0),a.1.min(p.1)),P(z.0.max(q.0),z.1.max(q.1))))?;
+    b.entities.iter().filter_map(|e| {
+        let grade=e.attrs["quality"].as_str().unwrap_or("normal");
+        let spec=grids().get(&e.name)?.get(grade)?;
+        let radius=spec.supply as i32;
+        let start=e.pos-P(radius,radius);
+        let side=(spec.supply*2.) as i32;
+        // A 2×2 source centered at q covers [q - 1, q] on each axis.
+        rect(start,start+P(side+1,side+1)).filter(|&q| {
+            covered(q) && square(q,2).all(|p| !(p-lo).inside(hi-lo) && !b.occ.contains_key(&p))
+        }).min_by_key(|p| (p.square(e.pos),*p))
+    }).min()
+}
+
 fn extend_to_edge(b: &mut Board, size: P, grid: &Grid) -> Answer<()> {
     let bounds = b.bounds();
     let (lo, hi) = b.production_bounds().unwrap_or(bounds);
-    let mut degree = vec![0; b.entities.len()];
-    for &[a, kind, z, _] in &b.wires {
-        if kind == 5 {
-            degree[a - 1] += 1;
-            degree[z - 1] += 1;
-        }
-    }
+    let lattice = (grid.align == "strict").then(|| lattice::extension(grid, b));
     let mut best = None;
     for (id, e) in b.entities.iter().enumerate() {
-        if e.name != grid.name || degree[id] >= 5 {
+        if e.name != grid.name {
             continue;
         }
         let reach = grid.spec.reach as i32;
         for p in square(e.pos, 2 * reach + 1) {
             if !grid.linked(p, e.pos)
+                || lattice.as_ref().is_some_and(|fits| !fits(p))
                 || !free(b, size, p, grid.spec.size)
                 || outlet(bounds, p, grid.spec).is_none()
             {
@@ -98,7 +221,7 @@ fn extend_to_edge(b: &mut Board, size: P, grid: &Grid) -> Answer<()> {
                 .count();
             let score = (
                 outside,
-                p.0 != e.pos.0 && p.1 != e.pos.1,
+                grid.align != "free" && p.0 != e.pos.0 && p.1 != e.pos.1,
                 p.square(e.pos),
                 p,
                 id,
@@ -110,7 +233,20 @@ fn extend_to_edge(b: &mut Board, size: P, grid: &Grid) -> Answer<()> {
     }
     let (_, _, _, p, id) = best.ok_or("缺少供电接口的安装位置")?;
     let next = grid.add_pole(b, p)?;
-    b.wire(id, next, 5);
+    if lattice.is_some() {
+        let nodes = b.entities.iter().enumerate()
+            .filter_map(|(i,e)| e.is_pole().then_some((e.pos,i))).collect::<Vec<_>>();
+        lattice::mesh(b, grid, &nodes)?;
+    } else {
+        b.wire(id, next, 5);
+    }
+    Ok(())
+}
+
+pub(crate) fn check_lattice(b:&Board,job:&Job)->Answer<()> {
+    if strict(job) {
+        lattice::check(b,&Grid::parse(job)?)?;
+    }
     Ok(())
 }
 
@@ -134,7 +270,7 @@ impl<'a> Grid<'a> {
         let prop = |k: &str| job.power.get(k).and_then(Value::as_str);
         let name = prop("pole").unwrap_or(POLE);
         let quality = prop("quality").unwrap_or("normal");
-        let align = prop("alignment").unwrap_or("adaptive");
+        let align = job.grid_alignment();
         let spec = db
             .get(name)
             .and_then(|v| v.get(quality))
@@ -188,7 +324,6 @@ impl<'a> Grid<'a> {
     fn tree(&self, b: &mut Board, size: P, nodes: &mut Vec<(P, usize)>) -> Answer<()> {
         for _ in 0..512 {
             let mut component = (0..nodes.len()).collect::<Vec<_>>();
-            let mut degree = vec![0usize; nodes.len()];
             let mut candidates = Vec::new();
             for (i, &(p, _)) in nodes.iter().enumerate() {
                 for (j, &(q, _)) in nodes.iter().enumerate().take(i) {
@@ -205,7 +340,7 @@ impl<'a> Grid<'a> {
             candidates.sort_unstable();
             let mut wires = Vec::new();
             for (_, _, i, j) in candidates {
-                if component[i] != component[j] && degree[i] < 5 && degree[j] < 5 {
+                if component[i] != component[j] {
                     let c = component[i];
                     let dst = component[j];
                     for t in &mut component {
@@ -213,8 +348,6 @@ impl<'a> Grid<'a> {
                             *t = dst;
                         }
                     }
-                    degree[i] += 1;
-                    degree[j] += 1;
                     wires.push((nodes[i].1, nodes[j].1));
                 }
             }
@@ -227,7 +360,7 @@ impl<'a> Grid<'a> {
             if self.align == "strict" {
                 return Err("严格对齐的电网缺少格点中继".into());
             }
-            let path = relay::bridge(self, b, size, nodes, &component, &degree)?;
+            let path = relay::bridge(self, b, size, nodes, &component)?;
             for p in path {
                 self.put(b, nodes, p)?;
             }
@@ -236,13 +369,36 @@ impl<'a> Grid<'a> {
     }
 }
 
-pub(crate) fn supplied_tiles(b: &Board, job: &Job) -> Answer<BTreeSet<P>> {
-    let grid = Grid::parse(job)?;
-    Ok(b.entities
-        .iter()
-        .filter(|e| e.name == grid.name)
-        .flat_map(|e| grid.serve(e.pos))
-        .collect())
+fn installed(b:&Board)->impl Iterator<Item=(&Entity,&'static Spec)> {
+    b.entities.iter().filter_map(|e|{
+        let grade=e.attrs["quality"].as_str().unwrap_or("normal");
+        Some((e,grids().get(&e.name)?.get(grade)?))
+    })
+}
+
+pub(crate) fn supplied_tiles(b:&Board,job:&Job)->Answer<BTreeSet<P>>{
+    Grid::parse(job)?;
+    Ok(installed(b).flat_map(|(e,s)|{
+        let lo=e.pos-P(s.supply as i32,s.supply as i32);
+        let side=(2.*s.supply)as i32;
+        rect(lo,lo+P(side,side))
+    }).collect())
+}
+
+pub(crate) fn check_consumers(b:&Board)->Answer<()> {
+    let areas=installed(b).map(|(e,s)|{
+        let left=e.pos-P(s.supply as i32,s.supply as i32);
+        let side=(2.*s.supply)as i32;
+        (left,left+P(side,side))
+    }).collect::<Vec<_>>();
+    for e in b.entities.iter().filter(|e|e.electrical()){
+        let lo=e.pos-P(e.size.0/2,e.size.1/2);
+        let hi=lo+e.size;
+        if !areas.iter().any(|&(a,z)|lo.0<z.0 && lo.1<z.1 && hi.0>a.0 && hi.1>a.1){
+            return Err(format!("未供电 {} {:?}",e.name,e.pos));
+        }
+    }
+    Ok(())
 }
 
 fn free(b: &Board, size: P, p: P, s: i32) -> bool {
@@ -287,7 +443,7 @@ pub(crate) fn reserve(b: &mut Board, size: P, job: &Job, links: &[Link]) -> Answ
         square(p, side)
             .all(|q| q.inside(size) && q.0 > 0 && q.0 < size.0 - 1 && !blocked[q.index(size.0)])
     };
-    if job.connected() {
+    if ports::required(b,job) {
         let sites = rect(P(2, 2), size)
             .filter(|&p| fits(p, 4, &unavailable))
             .collect();
@@ -676,6 +832,25 @@ fn lightning_extends_only_beyond_the_covered_boundary() {
     assert_eq!(b.entities.len(), 5);
 }
 
+/// A simultaneous pad assignment can consume every available site near
+/// a load. Each returned set contains occupied pivots, at least one of
+/// which must be released to restore coverage without rerouting a belt.
+pub(crate) fn displaced_sites(base:&Board, next:&Board, size:P, job:&Job) -> Answer<Vec<Vec<P>>> {
+    let grid=Grid::parse(job)?;
+    if grid.spec.size!=1 || job.platform() {return Ok(Vec::new());}
+    let mut clauses=BTreeSet::new();
+    for e in next.entities.iter().filter(|e|e.electrical()){
+        let mut clause=Vec::new();
+        let supplied=grid.choices(e).any(|p|{
+            if free(next,size,p,1)||next.get(p).is_some_and(|pole|pole.name==grid.name) {return true;}
+            if free(base,size,p,1){clause.push(p);}
+            false
+        });
+        if !supplied && !clause.is_empty(){clauses.insert(clause);}
+    }
+    Ok(clauses.into_iter().collect())
+}
+
 pub fn install(b: &mut Board, size: P, job: &Job, surface: &str) -> Answer<()> {
     for p in b.power_reserve.drain(..) {
         b.reserved.remove(&p);
@@ -716,22 +891,12 @@ pub fn install(b: &mut Board, size: P, job: &Job, surface: &str) -> Answer<()> {
             }
         }
     };
-    let served = poles
-        .iter()
-        .flat_map(|(p, _)| grid.serve(*p))
-        .filter(|p| p.inside(size) && p.0 > 0 && p.0 < size.0 - 1)
-        .collect::<BTreeSet<_>>();
-    let socket = served
-        .iter()
-        .copied()
-        .filter(|&p| {
-            square(p, 2).all(|q| (q - bounds.0).inside(bounds.1 - bounds.0)) && free(b, size, p, 2)
-        })
-        .min_by_key(|p| p.square(P(size.0 / 2, size.1 / 2)));
-    if let Some(p) = socket {
-        b.add(POWER, p, N, json!({}))?;
-    }
     if let Some(&r) = data().lightning.get(surface) {
+        let served = poles
+            .iter()
+            .flat_map(|(p, _)| grid.serve(*p))
+            .filter(|p| p.inside(size) && p.0 > 0 && p.0 < size.0 - 1)
+            .collect::<BTreeSet<_>>();
         if let Err(first) = rods(b, &served, r) {
             if grid.align == "strict" {
                 return Err(first);
@@ -770,7 +935,7 @@ pub fn install(b: &mut Board, size: P, job: &Job, surface: &str) -> Answer<()> {
             compact::reconnect(b, size, bounds, &grid);
         }
     }
-    if socket.is_none() && external_source(b).is_none() {
+    if external_source(b).is_none() {
         extend_to_edge(b, size, &grid)?;
     }
     Ok(())
@@ -783,8 +948,8 @@ fn within(p: P, q: P, reach: i32) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn regrid(b: &mut Board, size: P, job: &Job, points: &[(i32, i32)]) -> Answer<()> {
     let grid = Grid::parse(job)?;
-    if grid.spec.size != 1 || grid.align != "adaptive" || points.is_empty() {
-        return Err("选址实验需要单格自适应电杆".into());
+    if grid.spec.size != 1 || grid.align == "strict" || points.is_empty() {
+        return Err("选址实验需要可独立移动的单格电杆".into());
     }
     let removed = b
         .entities
@@ -805,7 +970,7 @@ pub(crate) fn regrid(b: &mut Board, size: P, job: &Job, points: &[(i32, i32)]) -
             return Err("选址越界".into());
         }
         let p = P(x, y) + delta;
-        if !free(b, size, p, 1) {
+        if !free(b, size + delta, p, 1) || p.0 <= delta.0 {
             return Err(format!("选址冲突 {p:?}"));
         }
         grid.put(b, &mut nodes, p)?;
@@ -827,6 +992,38 @@ pub(crate) fn regrid(b: &mut Board, size: P, job: &Job, points: &[(i32, i32)]) -
 }
 
 #[test]
+fn exterior_power_can_fit_between_measurement_ports() -> Answer<()> {
+    let mut b=Board::default();
+    for p in [P(1,0),P(11,10)]{b.belt(p,E)?;}
+    b.add("small-electric-pole",P(2,5),N,json!({}))?;
+    for y in [0,5,10]{b.add(LOAD,P(0,y),E,json!({}))?;}
+    assert!(external_source(&b).is_none());
+    let p=validation_source(&b, "nauvis").unwrap();
+    assert!(square(p,2).all(|q|q.0<1 && b.get(q).is_none()));
+    assert!(square(p,2).any(|q|within(q,P(2,5),2)));
+    for y in [2,3,4,6,7,8]{b.add(LOAD,P(0,y),E,json!({}))?;}
+    assert!(validation_source(&b, "nauvis").is_none());
+    Ok(())
+}
+
+#[test]
+fn validation_supply_on_fulgora_must_be_under_a_rod() -> Answer<()> {
+    let mut b = Board::default();
+    b.belt(P(0, 0), E)?;
+    b.belt(P(32, 12), E)?;
+    b.add("medium-electric-pole", P(1, 6), N, json!({}))?;
+    b.add("medium-electric-pole", P(31, 6), N, json!({}))?;
+    b.add("lightning-rod", P(29, 7), N, json!({}))?;
+    let a = validation_source(&b, "nauvis").unwrap();
+    let z = validation_source(&b, "fulgora").unwrap();
+    let distance = |p: P| (f64::from(p.0) - 29.5).hypot(f64::from(p.1) - 7.5);
+    assert!(distance(a) > data().lightning["fulgora"]);
+    assert!(distance(z) <= data().lightning["fulgora"]);
+    assert!(square(z, 2).all(|p| p.0 > 32));
+    Ok(())
+}
+
+#[test]
 fn a_test_source_cannot_expand_production_boundaries() -> Answer<()> {
     let job = Job::parse(r#"{"spm":60,"power":{"pole":"medium-electric-pole"}}"#)?;
     for y in [0, 4] {
@@ -842,12 +1039,11 @@ fn a_test_source_cannot_expand_production_boundaries() -> Answer<()> {
     for p in [P(2, 2), P(9, 6)] {
         b.add(BULK, p, N, json!({}))?;
     }
-    let (lo, hi) = b.production_bounds().unwrap();
     install(&mut b, P(14, 11), &job, "nauvis")?;
-    assert!(b
-        .entities
-        .iter()
-        .any(|e| e.name == POWER && e.tiles().all(|p| (p - lo).inside(hi - lo))));
+    assert!(!b.entities.iter().any(|e| e.name == POWER));
+    let source = external_source(&b).unwrap();
+    let (lo, hi) = b.bounds();
+    assert!(square(source, 2).all(|p| !(p - lo).inside(hi - lo)));
     Ok(())
 }
 

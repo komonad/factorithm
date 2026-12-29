@@ -1,6 +1,8 @@
 //! The recovery floor and manufacturing cells share one routing and power graph.
 
 mod mixed;
+mod frontier;
+pub(super) use frontier::select as frontier;
 use super::{array::Plant, junction::feed, production::Network};
 use crate::{
     board::*,
@@ -12,12 +14,21 @@ use crate::{
 pub(crate) use mixed::independent;
 use serde_json::{json, Value};
 
-fn intake(b: &mut Board, plant: &Plant<'_>, fluid_row: i32, slots: &[i32]) -> Answer<i32> {
+fn intake(b: &mut Board, plant: &Plant<'_>, fluid_row: i32, slots: &[i32], independent: bool) -> Answer<i32> {
     let n = slots.len() as i32;
     let start = (slots[0] + slots[slots.len() - 1] + 1 - n) / 2;
     let k = plant.net.feed;
     let source = plant.inlets;
-    let left = feed(b, slots, source, k, plant.net.root.runs_s)?;
+    let left = if independent && source == n && slots[0] > fluid_row {
+        for &y in slots {
+            let p = P(0, y);
+            b.port(p, k, false)?;
+            b.feeder_load.insert(p, plant.net.root.runs_s / f64::from(n));
+        }
+        2
+    } else {
+        feed(b, slots, source, k, plant.net.root.runs_s)?
+    };
     for (i, liquid) in plant
         .net
         .factory
@@ -34,24 +45,38 @@ fn intake(b: &mut Board, plant: &Plant<'_>, fluid_row: i32, slots: &[i32]) -> An
 }
 
 struct Station {
-    placed: Plan,
     top: i32,
     sources: crate::placement::Sources,
     clearance: i32,
     fluid_row: i32,
+    overlap: i32,
+}
+
+fn attach(plant:&Plant<'_>,graph:&mut crate::synthesis::Graph,job:&Job,probe:bool)->Answer<Plan>{
+    let mut placed=plant.net.factory.clone();
+    plant.processors(graph,&mut placed.inputs_s,Some((job,probe)))?;
+    Ok(placed)
 }
 
 fn station(
     plant: &Plant<'_>,
-    graph: &mut crate::synthesis::Graph,
     trial: usize,
     lateral: bool,
+    job:&Job,
 ) -> Answer<Station> {
     let demand = &plant.net.factory;
-    let mut placed = demand.clone();
-    plant.processors(graph, &mut placed.inputs_s)?;
     let top = 2;
     let mut sources = plant.sources();
+    let overlap = job.floor.get("recovery_overlap").and_then(Value::as_i64).unwrap_or(0) as i32;
+    if overlap > 0 {
+        if lateral || crate::placement::joint::free(job) {
+            return Err("回收区重叠需要上下布置的生产区与回收区".into());
+        }
+        sources.size.1 = (sources.size.1 - overlap).max(0);
+        for pin in sources.ports.values_mut().flatten() {
+            pin.p.1 -= overlap;
+        }
+    }
     let lanes = sources.ports.values().map(Vec::len).sum::<usize>() as i32;
     let fluid_row = 2 * demand
         .inputs_s
@@ -65,6 +90,16 @@ fn station(
         (lanes + 2).max(4)
     }
     .max(fluid_row + 2);
+    let clearance = if job.floor.contains_key("recovery_columns") {
+        let (lo, hi) = plant.rack.board.bounds();
+        (job.max_interface.unwrap_or(hi.1 - lo.1 + 2) - (hi.1 - lo.1)).clamp(0, 2)
+    } else if lateral && job.floor.contains_key("recovery_rows") {
+        let (lo, hi) = plant.rack.board.bounds();
+        let room = job.max_interface.unwrap_or(i32::MAX) - (hi.1 - lo.1);
+        clearance.min(room.max(fluid_row + 1))
+    } else {
+        clearance
+    };
     if lateral {
         // The lower rack starts one tile below the manufacturing floor.
         // Translate its pins into the coordinate frame of the first strip.
@@ -74,11 +109,11 @@ fn station(
         }
     }
     Ok(Station {
-        placed,
         top,
         sources,
         clearance,
         fluid_row,
+        overlap,
     })
 }
 
@@ -92,27 +127,44 @@ fn mount(
     if crate::placement::joint::free(job) {
         return mixed::place(job, plant, graph, trial);
     }
+    let placed=attach(plant,&mut graph,job,false)?;
+    position(job,plant,graph,&placed,trial,lateral)
+}
+
+fn position(
+    job:&Job,
+    plant:&mut Plant<'_>,
+    mut graph:crate::synthesis::Graph,
+    placed:&Plan,
+    trial:usize,
+    lateral:bool,
+) -> Answer<(crate::synthesis::Graph, crate::placement::Placement, P)> {
     let Station {
-        placed,
         top,
         sources,
         clearance,
         fluid_row,
-    } = station(plant, &mut graph, trial, lateral)?;
-    let mut p = crate::placement::open(job, &placed, &mut graph, trial, sources)?;
+        overlap,
+    } = station(plant, trial, lateral,job)?;
+    let mut p = crate::placement::open(job, placed, &mut graph, trial, sources)?;
     let height = p.size.1 + top;
     let mut b = Board::default();
-    if !lateral {
+    if !lateral && !job.floor.contains_key("recovery_columns") {
         plant.arrange(&graph, &p.offsets, p.size.0 - plant.rack.width - 1);
     }
-    let rack = &plant.rack;
-    let line = (if lateral { clearance } else { height + 1 }) - rack.board.bounds().0 .1;
+    let ordered = plant.by_consumer(job, &graph, &p.offsets)?;
+    let rack = ordered.as_ref().unwrap_or(&plant.rack);
+    if overlap > height {
+        return Err("回收区重叠超出生产区高度".into());
+    }
+    let line = (if lateral { clearance } else { height + 1 - overlap }) - rack.board.bounds().0 .1;
     let slots = rack.slots.iter().map(|&y| y + line).collect::<Vec<_>>();
     let start = intake(
         &mut b,
         plant,
         if lateral { fluid_row } else { height / 2 },
         &slots,
+        job.floor.get("recovery_columns").is_some_and(|s| s["independent"] == true || s["through_feeds"] == true),
     )?;
     let shift = P(start, line);
     b.append(&rack.board, shift)?;
@@ -123,6 +175,11 @@ fn mount(
     };
     let size = crate::power::guard::powered_extent(&b, P(right, b.bounds().1 .1.max(height)), job)?;
     let by = P(size.0 - p.size.0, top);
+    if overlap > 0 && (p.b.reserved.iter().any(|&v| b.get(v + by).is_some())
+        || p.b.occ.keys().any(|&v| b.reserved.contains(&(v + by))))
+    {
+        return Err("回收区占据了生产区的预留接口".into());
+    }
     b.append(&p.b, by)?;
     for offset in &mut p.offsets {
         *offset = *offset + by;
@@ -217,9 +274,8 @@ pub(crate) fn decision_floor(
     lateral: bool,
 ) -> Answer<crate::solver::floor::Floor> {
     let (local, mut graph, plant) = assembly(job, plan, trial, crate::placement::joint::free(job))?;
-    let Station {
-        placed, sources, ..
-    } = station(&plant, &mut graph, trial, lateral)?;
+    let placed=attach(&plant,&mut graph,&local,true)?;
+    let Station {sources,..} = station(&plant,trial,lateral,&local)?;
     crate::placement::joint::prepare(&local, &placed, graph, trial, sources)
 }
 
@@ -294,7 +350,11 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
 
 fn realize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     let (local, graph, mut plant) = assembly(job, plan, trial, crate::placement::joint::free(job))?;
-    let fixed = if crate::placement::joint::free(job) {
+    place_family(job,plan,trial,&local,&graph,&mut plant)
+}
+
+fn place_family(job:&Job,plan:&Plan,trial:usize,local:&Job,graph:&crate::synthesis::Graph,plant:&mut Plant<'_>)->Answer<Candidate>{
+    let fixed = if crate::placement::joint::free(job) || job.floor.contains_key("recovery_overlap") {
         Some(false)
     } else {
         job.floor
@@ -306,7 +366,7 @@ fn realize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
         job.max_interface.is_some() || job.placement == crate::plan::PlacementMode::Adaptive;
     let mut result = loop {
         let mut build = |side| {
-            assemble(&local, &mut plant, graph.clone(), trial, side).map(|mut c| {
+            assemble(local, plant, graph.clone(), trial, side).map(|mut c| {
                 c.metrics = report::estimate(&c.b, job, plan, &Value::Null);
                 c
             })
@@ -328,11 +388,15 @@ fn realize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
             }
         }
     };
+    let rail_capacity=super::array::balance(&mut result.b,plant.net.root,job)?;
+    if rail_capacity.is_some() {
+        result.metrics=report::estimate(&result.b,job,plan,&result.heating);
+    }
     let b = &result.b;
     for p in plan.processes.iter().filter(|p| p.machine == "recycler") {
         let machines = b.entities.iter().filter(|e| e.recipe == p.recipe).count();
         let capacity = if p.recipe == plant.net.root.recipe {
-            plant.net.machine_rate(plant.beacons) * machines as f64 / 2.
+            rail_capacity.unwrap_or_else(||plant.feed_capacity(machines))
         } else {
             let spec = plant
                 .net
@@ -349,7 +413,14 @@ fn realize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     result.replay = if job.floor.contains_key("assignment")
         || job.floor.contains_key("recovery_supply")
         || job.floor.contains_key("recovery_links")
+        || job.floor.contains_key("recovery_contacts")
+        || job.floor.contains_key("recovery_capacity")
+        || job.floor.contains_key("recovery_overlap")
         || job.floor.contains_key("recovery_sort")
+        || job.floor.contains_key("recovery_band")
+        || job.floor.contains_key("recovery_rows")
+        || job.floor.contains_key("recovery_columns")
+        || job.floor.contains_key("recovery_reserve")
     {
         crate::search::replay_settings(job, plan, trial, true)?
     } else {
@@ -357,6 +428,11 @@ fn realize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     };
     Ok(result)
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod study;
+#[cfg(not(target_arch = "wasm32"))]
+pub use study::sweep;
 
 /// Quantities for the first recovery graph. Routing may select another
 /// topology, whose actual production contracts travel with its machines.
@@ -374,7 +450,7 @@ pub(crate) fn estimate(job: &Job, plan: &Plan) -> Answer<Value> {
         if detached {
             plant.expose(&mut graph, &mut demand)?;
         } else {
-            plant.processors(&mut graph, &mut demand.inputs_s)?;
+            plant.processors(&mut graph, &mut demand.inputs_s,Some((job,false)))?;
         }
         let boards =
             std::iter::once(&plant.rack.board).chain(graph.blocks.iter().map(|b| &b.cell.board));

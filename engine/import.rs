@@ -77,7 +77,6 @@ pub(crate) fn read_board(doc: &Value, site: Option<&str>) -> Answer<Board> {
 
 pub(crate) fn check_edges(b: &Board) -> Answer<()> {
     let (lo, hi) = b.bounds();
-    let mut banks = BTreeMap::<String, Vec<i32>>::new();
     for (&p, &i) in &b.occ {
         let e = &b.entities[i];
         if p.0 == lo.0 || p.0 == hi.0 - 1 {
@@ -108,16 +107,8 @@ pub(crate) fn check_edges(b: &Board) -> Answer<()> {
                 }
             } else {
                 let filters = &e.attrs["filters"];
-                let name = filters[0]["name"].as_str().ok_or("入口缺少物品过滤器")?;
-                if filters[1]["name"] == name {
-                    banks.entry(name.into()).or_default().push(p.1);
-                }
+                filters[0]["name"].as_str().ok_or("入口缺少物品过滤器")?;
             }
-        }
-    }
-    for (k, ys) in banks {
-        if ys.windows(2).any(|pair| pair[1] != pair[0] + 1) {
-            return Err(format!("同类物料入口不连续 {k}"));
         }
     }
     Ok(())
@@ -206,13 +197,25 @@ pub fn inspect_geometry(blueprint: &Value) -> Answer<Value> {
     match preview_board(blueprint) {
         Ok(b) => {
             let metrics = report::metrics(&b);
+            report::pattern::annotate(&b, &mut geometry);
             for k in [
                 "depth",
+                "pattern_score",
+                "mirrored_arms",
+                "adjacent_arms",
+                "arm_symmetry",
+                "pattern_coverage",
+                "pattern_alignment",
+                "pattern_detail",
                 "interface_width",
                 "area",
                 "machines",
                 "machine_tiles",
                 "machine_occupancy",
+                "non_routing_tiles",
+                "non_routing_occupancy",
+                "manhattan_hull",
+                "routing_tiles",
             ] {
                 geometry[k] = metrics[k].clone();
             }

@@ -1,0 +1,43 @@
+{
+  "surface": "nauvis",
+  "per_min": {"automation-science-pack": 2400, "logistic-science-pack": 2400},
+  "raw": ["iron-plate", "copper-plate"],
+  "quality": {
+    "machines": "normal",
+    "beacons": "normal",
+    "modules": "normal",
+    "inserters": "normal"
+  },
+  "beacons": true,
+  "machine_modules": true,
+  "inserters": [
+    "inserter",
+    "long-handed-inserter",
+    "fast-inserter",
+    "bulk-inserter",
+    "stack-inserter",
+    "burner-inserter"
+  ],
+  "power": {
+    "pole": "substation",
+    "quality": "normal"
+  },
+  "belts": {
+    "input": {
+      "stacked": true
+    },
+    "output": {
+      "stacked": true
+    }
+  },
+  "levels": {"steel-plate": 0, "low-density-structure": 0, "processing-unit": 0, "plastic-bar": 0},
+  "constraints": {"minimum_input_belts": true},
+  "objective": "area",
+  "optimize": [{"area": 0.035}, "beacon_irregularity", "turns"],
+  "seed": 49,
+  "keep": 1,
+  "attempts": 1,
+  "period": 1,
+  "warmup": 600,
+  "seconds": 600
+}

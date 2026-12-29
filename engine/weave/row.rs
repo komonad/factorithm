@@ -26,8 +26,8 @@ fn poses(op: &Process) -> Answer<Vec<State>> {
             // Permutations of ports on the same fluid box are interchangeable.
             if states.iter().any(|s| {
                 s.ports.iter().zip(&ports).all(|(a, z)| {
-                    (a.dx, a.dy, a.direction, a.inlet, &a.fluid)
-                        == (z.dx, z.dy, z.direction, z.inlet, &z.fluid)
+                    (a.dx, a.dy, a.direction, a.inlet, a.bidirectional, &a.fluid)
+                        == (z.dx, z.dy, z.direction, z.inlet, z.bidirectional, &z.fluid)
                 })
             }) {
                 continue;
@@ -43,15 +43,15 @@ fn poses(op: &Process) -> Answer<Vec<State>> {
 
 impl State {
     fn shared(&self, p: &Socket) -> bool {
-        self.ports
-            .iter()
-            .any(|q| !q.primary && q.inlet == p.inlet && q.fluid == p.fluid)
+        p.bidirectional && self.ports.iter().any(|q| {
+            q.bidirectional && q != p && q.inlet == p.inlet && q.fluid == p.fluid
+        })
     }
 
     fn outlet_beyond(&self, p: &Socket) -> bool {
         self.ports
             .iter()
-            .any(|q| q.fluid == p.fluid && q.inlet == p.inlet && q.direction != p.direction)
+            .any(|q| q.bidirectional && q.fluid == p.fluid && q.inlet == p.inlet && q.direction != p.direction)
     }
 
     fn matches(&self, other: &Self, side: u8) -> bool {
@@ -229,6 +229,10 @@ fn paths(states: &[State], size: i32, count: usize) -> Vec<(Front, usize)> {
 }
 
 impl Front {
+    /// The uniform pose occupies slot zero. The next pose maximizes
+    /// matched sockets while retaining every remaining orientation.
+    pub(crate) const MOST_JOINED: usize = 1;
+
     pub fn uniform(rotation: u8, pitch: i32, count: usize) -> Self {
         Self {
             stations: (0..count as i32)

@@ -460,10 +460,10 @@ function conduit([x, y], name = "pipe", d = 0, item = "water") {
   };
 }
 
-function plumbing(units, fluid_ports = [], heat_ports = []) {
+function plumbing(units, fluid_ports = [], heat_ports = [], fluid_boxes = [], bidirectional_ports) {
   const get = (x, y) =>
     units.find(({ mark: [cx, cy, w, h] }) => Math.abs(x - cx) < w / 2 && Math.abs(y - cy) < h / 2);
-  return buildTracks({ units, get, fluid_ports, heat_ports });
+  return buildTracks({ units, get, fluid_ports, heat_ports, fluid_boxes, bidirectional_ports });
 }
 
 test("the overview preserves pipe elbows and separates fluid from heat without arrows", () => {
@@ -498,6 +498,14 @@ test("the recycler outlet rotates around the tile intersection at the machine ce
   assert.deepEqual(recyclerDrop([5, 6, 4, 2, 4]), [7, 5]);
   assert.deepEqual(recyclerDrop([5, 6, 2, 4, 8]), [5, 8]);
   assert.deepEqual(recyclerDrop([5, 6, 4, 2, 12]), [2, 6]);
+});
+
+test("mirrored recycler outlets are reflected before rotation", () => {
+  for (const [d, expected] of [[0, [5, 3]], [4, [7, 6]], [8, [4, 8]], [12, [2, 5]]]) {
+    const [w, h] = d % 8 ? [4, 2] : [2, 4];
+    const mark = [5, 6, w, h, d, "recycler", "", "", "", "normal", [], [], true];
+    assert.deepEqual(recyclerDrop(mark), expected);
+  }
 });
 
 test("recycler captions identify the process and keep every product traceable", () => {
@@ -537,6 +545,19 @@ test("recycler captions identify the process and keep every product traceable", 
   assert.equal(mixed.upgrades.modules[0].count, 4);
 });
 
+test("pole proximity includes unwired pairs and uses center distance", () => {
+  const sites = [[.5, .5], [1.5, .5], [2.5, 1.5], [.5, 2.5]];
+  const layout = {
+    width: 3,
+    height: 3,
+    entities: sites.map(([x, y]) => [x, y, 1, 1, 0, "small-electric-pole"]),
+    power: { sources: sites.map((_, i) => [i, 2.5, 7.5]), loads: [] },
+  };
+  const { grid } = scene({ layout }, (key) => key);
+  assert.equal(grid.links.length, 0);
+  assert.deepEqual(grid.close.map((p) => p.distance), [1, Math.SQRT2, 2]);
+});
+
 test("direct pipe connections reserve caption space in both machines", () => {
   const layout = {
     width: 8,
@@ -566,9 +587,36 @@ test("adjacent fluid boxes join once at reciprocal machine faces", () => {
     assert.deepEqual([s.px, s.py, s.direct, s.sign], [4, 1.5, true, 0]);
     assert.deepEqual(socketArrows(plan), []);
   }
+  assert.equal(plumbing(machines, [east, west], [], [], [0]).sockets.length, 0);
+  assert.equal(plumbing(machines, [east, west], [], [], [0, 1]).sockets.length, 1);
+  const outlet = [...west.slice(0, 4), false];
+  assert.equal(plumbing(machines, [east, outlet], [], [], []).sockets.length, 1);
   for (const other of [[3.5, 2.5, 12, "water", true], [3.5, 1.5, 12, "steam", true]]) {
     assert.equal(plumbing(machines, [east, other]).sockets.length, 0);
   }
+});
+
+test("the two sides of a direct contact can each feed a shared box", () => {
+  const hosts = [2, 6].map((x) => ({
+    family: "machine",
+    mark: [x, 2, 4, 4, 0, "electromagnetic-plant"],
+  }));
+  const ports = [
+    [-0.5, 2.5, 12, "water", true],
+    [4.5, 1.5, 4, "water", true],
+    [3.5, 1.5, 12, "water", true],
+    [8.5, 2.5, 4, "water", true],
+  ];
+  const boxes = [[0, 1], [2, 3]];
+  const west = conduit(ports[0]);
+  const east = (d) => conduit(ports[3], "pipe-to-ground", d);
+  const full = plumbing([...hosts, west, east(3)], ports, [], boxes);
+  assert.equal(full.boxes.length, 2);
+  assert.equal(full.boxes[0][1], full.boxes[1][0]);
+  assert.equal(full.sockets.filter((s) => s.shared).length, 3);
+  assert.equal(plumbing([...hosts, west, east(2)], ports, [], boxes).boxes.length, 1);
+  assert.equal(plumbing(hosts, ports, [], boxes).boxes.length, 0);
+  assert.equal(plumbing([...hosts, west, east(3)], ports).boxes.length, 0);
 });
 
 function socketArrows(plan) {

@@ -10,9 +10,7 @@ fn pickup_skew(board: &Board, flow: &Flow) -> f64 {
         let d = (pin.d + side) % 4;
         [1, 2].into_iter().any(|reach| {
             board.get(pin.p.step(d, reach)).is_some_and(|arm| {
-                arm.d == (d ^ 2)
-                    && arm.name.ends_with("inserter")
-                    && (arm.name == crate::inserters::LONG) == (reach == 2)
+                arm.stroke().is_some_and(|s|s.pickup.tile==pin.p)
             })
         })
     };

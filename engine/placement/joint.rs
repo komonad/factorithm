@@ -26,6 +26,77 @@ pub(crate) struct Assignment {
 }
 
 impl Assignment {
+    pub(crate) fn incumbent(job: &Job) -> Option<Proposal> {
+        let a: Self = serde_json::from_value(job.floor.get("assignment")?.clone()).ok()?;
+        Some(Proposal {
+            size: P(a.size[0], a.size[1]),
+            cost: 0,
+            pads: a.pads.into_iter().map(|[x, y]| P(x, y)).collect(),
+            changes: a
+                .sites
+                .into_iter()
+                .map(|(id, code, x, y)| crate::solver::floor::Move {
+                    id,
+                    code,
+                    at: P(x, y),
+                })
+                .collect(),
+        })
+    }
+
+    /// Assignments are relative to the source graph. A translation preserves
+    /// the site's original pose. Two pose changes require a new implementation.
+    pub(crate) fn translated(job: &Job, old: P, proposal: &Proposal) -> Answer<Self> {
+        let mut frame = Self::encode(old, proposal);
+        if let Some(raw) = job.floor.get("assignment") {
+            let base: Self =
+                serde_json::from_value(raw.clone()).map_err(|_| "无法读取生产区赋值")?;
+            if base.size != [old.0, old.1] || base.lateral.is_some() || base.free {
+                return Err("生产区坐标系不一致".into());
+            }
+            frame.original = base.original;
+            let mut sites = base
+                .sites
+                .into_iter()
+                .map(|(i, k, x, y)| (i, (k, x, y)))
+                .collect::<BTreeMap<_, _>>();
+            for m in &proposal.changes {
+                let code = sites.get(&m.id).map_or(0, |e| e.0);
+                if code != 0 && m.code != 0 {
+                    return Err("生产单元的方向变换重复".into());
+                }
+                sites.insert(m.id, (code.max(m.code), m.at.0, m.at.1));
+            }
+            frame.sites = sites
+                .into_iter()
+                .map(|(i, (k, x, y))| (i, k, x, y))
+                .collect();
+        }
+        Ok(frame)
+    }
+
+    pub(crate) fn permutations(
+        job: &Job,
+        field: &Floor,
+        pads: &[P],
+        round: usize,
+    ) -> Vec<(Self, i64, usize)> {
+        let locked = Self::incumbent(job)
+            .into_iter()
+            .flat_map(|p| p.changes)
+            .filter(|m| m.code != 0)
+            .map(|m| m.id)
+            .collect();
+        field
+            .permutations(&locked, pads, round)
+            .into_iter()
+            .filter_map(|p| {
+                let n = p.changes.len();
+                Some((Self::translated(job, field.size, &p).ok()?, p.cost, n))
+            })
+            .collect()
+    }
+
     pub fn encode(old: P, proposal: &Proposal) -> Self {
         Self {
             lateral: None,
@@ -53,12 +124,12 @@ fn rotatable(block: &Block) -> bool {
     pose::turnable(block)
         || (matches!(
             block.kind,
-            "recovery" | "fluid" | "row" | "transfer" | "coupled"
+            "recovery" | "fluid" | "row" | "transfer" | "coupled" | "plane" | "assembly"
         ) && b.ports.is_empty()
             && (block.kind == "recovery" || !block.cell.services.is_empty()))
 }
 
-fn variant(block: &Block, code: u8) -> Option<Block> {
+pub(crate) fn variant(block: &Block, code: u8) -> Option<Block> {
     let stride = crate::synthesis::forms::STRIDE;
     let implementation = code / stride;
     let code = code % stride;
@@ -158,6 +229,16 @@ fn shape(plan: &Plan, block: &Block, code: u8, fluids: &BTreeMap<&str, usize>) -
         }
     }
     Shape {
+        west: b
+            .entities
+            .iter()
+            .filter(|e| e.d == crate::board::W && e.name.ends_with("belt"))
+            .count() as i32
+            + b.tunnels
+                .iter()
+                .filter(|t| t.layer != 3 && t.d == crate::board::W)
+                .map(|t| (t.a.distance(t.b) - 1).max(0))
+                .sum::<i32>(),
         local_cost: b.entities.len() as i32
             + b.entities
                 .iter()
@@ -174,6 +255,11 @@ fn shape(plan: &Plan, block: &Block, code: u8, fluids: &BTreeMap<&str, usize>) -
         code,
         size: c.size,
         inputs,
+        pickup_rows:crate::fabric::terminals::pickups::common(c,by),
+        intake:c.inputs.iter().map(|flow|{
+            let id=plan.inputs_s.keys().position(|k|k==&flow.name)?;
+            Some((id,flow.rate/plan.belts.input.rate(crate::catalog::data(),&flow.name)))
+        }).collect(),
         outputs,
         clear,
         body: b.occ.keys().map(|&p| p + by).collect(),
@@ -368,9 +454,24 @@ pub(crate) fn independent(g: &Graph, plan: &Plan) -> Answer<Floor> {
 pub(crate) fn prepare(
     job: &Job,
     plan: &Plan,
+    g: Graph,
+    trial: usize,
+    supplies: Sources,
+) -> Answer<Floor> {
+    prepared(job, plan, g, trial, supplies, false)
+}
+
+pub(crate) fn matched(job: &Job, plan: &Plan, g: Graph, trial: usize) -> Answer<Floor> {
+    prepared(job, plan, g, trial, Default::default(), true)
+}
+
+fn prepared(
+    job: &Job,
+    plan: &Plan,
     mut g: Graph,
     trial: usize,
     supplies: Sources,
+    matched: bool,
 ) -> Answer<Floor> {
     let f = if supplies.ports.is_empty() {
         Settings::new(job, plan, &g, trial)?
@@ -390,6 +491,26 @@ pub(crate) fn prepare(
     crate::synthesis::forms::shared(&mut g, job, plan);
     if let Some(value) = job.floor.get("assignment") {
         apply(&mut g, &mut size, &mut offsets, value)?;
+    }
+    if matched {
+        let mut board = crate::board::Board::default();
+        let topology = Topology::new(&g)?;
+        for &id in &topology.shelves {
+            super::append(&mut board, &g.blocks[id].cell.board, offsets[id])?;
+        }
+        let hand_use = job
+            .design
+            .get("hand_use")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.93);
+        super::ports::assign_slots(&topology, &f, &board, size, &mut offsets)?;
+        if f.rematch {
+            super::ports::match_pins(&mut g, &offsets, hand_use)?;
+        }
+        let allowance = super::setting(job, "rebalance", 0.)?;
+        if allowance > 0. {
+            super::redistribute::reassign(&mut g, &offsets, plan, job, allowance)?;
+        }
     }
     compile(&g, plan, size, &offsets, &f.supplies)
 }

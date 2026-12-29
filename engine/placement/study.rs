@@ -98,7 +98,12 @@ fn snapshot(job: &Job, plan: &Plan, mut g: Graph, trial: usize) -> Answer<Value>
         .collect::<Vec<_>>();
     let mut model =
         json!({"size":xy(size),"order":frame.order,"goals":t.goals,"blocks":blocks,"paths":paths});
-    match super::mount(job, plan, &mut mounted, trial, &frame) {
+    let layout = if super::joint::free(job) {
+        super::layout(job, plan, &mut mounted, trial)
+    }else{
+        super::mount(job, plan, &mut mounted, trial, &frame)
+    };
+    match layout {
         Ok(p) => {
             // Rebuilding the supply network may renumber non-production
             // nodes. The original shelf indices belong to the block table.
@@ -109,6 +114,13 @@ fn snapshot(job: &Job, plan: &Plan, mut g: Graph, trial: usize) -> Answer<Value>
                 .map(|(k, v)| (k, v.iter().copied().map(xy).collect::<Vec<_>>()))
                 .collect::<std::collections::BTreeMap<_, _>>());
             model["placed_size"] = json!(xy(p.size));
+            model["movable"] = json!(crate::fabric::hand_pools(&p.b).into_iter().map(|(used,slots)|[
+                used.into_iter().map(xy).collect::<Vec<_>>(),
+                slots.into_iter().map(xy).collect::<Vec<_>>()
+            ]).collect::<Vec<_>>());
+            if super::joint::free(job) {
+                model["layout"]=crate::report::preview(&p.b);
+            }
             model["intake"] = intake(&p);
             model["reserve"] = json!(super::contention::reserve(&mounted));
             model["coverage"] = crate::towers::quote(job, plan, trial, &mounted, &p);
@@ -164,6 +176,14 @@ pub fn floor_model(input: &str) -> Answer<String> {
     inspect(input, Detail::Snapshot)
 }
 
+pub fn floor_banks(input:&str)->Answer<String>{
+    inspect(input,Detail::Banks)
+}
+
+pub fn floor_permutations(input:&str)->Answer<String>{
+    inspect(input,Detail::Permutations)
+}
+
 /// Short quotes share the full model's mount step and omit board snapshots.
 pub fn floor_quote(input: &str) -> Answer<String> {
     inspect(input, Detail::Quote)
@@ -175,11 +195,18 @@ pub fn floor_probe(input: &str) -> Answer<String> {
     inspect(input, Detail::Probe)
 }
 
+pub fn floor_screen(input: &str) -> Answer<String> {
+    inspect(input, Detail::Screen)
+}
+
 #[derive(Clone, Copy)]
 enum Detail {
     Snapshot,
+    Banks,
+    Permutations,
     Quote,
     Probe,
+    Screen,
 }
 
 fn inspect(input: &str, detail: Detail) -> Answer<String> {
@@ -189,28 +216,51 @@ fn inspect(input: &str, detail: Detail) -> Answer<String> {
     let job = &*job.for_surface(&plan.surface);
     let demand = search::design_plan(job, &plan);
     let evaluate =
-        |settings: &Job, trial: usize, g: &Graph, p: &super::Placement| -> Answer<Value> {
-            let mut value = quote(settings, &demand, trial, g, p);
-            if matches!(detail, Detail::Probe) && value["blocked"] == 0 {
-                let seed = settings
-                    .floor
-                    .get("seed")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_default();
-                value["conflicts"] = json!(crate::fabric::congestion(
-                    &p.b,
-                    p.size,
-                    &p.links,
-                    seed as u32,
-                    settings
-                )?);
+        |settings: &Job, demand:&Plan, trial: usize, g: &Graph, p: &super::Placement| -> Answer<Value> {
+            let mut value = quote(settings, demand, trial, g, p);
+            if matches!(detail,Detail::Screen) && value["blocked"]==0 {
+                let model=crate::towers::project(settings,demand,trial,g,p)?;
+                let routes=model.routes;
+                let cover=model.cover;
+                value["coverage"]=json!(model.initial);
+                value["served"]=json!(cover.minimum);
+                value["weak"]=json!(cover.weak.iter().copied().map(xy).collect::<Vec<_>>());
+                value["lost"]=json!(model.lost.iter().copied().map(xy).collect::<Vec<_>>());
+                value["conflicts"]=json!(routes.hot.len());
+                value["hot"]=json!(routes.hot.iter().copied().map(xy).collect::<Vec<_>>());
+                value["projected"]=json!(crate::report::hull::projected(&p.b,p.size,&routes.occupied,&cover.pads));
+                value["routes"]=json!(routes.belts.iter().map(|r|r[0]).sum::<usize>()+routes.pipe_tiles+value["internal"].as_u64().unwrap_or_default() as usize);
+            }
+            if matches!(detail, Detail::Probe) {
+                let seed = settings.floor.get("seed").and_then(Value::as_u64)
+                    .unwrap_or(settings.seed.into()) as u32;
+                let sample=crate::fabric::survey(&p.b,p.size,&p.links,seed,settings,
+                    &mut crate::fabric::Conflict::default())?;
+                value["conflicts"]=json!(sample.hot.len());
+                value["routes"]=json!(sample.belts.iter().map(|r|r[0]).sum::<usize>() + sample.pipe_tiles
+                    + value["internal"].as_u64().unwrap_or_default() as usize);
+                value["initially_blocked"]=value["blocked"].take();
+                value["blocked"]=json!(0);
             }
             Ok(value)
         };
     let run = || -> Answer<String> {
+        if job.recycle_overflow {
+            let trial=variant.unwrap_or_default() as usize;
+            let lateral=job.floor.get("assignment").and_then(|a|a["lateral"].as_bool()).unwrap_or(false);
+            let (factory,graph,p,shift)=crate::salvage::decision_probe(job,&plan,trial,lateral)?;
+            let mut value=evaluate(job,&factory,trial,&graph,&p)?;
+            value["shift"]=json!(xy(shift));
+            if matches!(detail,Detail::Snapshot) {
+                value["layout"]=crate::report::preview(&p.b);
+                value["links"]=json!(p.links.iter().map(|l|json!([l.item,l.rate,xy(l.from.p),xy(l.to.p)])).collect::<Vec<_>>());
+                value["pads"]=crate::towers::quote(job,&factory,trial,&graph,&p);
+            }
+            return Ok(value.to_string())
+        }
         if variant.is_none() && super::explore::large(job, &demand) {
             let (settings, g, p) = super::explore::draft(job, &demand, 0)?;
-            let mut value = evaluate(&settings, 0, &g, &p)?;
+            let mut value = evaluate(&settings, &demand,0, &g, &p)?;
             value["replay"] = search::replay_settings(&settings, &plan, 0, true)?;
             return Ok(value.to_string());
         }
@@ -221,12 +271,32 @@ fn inspect(input: &str, detail: Detail) -> Answer<String> {
         }
         crate::discharge::stage(&mut g, job, &demand)?;
         super::adaptive::apply(job, &mut g)?;
+        if matches!(detail,Detail::Banks) {
+            let model=super::joint::matched(job,&demand,g.clone(),trial)?;
+            let options=super::adaptive::grouped(job,&g,&model,0,36);
+            let offers=options.iter().filter_map(|p|{
+                Some((super::joint::Assignment::translated(job,model.size,p).ok()?,p.cost,p.changes.len()))
+            }).collect::<Vec<_>>();
+            return Ok(json!({"proposals":offers}).to_string())
+        }
+        if matches!(detail,Detail::Permutations){
+            let model=super::joint::matched(job,&demand,g.clone(),trial)?;
+            let mut pads=super::joint::Assignment::incumbent(job).map(|p|p.pads).unwrap_or_default();
+            if job.beacons && pads.is_empty() {
+                let mounted=super::layout(job,&demand,&mut g,trial)?;
+                pads=crate::towers::coverage(job,&demand,trial,&g,&mounted).pads;
+            }
+            let offers=super::joint::Assignment::permutations(job,&model,&pads,0);
+            return Ok(json!({"proposals":offers}).to_string())
+        }
         let p = super::layout(job, &demand, &mut g, trial)?;
-        Ok(evaluate(job, trial, &g, &p)?.to_string())
+        Ok(evaluate(job, &demand, trial, &g, &p)?.to_string())
     };
     job.inserters.scope(|| {
         job.quality
-            .build(job.modules, || crate::inserters::supply(&plan, run))
+            .build(job.modules, || if job.recycle_overflow{
+                crate::inserters::dispatch(job,&plan,run)
+            }else{crate::inserters::supply(&plan,run)})
     })
 }
 

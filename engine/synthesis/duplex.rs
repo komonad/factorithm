@@ -2,6 +2,7 @@
 //! boundary the first collector side-loads the near lane, leaving the
 //! far lane available for discharges from the second half.
 use super::*;
+pub(super) mod collector;
 
 fn join_feeds(b: &mut Board, split: i32, y: i32) -> Option<()> {
     let left = P(split - 1, y);
@@ -128,7 +129,6 @@ pub(super) fn orient(
     if !policy.allow_spur
         || op.outputs.len() != 1
         || op.inputs.is_empty()
-        || op.inputs.keys().any(|k| data().is_fluid(k))
         || policy.row_limit.is_some_and(|max| rate * 0.5 > max + EPS)
         || policy.contact.is_some()
     {
@@ -137,6 +137,11 @@ pub(super) fn orient(
     let mut local = policy.clone();
     local.counter = mode & 4 != 0;
     local.direct = false;
+    if op.inputs.keys().any(|k| data().is_fluid(k)) {
+        local.duplex = true;
+        local.variant = local.variant.wrapping_add(mode as usize);
+        return rows::select(plan, &local, step, item, rate).filter(|b| b.kind == "duplex");
+    }
     let mut left = rows::select(plan, &local, step, item, rate * 0.5)?;
     let [work] = left.cell.services.as_slice() else {
         return None;

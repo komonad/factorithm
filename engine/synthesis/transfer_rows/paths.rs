@@ -27,13 +27,16 @@ impl<'a> Branch<'a> {
         let step = provider(plan, k)?;
         let op = &plan.processes[step];
         let runs = needs(plan, step, k, rate);
-        if path.len() >= 5
-            || path.contains(&step)
+        if path.contains(&step)
             || op.outputs.len() != 1
             || op.beacons
             || data().machines[&op.machine].size != 3
             || runs * policy.margin > op.capacity(0) + EPS
         {
+            return None;
+        }
+        let local_limit = 1 + usize::from(path.is_empty());
+        if op.inputs.keys().filter(|k| !plan.inputs_s.contains_key(*k)).count() > local_limit {
             return None;
         }
         let mut raw = vec![];
@@ -51,7 +54,7 @@ impl<'a> Branch<'a> {
             }
         }
         path.pop();
-        if arms.len() > 1 + usize::from(path.is_empty()) || raw.len() > 2 {
+        if raw.len() > 2 {
             return None;
         }
         arms.sort_by_key(Vec::len);
@@ -236,4 +239,105 @@ pub(super) fn select(
     });
     block.details = json!({"item":item,"rate":qty,"branches":[ak,zk]});
     block.finish().ok()
+}
+
+/// Each station has at most one outgoing contact. A receiver with two
+/// incoming contacts is the meeting point of two oppositely directed paths.
+/// Parallel copies divide the requested rate before choosing the hands.
+pub(in crate::synthesis) fn series(
+    plan: &Plan, policy: &Policy, item: &str, qty: f64, mode: usize,
+) -> Option<Block> {
+    if !policy.direct || policy.towers != 0 || plan.belts.input.stacked || data().is_fluid(item) {
+        return None;
+    }
+    let lane = policy.lane.min(data().belts[plan.belts.allowed.primary().key].speed * 240.);
+    if qty > lane.min(data().belt_rate(item)) + EPS {
+        return None;
+    }
+    let step = provider(plan, item)?;
+    let op = &plan.processes[step];
+    let low = ((needs(plan, step, item, qty) * policy.margin / op.capacity(0) - EPS).ceil() as usize).max(1);
+    let opposed = mode & 2 != 0;
+    let rows = if opposed { 2 } else { 1 };
+    let attempts = (low..=low.saturating_add(3)).filter(|&n| n % rows == 0);
+    for n in attempts {
+        let Some(path) = Branch::grow(plan, policy, item, qty / n as f64, &mut vec![]) else {
+            continue;
+        };
+        if path.len() < 2 { return None; }
+        let root = path.left.len();
+        let chain = path.into_path();
+        let count = n / rows;
+        let pitch = 4 * chain.len() - 1;
+        if pitch.checked_mul(count)? > crate::fabric::GRID_TILES as usize / (6*rows+1) {
+            return None;
+        }
+        let mut feed = Rates::new();
+        for s in &chain {
+            for &(k,q) in &s.raw { *feed.entry(k.into()).or_default() += q * count as f64; }
+        }
+        if !(1..=2).contains(&feed.len()) || feed.iter().any(|(k,&q)| q > lane.min(data().belt_rate(k)) + EPS) {
+            return None;
+        }
+        let build = || -> Option<Block> {
+            let mut block = Block::new("transfer", step);
+            let mut drops = BTreeSet::new();
+            for r in 0..rows {
+                let (sign, travel) = if r == 0 {(1, S)} else {(-1, N)};
+                let mut stops = BTreeSet::new();
+                for j in 0..count {
+                    let reverse = (mode & 1 != 0) ^ (mode & 4 != 0 && (r+j)%2 == 1);
+                    let dir = if reverse { W } else { E };
+                    for (idx,s) in chain.iter().enumerate() {
+                        let column = if reverse {chain.len()-idx-1} else {idx};
+                        let x = (pitch*j+4*column+1) as i32;
+                        let at = P(x,-3*sign);
+                        block.machine(plan,s.step,at,N,s.runs).ok()?;
+                        let b = &mut block.cell.board;
+                        if !s.raw.is_empty() {
+                            let keys = s.raw.iter().map(|t| t.0).collect::<Vec<_>>();
+                            let group = hands::pickup(&s.raw,3,policy)?;
+                            let pads = [0,-1,1].map(|u|P(x+u,-5*sign));
+                            hands::place(b,&pads,travel,&group,&keys)?;
+                            stops.extend(pads.iter().take(group.hands.len()).map(|p|p.0));
+                        }
+                        if idx == root {
+                            let pads = [0,-1,1].map(|u|P(x+u,-sign));
+                            let used = hands::transfer(b,&pads,travel,item,s.rate,policy,Some(plan))?;
+                            drops.extend(pads.iter().take(used).map(|p|p.0));
+                        } else {
+                            let d = if idx < root { dir } else {dir^2};
+                            let pads = [0,-1,1].map(|v|at.step(d,2)+P(0,v));
+                            hands::transfer(b,&pads,d,s.product,s.rate,policy,None)?;
+                        }
+                    }
+                }
+                let start = -i32::from(feed.len()>1);
+                let y = -6*sign;
+                let stop = *stops.last()?;
+                for (j,(k,&q)) in feed.iter().enumerate() {
+                    let d = if feed.len()==1 {E} else {[S,N][j]};
+                    block.inlet(k,q,Pin::new(P(start,y),d),false);
+                }
+                for x in start..=stop {
+                    let p = P(x,y);
+                    block.cell.board.belt(p,E).ok()?;
+                    for k in feed.keys() {block.cell.board.tag(p,k);}
+                }
+                block.cell.board.reserved.insert(P(stop+1,y));
+            }
+            let first = *drops.first()?;
+            let end = *drops.last()?;
+            for x in first..=end {
+                block.cell.board.belt(P(x,0),E).ok()?;
+                block.cell.board.tag(P(x,0),item);
+            }
+            block.outlet(item,qty,Pin::new(P(end,0),E));
+            block.details = json!({"rate":qty,"item":item,"series":chain.iter().map(|s|s.product).collect::<Vec<_>>(),
+                "rows":rows,"repeat":count});
+            block.finish().ok()
+        };
+        if let Some(b) = build() { return Some(b); }
+    }
+    None
 }

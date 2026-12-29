@@ -609,7 +609,7 @@ impl<'a> Mobility<'a> {
             }) {
                 continue;
             }
-            let aligned = wires.iter().filter(|q| q.0 == p.0 || q.1 == p.1).count();
+            let aligned = wires.iter().filter(|q| grid.align != "free" && (q.0 == p.0 || q.1 == p.1)).count();
             let rank = (Reverse(cuts.len()), aligned, Reverse(p.square(old)), p);
             if best.as_ref().is_none_or(|r| *r < rank) && paths.conflict(&cuts).is_none() {
                 best = Some(rank);

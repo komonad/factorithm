@@ -8,6 +8,12 @@ test("machine footprint and total occupancy remain separate priorities", () => {
   assert.equal(orderSummary(order), "生产建筑占地率 1% › 占地面积 › 地面利用率");
 });
 
+test("pattern scores can refine a bounded area without changing the tolerance", () => {
+  const order = [{ area: 0.035 }, "pattern_score", "arm_symmetry", "wiring"];
+  assert.deepEqual(writeOrder(readOrder(order)), order);
+  assert.equal(orderSummary(order), "占地面积 3.5% › 排布规律度 › 抓手镜像占比 › 总走线长度");
+});
+
 test("whole-layout complexity and equipment alignment are separate criteria", () => {
   const order = ["layout_complexity", "belt_changes", "alignment"];
   assert.deepEqual(writeOrder(readOrder(order)), order);
@@ -45,4 +51,10 @@ test("invalid orders fail before starting the worker", () => {
   for (const percent of ["", " ", "1x", "-0.01", "100.1", "Infinity"]) {
     assert.throws(() => writeOrder([{ key: "area", percent }]));
   }
+});
+
+test("inventory sorting can precede the routing and area criteria", () => {
+  const order = ["recycler_sorting", "wiring", "area"];
+  assert.deepEqual(writeOrder(readOrder(order)), order);
+  assert.equal(orderSummary(order), "机内分料覆盖率 › 总走线长度 › 占地面积");
 });
