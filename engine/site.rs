@@ -11,6 +11,8 @@ use std::{fs, path::Path};
 mod reference;
 #[path = "site/release.rs"]
 mod release;
+#[path = "site/samples.rs"]
+mod samples;
 
 const PAPER_URL: &str = "https://factorithm.pages.dev/paper/";
 
@@ -33,13 +35,17 @@ struct Example {
     comparison_axis: Option<String>,
 }
 
-fn gallery() -> Result<Vec<Example>, serde_json::Error> {
-    serde_json::from_str(include_str!("../web/gallery.json"))
+fn gallery() -> Result<Vec<Example>, Box<dyn Error>> {
+    Ok(serde_json::from_slice(&fs::read("web/gallery.json")?)?)
 }
 
+#[cfg(test)]
 fn config(key: &str) -> Result<Value, Box<dyn Error>> {
-    let mut config: Value =
-        serde_json::from_str(&fs::read_to_string(format!("examples/{key}.json"))?)?;
+    parse_config(&fs::read_to_string(format!("examples/{key}.json"))?)
+}
+
+fn parse_config(source: &str) -> Result<Value, Box<dyn Error>> {
+    let mut config: Value = serde_json::from_str(source)?;
     let settings = config.as_object_mut().ok_or("expected an example object")?;
     for k in ["strict", "warmup", "seconds", "copies", "sample", "period"] {
         settings.remove(k);
@@ -48,61 +54,8 @@ fn config(key: &str) -> Result<Value, Box<dyn Error>> {
     Ok(config)
 }
 
-fn examples() -> Result<Value, Box<dyn Error>> {
-    use sha2::{Digest, Sha256};
-    let mut items = Vec::new();
-    let records: Value = serde_json::from_str(include_str!("../web/measurements.json"))?;
-    let runs: Value = serde_json::from_str(include_str!("../web/sample-runs.json"))?;
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    for item in gallery()? {
-        let id = &item.id;
-        let config = config(id)?;
-        let run = &runs[id];
-        let source = fs::read_to_string(format!("examples/{id}.json"))?.replace("\r\n", "\n");
-        let digest = format!("{:x}", Sha256::digest(source.as_bytes()));
-        let mut result: Value = if run["config_sha256"] == digest
-            && run["blueprint_sha256"] == records[id]["blueprint_sha256"]
-            && run["construction_sha256"] == records[id]["construction_sha256"]
-        {
-            fbg_core::replay_search(&config.to_string(), &run["search"])
-                .map_err(|e| format!("{id} · replay · {e}"))?
-        } else {
-            serde_json::from_str(
-                &fbg_core::generate_parallel(&config.to_string(), threads)
-                    .map_err(|e| format!("{id} · {e}"))?,
-            )?
-        };
-        if let Some(record) = records.get(id) {
-            let hash = format!(
-                "{:x}",
-                Sha256::digest(result["blueprint"].as_str().ok_or("missing blueprint")?)
-            );
-            let construction = result["construction_blueprint"]
-                .as_str()
-                .map(|text| format!("{:x}", Sha256::digest(text)));
-            let levels_match = result.get("inserter_capacity_level").is_none_or(|level| {
-                record["hand_limits"]["level"] == *level
-                    && record["hand_limits"]["layers"] == result["belt_stack_size"].as_u64().unwrap_or(1)
-            });
-            if record["blueprint_sha256"] == hash
-                && record["levels"] == result["levels"]
-                && record["construction_sha256"] == json!(construction)
-                && levels_match
-            {
-                result["measurement"] = record.clone();
-                result["verified"] = json!(true);
-            }
-        }
-        if result["measurement"].is_null() {
-            return Err(
-                format!("{id} · no matching game measurement for this search result").into(),
-            );
-        }
-        items.push(json!({
-            "id": id, "title": item.title, "focus": item.focus, "hidden": item.stage.is_none(),
-            "stage":item.stage, "comparison":item.comparison, "comparison_axis":item.comparison_axis, "config": config, "result": result
-        }));
-    }
+fn examples(threads: usize, cache: Option<&samples::Cache>) -> Result<Value, Box<dyn Error>> {
+    let mut items = samples::build(&gallery()?, threads, cache)?;
     items.push(reference::entry()?);
     Ok(Value::Array(items))
 }
@@ -211,11 +164,25 @@ fn main() -> Result<(), Box<dyn Error>> {
     let root = Path::new("dist");
     let site = root.join("web");
     let mut path = "target/wasm32-unknown-unknown/web/fbg_core.wasm".to_owned();
+    let mut threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let mut directory = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--wasm" => path = args.next().ok_or("missing wasm path")?,
-            _ => return Err("usage: factorithm-web [--wasm FILE]".into()),
+            "--threads" => {
+                threads = args
+                    .next()
+                    .ok_or("missing thread count")?
+                    .parse::<std::num::NonZeroUsize>()?
+                    .get()
+            }
+            "--cache-dir" => directory = Some(args.next().ok_or("missing cache directory")?),
+            _ => {
+                return Err(
+                    "usage: factorithm-web [--wasm FILE] [--threads N] [--cache-dir DIR]".into(),
+                )
+            }
         }
     }
     let history = release::history()?;
@@ -226,7 +193,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let wasm = fs::read(path).map_err(|e| {
         format!("cargo build --target wasm32-unknown-unknown --lib --profile web · {e}")
     })?;
-    let examples = examples()?;
+    let cache = directory
+        .map(|dir| samples::Cache::new(Path::new(&dir), &wasm))
+        .transpose()?;
+    let examples = examples(threads, cache.as_ref())?;
     fs::create_dir_all(&site)?;
     let mut index = fs::read_to_string("web/index.html")?.replacen(
         "<head>",

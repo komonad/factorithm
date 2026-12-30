@@ -160,6 +160,15 @@ cargo build --locked --profile web --lib --target wasm32-unknown-unknown
 cargo run --locked --release --bin factorithm-web
 ```
 
+示例重建默认按主机可用并行度调度，最多使用 8 个线程。线程按预计工作量领取下一份任务，最终按示例库顺序写出。可以用 `--threads 1` 串行核查，或将已验收的重建结果留在本地加快重复打包。
+
+```sh
+cargo run --locked --release --bin factorithm-web -- --threads 4 --cache-dir target/site-samples
+node tools/check-web.mjs
+```
+
+只将 `--cache-dir` 指向可信的构建目录。缓存键包含构建程序、WebAssembly 文件、示例配置和候选回放记录的摘要。每次命中都重新核对交换串、施工串、科技等级和机械臂运量，并使用当前的实测数据。缺少或损坏的缓存条目单独重建。省略 `--cache-dir` 时，每次都重新生成全部布局。
+
 如果 `output/pdf/` 中有[本地编译的论文](../tools/paper/README.md)，打包时会将它们复制到 `dist/web/paper/`。缺少的版本链接到已发布的网页。
 
 若使用自定义 Cargo 输出目录，请给最后一条命令追加 `-- --wasm <fbg_core.wasm 的路径>`。
