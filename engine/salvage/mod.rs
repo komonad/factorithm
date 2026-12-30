@@ -10,6 +10,8 @@ mod array;
 pub(crate) use array::validate_columns;
 mod dispatch;
 mod distribution;
+mod demand;
+pub(crate) use demand::controlled_report;
 pub(crate) use dispatch::{manifest, Dispatch, Role};
 mod junction;
 mod layout;

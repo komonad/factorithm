@@ -127,16 +127,33 @@ pub fn audit(layouts: &[Value], report: &Value, options: &Value) -> Result<Value
 /// Replay the decision for complete measurements, including shortfalls.
 /// A failed throughput criterion is distinct from inconsistent evidence.
 pub fn review(layouts: &[Value], report: &Value, options: &Value) -> Result<Value> {
-    let cfg = Options::parse(options)?;
+    if super::loads::requested(options) {
+        return super::loads::run(layouts, options, Some(report));
+    }
+    review_at(layouts, report, options, None)
+}
+
+pub(super) fn review_at(
+    layouts: &[Value],
+    report: &Value,
+    options: &Value,
+    load: Option<f64>,
+) -> Result<Value> {
+    if report["demand_fraction"] != json!(load) {
+        return Err("归档取货负载比例不符".into());
+    }
+    let mut cfg = Options::parse(options)?;
+    cfg.load = load;
     let (specs, levels) = cfg.inputs(layouts)?;
     let w = cfg.window(&specs)?;
     let control = super::delivery::instrument(specs.iter().map(|s| &s.raw), &cfg.period);
+    let control = super::loads::instrument(control, load);
     // Archives with the original hand counter script contain no pickup samples.
     let legacy = cfg.arm_activity && report["control_sha256"] == digest(control.as_bytes());
     let control = super::observations::pickups(control, cfg.arm_activity && !legacy);
     let pressure =
         cfg.arm_activity && !legacy && report["control_sha256"] != digest(control.as_bytes());
-    let control = super::observations::shortages(control, pressure);
+    let control = super::loads::shortages(control, pressure, load);
     conditions(&cfg, w, &levels, report, &control)?;
     let cases = rows(&report["cases"])?;
     if cases.len() != specs.len() {

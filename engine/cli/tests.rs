@@ -255,7 +255,7 @@ fn regularization_and_archive_arguments_have_separate_scopes() {
 
 #[test]
 fn arm_experiments_and_performance_alias_share_runtime_parsing() {
-    for op in ["phase","probe","relay","belt-transfer"] {
+    for op in ["phase", "probe", "relay", "belt-transfer"] {
         let cmd = parse(&format!(
             "{op} --job isolated --fresh --seconds 12 --warmup 60"
         ))
@@ -329,4 +329,22 @@ fn external_proposal_program_is_a_native_process_option() {
     assert!(parse("generate --solver-worker a --solver-worker b").is_err());
     assert!(parse("plan --solver-worker worker").is_err());
     assert!(fbg_core::plan(r#"{"per_min":{"iron-plate":1},"worker":"foo"}"#).is_err());
+}
+
+#[test]
+fn continuous_withdrawal_and_load_grid_are_explicit_validation_options() {
+    let cmd = parse("validate example --loads 0,0.125,1 --period continuous").unwrap();
+    assert_eq!(
+        cmd.runtime,
+        json!({"loads":[0.0,0.125,1.0],"period":"continuous"})
+    );
+    for invalid in [
+        "validate a --loads -0.2",
+        "validate a --loads 0,1.1",
+        "validate a --loads 0,0",
+        "validate a --loads NaN",
+        "generate a --loads 0,1",
+    ] {
+        assert!(parse(invalid).is_err());
+    }
 }

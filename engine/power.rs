@@ -99,6 +99,11 @@ fn grids() -> &'static Map<Map<Spec>> {
     GRIDS.get_or_init(|| serde_json::from_str(include_str!("../resources/poles.json")).unwrap())
 }
 
+pub(crate) fn wire_reach(e: &Entity) -> Option<f64> {
+    let quality = e.attrs["quality"].as_str().unwrap_or("normal");
+    Some(grids().get(&e.name)?.get(quality)?.reach)
+}
+
 pub(crate) fn supply_radius(name: &str, quality: &str) -> Option<f64> {
     Some(grids().get(name)?.get(quality)?.supply)
 }

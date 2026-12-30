@@ -135,6 +135,11 @@ pub(crate) fn annotate(b: &mut Board) {
         }
         b.ports.push((e.pos, key, is_output(e)));
     }
+    annotate_tunnels(b);
+}
+
+pub(crate) fn annotate_tunnels(b: &mut Board) {
+    b.tunnels.clear();
     for e in &b.entities {
         let pipe = e.name == "pipe-to-ground";
         let (layer, range) = if pipe {

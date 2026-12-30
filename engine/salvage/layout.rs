@@ -128,7 +128,7 @@ fn mount(
         return mixed::place(job, plant, graph, trial);
     }
     let placed=attach(plant,&mut graph,job,false)?;
-    position(job,plant,graph,&placed,trial,lateral)
+    position(job,plant,graph,&placed,trial,lateral,None)
 }
 
 fn position(
@@ -138,6 +138,7 @@ fn position(
     placed:&Plan,
     trial:usize,
     lateral:bool,
+    clearance_limit: Option<&mut i32>,
 ) -> Answer<(crate::synthesis::Graph, crate::placement::Placement, P)> {
     let Station {
         top,
@@ -175,6 +176,10 @@ fn position(
     };
     let size = crate::power::guard::powered_extent(&b, P(right, b.bounds().1 .1.max(height)), job)?;
     let by = P(size.0 - p.size.0, top);
+    if let Some(limit) = clearance_limit {
+        let free = frontier::approach(&p.b, by, &b, height + 1 - overlap);
+        *limit = overlap + free.min(height - overlap);
+    }
     if overlap > 0 && (p.b.reserved.iter().any(|&v| b.get(v + by).is_some())
         || p.b.occ.keys().any(|&v| b.reserved.contains(&(v + by))))
     {

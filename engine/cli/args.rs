@@ -7,6 +7,7 @@ const PLAN: &[&str] = &[
     "surface",
     "expected",
     "byproducts",
+    "demand_control",
     "spm",
     "target",
     "raw",
@@ -124,7 +125,9 @@ Book checks each archived measurement and imports the book in Factorio unless --
 Probe measures individual inserters. Phase compares discharge patterns. Perf is an alias
 for microbenchmark. Probe writes both JSON and CSV when the output is a directory.
 Measurement options include --options FILE, --warmup auto|N, --seconds N, --native,
---period auto|N (default auto), --strict, --mean, --copies N, --stall START END, --job NAME and --fresh.
+--period continuous|auto|N (default auto), --strict, --mean, --copies N, --stall START END, --job NAME and --fresh.
+Generate --demand-control connects a single product belt to its solid feed where possible.
+Use --loads 0,0.25,0.5,0.75,1 with validate or measure for independent continuous withdrawal tests.
 Exit codes are 0 for success, 1 for errors and 2 for unmet criteria. Review accepts
 consistent observations with shortfalls. See docs/runtime.md for examples."#;
 
@@ -229,6 +232,7 @@ fn boolean(key: &str) -> bool {
         key,
         "expected"
             | "byproducts"
+            | "demand_control"
             | "switches"
             | "strict"
             | "native"
@@ -268,7 +272,9 @@ fn accepts(op: &str, key: &str) -> bool {
             RANK_INPUT.contains(&key) || matches!(key, "objective" | "area_slack" | "catalog")
         }
         "book" => matches!(key, "offline" | "label" | "job" | "fresh"),
-        "validate" | "verify" | "measure" | "review" | "audit" => MEASUREMENT.contains(&key),
+        "validate" | "verify" | "measure" | "review" | "audit" => {
+            MEASUREMENT.contains(&key) || key == "loads"
+        }
         _ => false,
     }
 }
@@ -391,7 +397,7 @@ impl Args {
             if !accepts(&out.op, &key) || !enabled && !boolean(&key) {
                 return Err(format!("{} 不支持选项 {flag}", out.op));
             }
-            let field = if MEASUREMENT.contains(&key.as_str())
+            let field = if key == "loads" || MEASUREMENT.contains(&key.as_str())
                 || FEEDBACK.contains(&key.as_str())
                 || matches!(
                     out.op.as_str(),
@@ -440,6 +446,20 @@ impl Args {
             } else {
                 let v = next()?;
                 match key.as_str() {
+                    "period" if v == "continuous" => json!(v),
+                    "loads" => {
+                        let mut rates = Vec::new();
+                        for term in v.split(',') {
+                            let amount = term.trim().parse::<f64>().ok()
+                                .filter(|q| (0.0..=1.0).contains(q))
+                                .ok_or("--loads 需要用逗号分隔的 0 至 1 的负载比例")?;
+                            if rates.contains(&amount) {
+                                return Err("负载比例重复".into());
+                            }
+                            rates.push(amount);
+                        }
+                        json!(rates)
+                    }
                     "stall" => json!([number(&v, flag)?, number(&next()?, flag)?]),
                     "warmup" | "period"
                         if v == "auto" && !matches!(out.op.as_str(), "probe" | "relay" | "belt-transfer" | "phase") =>
@@ -530,6 +550,9 @@ impl Args {
             let common = MEASUREMENT.contains(&key) || matches!(key, "levels" | "shipments");
             let allowed = match self.op.as_str() {
                 "generate" => common || self.verify && FEEDBACK.contains(&key),
+                "validate" | "verify" | "measure" | "review" | "audit" => {
+                    common || matches!(key, "loads" | "input_budgets")
+                }
                 "microbenchmark" => FIXTURE.contains(&key),
                 "probe" | "relay" | "belt-transfer" | "phase" => ARMS.contains(&key),
                 "book" => accepts("book", key),

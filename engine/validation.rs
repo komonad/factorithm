@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 mod arms;
-pub use arms::{arm_experiment, probe_csv,relay_csv,transfer_csv};
+pub use arms::{arm_experiment, probe_csv, relay_csv, transfer_csv};
 pub(crate) mod audit;
 pub use audit::{audit, review};
 pub(crate) mod benchmark;
@@ -28,6 +28,7 @@ mod fixtures;
 pub use fixtures::microbenchmark;
 mod lab;
 mod liquids;
+mod loads;
 mod observations;
 mod prototypes;
 pub use prototypes::export_prototypes;
@@ -109,6 +110,8 @@ struct Options {
     seconds: u64,
     strict: bool,
     period: Value,
+    #[serde(skip)]
+    load: Option<f64>,
     copies: usize,
     job: String,
     native: bool,
@@ -131,6 +134,7 @@ impl Default for Options {
             seconds: 105,
             strict: true,
             period: Value::Null,
+            load: None,
             copies: 1,
             job: "verify".into(),
             native: false,
@@ -252,6 +256,13 @@ impl Options {
                 spec.raw["orbit"] = json!(self.orbit.as_deref().unwrap_or("nauvis"));
                 spec.raw["clear_asteroids"] = json!(self.clear_asteroids);
             }
+            if self.load.is_some() {
+                spec.raw["load_inputs"] = json!(layout["inputs_s"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|r| r.keys())
+                    .collect::<Vec<_>>());
+            }
             result.push(spec);
         }
         Ok((result, levels))
@@ -304,7 +315,15 @@ pub fn validate(layout: &Value, options: &Value) -> Result<Value> {
 
 /// Measure layouts together on independent surfaces or in separate native runs.
 pub fn measure(layouts: &[Value], options: &Value) -> Result<Value> {
-    let cfg = Options::parse(options)?;
+    if loads::requested(options) {
+        return loads::run(layouts, options, None);
+    }
+    measure_at(layouts, options, None)
+}
+
+fn measure_at(layouts: &[Value], options: &Value, load: Option<f64>) -> Result<Value> {
+    let mut cfg = Options::parse(options)?;
+    cfg.load = load;
     let (specs, levels) = cfg.inputs(layouts)?;
     let window = cfg.window(&specs)?;
     if cfg.copies > 1 {
@@ -313,8 +332,9 @@ pub fn measure(layouts: &[Value], options: &Value) -> Result<Value> {
         }
     }
     let control = delivery::instrument(specs.iter().map(|s| &s.raw), &cfg.period);
+    let control = loads::instrument(control, load);
     let control = observations::pickups(control, cfg.arm_activity);
-    let control = observations::shortages(control, cfg.arm_activity);
+    let control = loads::shortages(control, cfg.arm_activity, load);
     let groups = batches(&specs);
     if !cfg.shipments.is_null() && groups.len() != 1 {
         return Err("联运实验需要互相独立的地表".into());
@@ -392,6 +412,9 @@ pub fn measure(layouts: &[Value], options: &Value) -> Result<Value> {
         }
     }
     let passed = cases.iter().all(|c| c["passed"] == true);
+    if let Some(factor) = load {
+        result["demand_fraction"] = json!(factor);
+    }
     result["strict_passed"] = json!(cases.iter().all(|c| c["strict_passed"] == true));
     result["copies"] = json!(cfg.copies);
     result["cases"] = json!(cases);

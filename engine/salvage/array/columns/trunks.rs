@@ -42,23 +42,48 @@ pub(super) fn align(sorters: &[&Sorter], turns: &[i32]) -> Answer<Vec<i32>> {
     Ok(starts)
 }
 
-fn eligible(b: &Board, points: &[P], span: i32) -> bool {
+fn eligible(b: &Board, item: &str, points: &[P], span: i32) -> bool {
     let Some(first) = points.first() else {
         return false;
     };
     let mut arrivals = 0.;
     for &p in points {
         let Some(e) = b.get(p) else { return false };
-        let Some(Role::Tap {
-            hands, capture_s, ..
-        }) = e.recovery.as_deref()
-        else {
-            return false;
-        };
-        if *hands < 1 || p.0 != first.0 || e.d != N || !e.attrs["type"].is_null() {
+        if p.0 != first.0 || e.d != N || !e.attrs["type"].is_null() {
             return false;
         }
-        arrivals += capture_s;
+        let tap = e.recovery.as_deref();
+        if let Some(Role::Tap {
+            item: k,
+            hands: 1..,
+            capture_s,
+            ..
+        }) = tap
+        {
+            if k != item {
+                return false;
+            }
+            arrivals += capture_s;
+        } else if points.last() == Some(&p) {
+            // A filter feeds the first surface tile directly. A tunnel
+            // outlet at any other row would discard its incoming face.
+            let filter = b.get(p + P(-1, 2)).and_then(|q| q.recovery.as_deref());
+            let Some(Role::Tap {
+                item: k,
+                kind: "filter",
+                arrivals_s,
+                ..
+            }) = filter
+            else {
+                return false;
+            };
+            if k != item || b.get(p.step(S, 1)).is_none_or(|t| t.d != N) {
+                return false;
+            }
+            arrivals += arrivals_s;
+        } else {
+            return false;
+        }
     }
     // The local arms can all drop on the same lane.
     if arrivals > crate::salvage::production::lane_rate() + EPS {
@@ -149,7 +174,7 @@ pub(super) fn collect(rack: &mut Rack) -> Answer<()> {
             continue;
         }
         let span = if rack.bypass.is_empty() { 3 } else { 4 };
-        if !eligible(b, pins, span) {
+        if !eligible(b, item, pins, span) {
             continue;
         }
         let transfer = pins
@@ -220,6 +245,42 @@ mod tests {
             }
         }
         rack.board.check_belt_spans()
+    }
+
+    #[test]
+    fn only_the_first_tile_of_a_collector_accepts_a_filter() -> Answer<()> {
+        let mut head = Sorter::default();
+        head.add(Mode::Parallel, "stone", 1., 0.8, true);
+        let mut mid = Sorter::default();
+        mid.add(Mode::Parallel, "stone", 2., 0.05, false);
+        for origin in 0..3 {
+            let mut rack = Rack::default();
+            for i in 0..3 {
+                let mut exits = Map::new();
+                let row = if i == origin { &head } else { &mid };
+                row.place(
+                    &mut rack.board,
+                    P(i32::from(i != origin), i * 6 + 2),
+                    N,
+                    &mut exits,
+                )?;
+                rack.ports
+                    .entry("stone".into())
+                    .or_default()
+                    .push(exits["stone"]);
+            }
+            collect(&mut rack)?;
+            if origin == 2 {
+                assert_eq!(rack.ports["stone"].len(), 1);
+                assert_eq!(rack.board.tunnels.len(), 2);
+                assert_eq!(rack.board.get(P(1, 12)).unwrap().d, N);
+                rack.board.check_belt_spans()?;
+            } else {
+                assert_eq!(rack.ports["stone"].len(), 3);
+                assert!(rack.board.tunnels.is_empty());
+            }
+        }
+        Ok(())
     }
 
     fn priority(rate: f64) -> Answer<Rack> {

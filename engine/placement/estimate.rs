@@ -83,6 +83,7 @@ pub(super) fn improve(
     let hundredths = |v: f64| (v * 100.).round_ties_even() / 100.;
     let mut model = Floor {
         cells: dims.to_vec(),
+        lock_rows: settings.flow_rows,
         bands: strips.to_vec(),
         gap: settings.gap,
         pos: offsets.iter().map(|p| (p.0, p.1)).collect(),

@@ -32,6 +32,8 @@ struct Columns {
     #[serde(default)]
     split_banks: Option<std::collections::BTreeSet<usize>>,
     #[serde(default)]
+    separation: Map<sorting::branches::Path>,
+    #[serde(default)]
     common_output: bool,
     #[serde(default)]
     dominant_output: bool,
@@ -70,6 +72,17 @@ pub(super) fn community(net: &Network<'_>, dominant: bool) -> Vec<String> {
 }
 
 impl Columns {
+    fn check_collectors(&self, rack: &Rack) -> Answer<()> {
+        for (item, path) in &self.separation {
+            if *path == sorting::branches::Path::Collector
+                && rack.ports.get(item).is_none_or(|pins| pins.len() != 1)
+            {
+                return Err(format!("筛选出口未接入同一汇流带 · {item}"));
+            }
+        }
+        Ok(())
+    }
+
     fn separates(&self, index: usize) -> bool {
         self.output_arms
             && self
@@ -95,6 +108,12 @@ fn decode(raw: &Value) -> Answer<Columns> {
         .is_some_and(|ids| ids.is_empty() || !spec.output_arms || spec.common_output)
     {
         return Err("局部分料需要指定非空的并行出料列".into());
+    }
+    if !spec.separation.is_empty() && spec.output_arms {
+        return Err("单带分流需要自动出料的回收列".into());
+    }
+    if !spec.trunks && spec.separation.values().any(|p| *p == sorting::branches::Path::Collector) {
+        return Err("起点分流需要共用分拣主干".into());
     }
     if spec.dominant_output && !spec.common_output {
         return Err("高频产物单独汇流需要共用出料带".into());
@@ -590,7 +609,18 @@ fn receiver(b: &mut Board, net: &Network<'_>, spec: &Columns, y: i32) -> Answer<
 
 impl Plant<'_> {
     pub(super) fn stack_columns(&mut self, job: &Job, active: &[Vec<usize>]) -> Answer<()> {
+        let spec=decode(&job.floor["recovery_columns"])?;
+        if !spec.separation.is_empty(){
+            sorting::branches::apply(&mut self.sorters,&self.net,&self.branches,&spec.separation,active.len())?;
+            for row in self.sorters.values() {
+                let mix=&row.residue;
+                self.sinks.provision(&mix.peak,&mix.available,job)?;
+            }
+        }
         let (rack, blocks, pitch) = self.columns(job, active, None)?;
+        if !spec.by_consumer {
+            spec.check_collectors(&rack)?;
+        }
         self.rack = rack;
         self.blocks = blocks;
         self.pitch = pitch;
@@ -651,7 +681,10 @@ impl Plant<'_> {
         }
         let result = self
             .columns(job, &self.column_groups, Some(&middle))
-            .map(|v| v.0);
+            .and_then(|(rack, _, _)| {
+                decode(&job.floor["recovery_columns"])?.check_collectors(&rack)?;
+                Ok(rack)
+            });
         self.routed_columns
             .borrow_mut()
             .insert(order, result.clone());
@@ -710,12 +743,18 @@ impl Plant<'_> {
             .map(|row| row.sorter.as_ref().ok_or("混料带没有分拣出口".to_string()))
             .collect::<Answer<Vec<_>>>()?;
         let ordered;
-        let sorters = if let Some(targets) = targets {
+        let mut sorters = if let Some(targets) = targets {
             ordered = Sorter::ordered(&sorters, targets);
             ordered.iter().collect::<Vec<_>>()
         } else {
             sorters
         };
+        let origin;
+        if spec.separation.values().any(|p| *p == sorting::branches::Path::Collector) {
+            let upstream = sorters.last_mut().ok_or("缺少汇流带起点")?;
+            origin = sorting::branches::at_origin(upstream, &spec.separation)?;
+            *upstream = &origin;
+        }
         if spec.shared_tail {
             let mixes = channels.iter().map(|row| &row.residue).collect::<Vec<_>>();
             let (next, blocks) = shared::pack(&rack, &ends, &sorters, &mixes, height, &spec, job)?;

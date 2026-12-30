@@ -17,16 +17,18 @@ pub(crate) fn instrument<'a>(
             .as_array()
             .is_some_and(|a| a.iter().any(|s| s["fluid_products"].is_object()))
     });
-    let bins=specs.iter().any(|v|v["storage"].is_array());
+    let bins = specs.iter().any(|v| v["storage"].is_array());
     let base = control(super::supply::control(specs), period);
-    let base=if bins {
+    let base = if bins {
         Cow::Owned(super::supply::apply(base.into_owned(),[
             ("local function inspect(c,at_start)",format!("{}\nlocal function inspect(c,at_start)\n  inventory_boundary(c,at_start)",include_str!("lua/storage.lua"))),
             ("local function track(c)","local function track(c)\n  if c.bin_arms then track_storage(c) end".into()),
             ("local function measure(c,elapsed)", "local function measure(c,elapsed)\n  if cfg.stall then storage_stall(c,elapsed) end".into()),
             ("buffer_checks=buffer_checks,","storage=c.storage,storage_pressure=c.storage_pressure,buffer_checks=buffer_checks,".into()),
         ]))
-    }else{base};
+    } else {
+        base
+    };
     if !fluid || period.is_null() {
         return base;
     }
@@ -106,7 +108,7 @@ pub(crate) fn control<'a>(base: &'a str, period: &Value) -> Cow<'a, str> {
 }
 
 pub(super) fn validate_period(period: &Value, seconds: u64) -> Result<()> {
-    if period.is_null() {
+    if period.is_null() || period == "continuous" {
         return Ok(());
     }
     if period == "auto" {
@@ -114,7 +116,7 @@ pub(super) fn validate_period(period: &Value, seconds: u64) -> Result<()> {
             return Err("自动识别交付周期至少需要两秒观测，或指定 --period 1".into());
         }
     } else if period.as_u64().is_none_or(|p| p == 0 || p > seconds) {
-        return Err("交付周期应为 auto 或不超过观测时长的正整数秒数".into());
+        return Err("交付周期应为 continuous、auto 或不超过观测时长的正整数秒数".into());
     }
     Ok(())
 }
@@ -127,6 +129,9 @@ struct History {
     stock_low: f64,
     stock_high: f64,
     arrivals: f64,
+    late_ticks: u64,
+    first_debt: u64,
+    max_debt: f64,
 }
 
 fn tolerance(q: f64) -> f64 {
@@ -134,9 +139,9 @@ fn tolerance(q: f64) -> f64 {
 }
 
 impl History {
-    fn read(o: &Value, seconds: usize) -> Result<Self> {
+    fn read(o: &Value, seconds: usize, load: f64) -> Result<Self> {
         let name = text(o.get("name").unwrap_or(&o["item"]))?;
-        let target = num(&o["target"])?;
+        let target = num(&o["target"])? * load;
         let fluid = data().is_fluid(name);
         let d = &o["demand"];
         let mut taken = checks::values(&d["series"], fluid)?;
@@ -199,6 +204,9 @@ impl History {
             stock_low: min,
             stock_high: max,
             arrivals,
+            late_ticks: late,
+            first_debt: first,
+            max_debt: debt,
         })
     }
 
@@ -228,6 +236,55 @@ impl History {
             .enumerate()
             .all(|(k, &v)| (v - k as f64 * q).abs() <= tolerance(v))
     }
+
+    fn continuous(&self) -> Result<Value> {
+        let seconds = self.taken.len() - 1;
+        let amount = self.target * seconds as f64;
+        let due = if self.fluid {
+            amount
+        } else {
+            (amount + 1e-8).floor()
+        };
+        let ticks = seconds as u64 * 60;
+        if self.late_ticks > 0 {
+            let requested = |tick: u64| {
+                let n = self.target * tick as f64 / 60.;
+                if self.fluid {
+                    n
+                } else {
+                    (n + 1e-8).floor()
+                }
+            };
+            let mut missing = (1..=seconds).filter(|&i| {
+                let due = requested(i as u64 * 60);
+                due - self.taken[i] > tolerance(due)
+            });
+            let sampled_first = missing.next();
+            let first = self.first_debt;
+            let prior = self.taken[((first - 1) / 60) as usize];
+            if self.late_ticks > ticks - first + 1
+                || requested(first) - prior <= 1e-6
+                || self.max_debt > due - prior + tolerance(due)
+                || (!self.fluid && self.max_debt.fract() != 0.)
+                || sampled_first.is_some_and(|i| {
+                    i as u64 * 60 < first || missing.count() as u64 + 1 > self.late_ticks
+                })
+            {
+                return Err("欠货时刻、持续时间或峰值与取货序列不符".into());
+            }
+        }
+        let taken = self.taken[seconds];
+        let mut report = self.describe(None);
+        report["target_s"] = json!(self.target);
+        report["due"] = json!(due);
+        report["end_debt"] = json!((due - taken).max(0.));
+        report["late_ticks"] = json!(self.late_ticks);
+        report["first_debt"] = json!(self.first_debt);
+        report["max_debt"] = json!(self.max_debt);
+        report["passed"] = json!(self.late_ticks == 0 && due - taken <= tolerance(due));
+        Ok(report)
+    }
+
     fn describe(&self, p: Option<usize>) -> Value {
         let n = self.taken.len() - 1;
         let total = self.taken[n];
@@ -252,6 +309,15 @@ pub(super) fn evaluate(
     period: &Value,
     seconds: u64,
 ) -> Result<(Value, Vec<Value>)> {
+    evaluate_at(outputs, period, seconds, 1.)
+}
+
+pub(super) fn evaluate_at(
+    outputs: &[Value],
+    period: &Value,
+    seconds: u64,
+    load: f64,
+) -> Result<(Value, Vec<Value>)> {
     validate_period(period, seconds)?;
     if outputs.is_empty() {
         return Err("缺少交付出口".into());
@@ -259,8 +325,24 @@ pub(super) fn evaluate(
     let n = seconds as usize;
     let logs = outputs
         .iter()
-        .map(|v| History::read(v, n))
+        .map(|v| History::read(v, n, load))
         .collect::<Result<Vec<_>>>()?;
+    if period == "continuous" {
+        let ports = logs
+            .iter()
+            .map(History::continuous)
+            .collect::<Result<Vec<_>>>()?;
+        let passed = ports.iter().all(|v| v["passed"] == true);
+        let first = logs
+            .iter()
+            .filter_map(|h| (h.first_debt > 0).then_some(h.first_debt))
+            .min();
+        return Ok((
+            json!({"passed":passed,"requested":period,"ports":ports.len(),
+            "ticks":seconds*60, "first_debt":first}),
+            ports,
+        ));
+    }
     let fixed = period.as_u64().map(|p| p as usize);
     let common = |p: usize| logs.iter().all(|h| h.meets(p));
     let witness = fixed.or_else(|| (1..=n / 2).find(|&p| common(p)));
@@ -300,6 +382,48 @@ mod tests {
             "slots":1,"tick_stock_min":0,"tick_stock_max":1,
             "first_debt":first.map_or(0,|i|60*(i+1)),"late_ticks":usize::from(first.is_some()),
             "max_debt":max,"stock":vec![0;taken.len()+1]}})
+    }
+
+    #[test]
+    fn continuous_records_missed_ticks_even_if_the_same_second_catches_up() {
+        let mut row = samples(2., &[2, 4]);
+        let d = &mut row["demand"];
+        d["first_debt"] = json!(30);
+        d["late_ticks"] = json!(1);
+        d["max_debt"] = json!(1);
+        let rows = [row];
+        assert_eq!(evaluate(&rows, &json!(1), 2).unwrap().0["passed"], true);
+        let (summary, ports) = evaluate(&rows, &json!("continuous"), 2).unwrap();
+        assert_eq!(summary["passed"], false);
+        assert_eq!(summary["first_debt"], 30);
+        assert_eq!(ports[0]["end_debt"], 0.);
+    }
+
+    #[test]
+    fn continuous_rejects_impossible_deadline_records() {
+        for (tick, late, peak) in [(1, 1, 1.), (120, 2, 1.), (60, 1, 3.), (60, 1, 0.5)] {
+            let mut o = samples(1., &[1, 2]);
+            o["demand"]["first_debt"] = json!(tick);
+            o["demand"]["late_ticks"] = json!(late);
+            o["demand"]["max_debt"] = json!(peak);
+            assert!(evaluate(&[o], &json!("continuous"), 2).is_err());
+        }
+        let mut short = samples(1., &[0, 1]);
+        short["demand"]["late_ticks"] = json!(61);
+        assert_eq!(
+            evaluate(&[short], &json!("continuous"), 2).unwrap().0["passed"],
+            false
+        );
+    }
+
+    #[test]
+    fn continuous_supports_fractional_rates_and_idle_ports() {
+        let outputs = [samples(0.3, &[0, 0, 0, 1]), samples(0., &[0, 0, 0, 0])];
+        let (summary, ports) = evaluate(&outputs, &json!("continuous"), 4).unwrap();
+        assert_eq!(summary["passed"], true);
+        assert_eq!(ports[0]["due"], 1.);
+        assert_eq!(ports[0]["end_debt"], 0.);
+        assert_eq!(ports[1]["due"], 0.);
     }
 
     #[test]

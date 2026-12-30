@@ -421,7 +421,10 @@ impl Spec {
             .ok_or_else(|| format!("未知地表 {site}"))?;
         let encoded = text(layout.get("blueprint").unwrap_or(&layout["text"]))?.trim();
         let doc = crate::exchange::decode(encoded)?;
-        let b = crate::import::read_board(&doc["blueprint"], Some(site))?;
+        let mut b = crate::import::read_board(&doc["blueprint"], Some(site))?;
+        // Deciding whether one crossing can be opened also requires the
+        // other tunnel pairs under its adjacent pickup tiles.
+        crate::import::annotate_tunnels(&mut b);
         check_edges(&b)?;
         let (lo, hi) = b.bounds();
         let size = hi - lo;

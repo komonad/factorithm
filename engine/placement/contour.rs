@@ -137,7 +137,8 @@ impl Strip {
         };
         Self {
             left: x + d.left,
-            right: x + d.left + d.width,
+            // The overlapping-column tests use inclusive tile coordinates.
+            right: x + d.left + d.width - 1,
             top,
             bottom,
             profile,
@@ -206,12 +207,13 @@ pub(super) fn vertical(
         for i in 0..j {
             let a = &profiles[i];
             let b = &profiles[j];
-            let gap = if f.interlock {
-                a.gap(b)
-            } else if a.left <= b.right && b.left <= a.right {
-                dims[order[i]].height + 3
+            // A non-interlocking row keeps its full pitch wherever an
+            // approach tile crosses the neighboring core's outline.
+            let gap = a.gap(b);
+            let gap = if !f.interlock && gap > 0 {
+                gap.max(dims[order[i]].height + 3)
             } else {
-                0
+                gap
             };
             if gap > 0 {
                 arcs.push((i, j, gap));
@@ -383,4 +385,31 @@ pub(super) fn fit(
         offsets[id] = offsets[id] + delta;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn touching_cores_share_a_row_until_a_terminal_crosses_the_seam() {
+        let mut cell = crate::synthesis::Block::new("row", 0).cell;
+        let core = Core {
+            width: 3,
+            height: 4,
+            left: -1,
+            top: 0,
+        };
+        for x in -1..2 {
+            cell.board.reserved.insert(P(x, 1));
+        }
+        let left = Strip::new(&cell, core, 0, true);
+        let right = Strip::new(&cell, core, 3, true);
+        assert_eq!(left.gap(&right), 0);
+        assert_eq!(right.gap(&left), 0);
+        let crossing = Strip::new(&cell, core, 2, true);
+        assert!(left.gap(&crossing) > 0);
+        cell.board.reserved.insert(P(-2, 1));
+        let extended = Strip::new(&cell, core, 3, true);
+        assert!(left.gap(&extended) > 0);
+    }
 }

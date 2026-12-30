@@ -9,6 +9,8 @@ use crate::{
 };
 use serde_json::json;
 
+pub(super) mod branches;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Arms,
@@ -48,6 +50,8 @@ enum Tap {
     Drain,
     Pickup,
     Group(i32),
+    Split(branches::Path),
+    Reclaim(i32),
 }
 
 /// A hand waiting for a sparse item can miss arrivals during its round trip.
@@ -76,12 +80,20 @@ fn parallel(arrivals: f64, draw: f64, swing: f64, service: f64) -> Option<(i32, 
     None
 }
 
+#[derive(Clone)]
+struct Station {
+    op: crate::plan::Process,
+    hands: i32,
+    output: String,
+}
+
 #[derive(Clone, Default)]
-pub(super) struct Sorter(Vec<(String, Tap, std::sync::Arc<super::Role>)>);
+pub(super) struct Sorter(Vec<(String, Tap, std::sync::Arc<super::Role>)>,Map<Station>);
 
 impl Sorter {
     pub fn without(&self, item:&str) -> Self {
         let mut remaining=self.clone();
+        remaining.1.remove(item);
         remaining.0.retain(|(k,_,_)|k!=item);
         remaining
     }
@@ -103,6 +115,8 @@ impl Sorter {
             result.0.sort_by_key(|(name, kind, _)| match kind {
                 Tap::Priority => (0, 0),
                 Tap::Drain => (1, 0),
+                Tap::Reclaim(_) => (5, targets.get(name).copied().unwrap_or(i32::MAX)),
+                Tap::Split(_) => (4,targets.get(name).copied().unwrap_or(i32::MAX)),
                 _ if count[name] == rows.len() => (2, targets.get(name).copied().unwrap_or(i32::MAX)),
                 _ => (3, targets.get(name).copied().unwrap_or(i32::MAX)),
             });
@@ -142,6 +156,7 @@ impl Sorter {
                 Tap::Group(_) => "parallel",
                 Tap::Drain => "filter",
                 Tap::Priority => "priority",
+                Tap::Split(_) | Tap::Reclaim(_) => unreachable!("split contacts are assigned after the residue is known"),
             },
             arrivals_s: arrivals,
             draw_s: draw,
@@ -174,12 +189,24 @@ impl Sorter {
             Ok(p.step(E, 2))
         };
         for (k, kind, role) in &self.0 {
-            let pin = if matches!(kind, Tap::Pickup | Tap::Group(_)) {
+            if let Tap::Split(path) = *kind {
+                if spill && path == branches::Path::Extract {
+                    p = merger(b, p)?;
+                }
+                let (next,output,port)=branches::place(self,b,p,d,k,path,role,exits)?;
+                if exits.insert(output.clone(),port).is_some(){
+                    return Err(format!("同一分拣带存在重复出口 · {output}"));
+                }
+                p=next;
+                spill=false;
+                continue;
+            }
+            let pin = if matches!(kind, Tap::Pickup | Tap::Group(_) | Tap::Reclaim(_)) {
                 if spill {
                     p = merger(b, p)?;
                     spill = false;
                 }
-                let count = if let Tap::Group(n) = *kind { n } else { 1 };
+                let count = if let Tap::Group(n) | Tap::Reclaim(n) = *kind { n } else { 1 };
                 for i in 0..count {
                     b.belt(p, E)?;
                     let arm = p.step(d, 1);
@@ -227,7 +254,7 @@ impl Sorter {
                 pin
             };
             let id = b.belt(pin, d)?;
-            if matches!(kind, Tap::Pickup | Tap::Group(_)) {
+            if matches!(kind, Tap::Pickup | Tap::Group(_) | Tap::Reclaim(_)) {
                 b.entities[id].recovery = Some(role.clone());
             }
             b.tag(pin, k);

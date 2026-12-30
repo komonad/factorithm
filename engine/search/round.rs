@@ -257,9 +257,16 @@ pub(super) fn evaluate(
         for cfg in candidates {
             let outcome = attempt(&cfg, plan, 0).and_then(&mut validate);
             let mut trace = serde_json::json!({"floor":cfg.floor});
+            if !cfg.allocation.is_empty() {
+                trace["allocation"] = serde_json::json!(cfg.allocation);
+            }
             match &outcome {
                 Ok(c) => {
-                    for k in ["width", "height", "equipment_gaps", "routing_tiles", "paired_chutes", "splitters", "recycler_pickups", "recycler_receivers", "sorting_recyclers"] {
+                    let peak = c.loads.as_array().into_iter().flatten()
+                        .filter(|item| plan.processes.iter().any(|p| p.machine!="recycler" && p.recipe==item["recipe"]))
+                        .filter_map(|item|item["fraction"].as_f64()).fold(0.,f64::max);
+                    trace["production_load"] = serde_json::json!(peak);
+                    for k in ["width", "height", "equipment_gaps", "routing_tiles", "pattern_score", "non_routing_occupancy", "belt_backtrack", "largest_void", "paired_chutes", "splitters", "recycler_pickups", "recycler_receivers", "sorting_recyclers"] {
                         trace[k] = c.metrics[k].clone();
                     }
                 }

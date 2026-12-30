@@ -69,6 +69,8 @@ struct Settings {
     interlock: bool,
     regional: bool,
     supply_order: bool,
+    flow_rows: bool,
+    span_supply: bool,
     inset: f64,
     trim: i32,
     crop: [i32; 4],
@@ -127,6 +129,8 @@ impl Settings {
             interlock: setting(job, "interlock", trial % 3 == 2)?,
             regional: setting(job, "regional", trial % 3 == 1)?,
             supply_order: setting(job, "supply_order", true)?,
+            flow_rows: setting(job, "flow_rows", false)?,
+            span_supply: setting(job, "span_supply", false)?,
             inset: setting(job, "inset", if many { 0.42 } else { 0. })?,
             trim: setting(
                 job,

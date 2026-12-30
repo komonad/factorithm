@@ -34,6 +34,7 @@ pub(crate) struct Pin {
 
 #[derive(Clone, Default)]
 pub(crate) struct Floor {
+    pub lock_rows: bool,
     pub cells: Vec<Cell>,
     pub bands: Vec<Band>,
     pub nets: Vec<Net>,
@@ -327,7 +328,7 @@ pub(crate) fn optimize(
         if groups[a].is_empty() {
             continue;
         }
-        let b = if random.index(4) == 0 {
+        let b = if floor.lock_rows || random.index(4) == 0 {
             a
         } else {
             random.index(num)

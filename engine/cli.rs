@@ -177,7 +177,8 @@ fn measurement(args: &Args) -> Result<u8> {
         _ => validation::validate(&layouts[0], &options)?,
     };
     if layouts.len() == 1 && args.op != "benchmark" {
-        files::bind_measurement(&mut layouts[0], Some(&report));
+        let rated = options.get("loads").is_none().then_some(&report);
+        files::bind_measurement(&mut layouts[0], rated);
     }
     files::measured(args, &report, &layouts, &options)?;
     Ok(status(&report))

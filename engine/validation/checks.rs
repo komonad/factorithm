@@ -213,6 +213,16 @@ pub(super) fn buffers(spec: &Value, case: &Value, seconds: u64) -> Result<Vec<Va
 }
 
 pub(super) fn meters(spec: &Value, case: &Value, seconds: u64, windows: u64) -> Result<Vec<Value>> {
+    check_meters(spec, case, seconds, windows, 1.)
+}
+
+fn check_meters(
+    spec: &Value,
+    case: &Value,
+    seconds: u64,
+    windows: u64,
+    load: f64,
+) -> Result<Vec<Value>> {
     let gates = rows(&spec["regulators"])?;
     let checks = rows(&case["metered"])?;
     if gates.len() != checks.len() {
@@ -238,7 +248,7 @@ pub(super) fn meters(spec: &Value, case: &Value, seconds: u64, windows: u64) -> 
             .any(|p| p["name"] == item && p["rate"].as_f64() == Some(data().belt_rate(item)));
         if !expected.is_finite()
             || quantity > expected + allowance
-            || full && quantity < expected - allowance
+            || full && quantity < load * expected - allowance
         {
             failures.push(json!({"item":item,"tile":gate["tile"],"expected":expected,"observed":quantity,"allowance":allowance}));
         }
@@ -397,7 +407,7 @@ pub(super) fn inspect(
     for fault in buffers(spec, c, w.seconds)? {
         faults.push(json!(buffer_reason(&fault)));
     }
-    for fault in meters(spec, c, w.seconds, 1)? {
+    for fault in check_meters(spec, c, w.seconds, 1, cfg.load.unwrap_or(1.))? {
         faults.push(json!(format!("供给调节器偏差 · {fault}")));
     }
     let targets = rows(&spec["sinks"])?;
@@ -410,7 +420,8 @@ pub(super) fn inspect(
         passed &= outlet(o, sink, w)?;
     }
     if !cfg.period.is_null() {
-        let (summary, ports) = super::delivery::evaluate(outputs, &cfg.period, w.seconds)?;
+        let (summary, ports) =
+            super::delivery::evaluate_at(outputs, &cfg.period, w.seconds, cfg.load.unwrap_or(1.))?;
         for (o, port) in outputs.iter_mut().zip(ports) {
             o["criterion"] = json!("demand");
             o["passed"] = port["passed"].clone();

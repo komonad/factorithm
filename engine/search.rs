@@ -1137,7 +1137,7 @@ fn routed(
         }
     }
     power::install(b, size, job, &plan.surface)?;
-    if joint && !data().lightning.contains_key(&plan.surface) {
+    if joint && (!data().lightning.contains_key(&plan.surface) || job.floor.contains_key("recovery_columns")) {
         crate::towers::reserve(b, size, job, plan, cells, &draft.offsets)?;
     }
     crate::inserters::fit(b, plan);
@@ -1653,7 +1653,13 @@ impl Search {
         let count = self.plans.len();
         let trial = candidate.trial;
         let selected = trial % count;
-        let mut result = candidate.report(&self.plans[selected], attempts, solved);
+        let mut result = crate::salvage::controlled_report(
+            &self.job,
+            candidate,
+            &self.plans[selected],
+            attempts,
+            solved,
+        );
         limits::annotate(&self.job, &mut result);
         if let Some(replay) = result["search"].get_mut("replay") {
             self.resolve_replay(replay);
@@ -1734,7 +1740,9 @@ pub(crate) fn repair(config: &str, layout: &Value, feedback: &Value) -> Answer<O
     candidate.metrics = report::estimate(&candidate.b, &job, &plan, &candidate.heating);
     services(&mut candidate, &job, &plan);
     candidate.admit(&job, &plan)?;
-    let mut result = candidate.report(
+    let mut result = crate::salvage::controlled_report(
+        &job,
+        &candidate,
         &plan,
         layout["search"]["attempts"].as_u64().unwrap_or(1) as usize,
         layout["search"]["solved"].as_u64().unwrap_or(1) as usize,

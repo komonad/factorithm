@@ -65,6 +65,14 @@ fn products(op: &Process, rate: f64) -> Rates {
 }
 
 impl<'a> Plant<'a> {
+    pub(super) fn separations(&self) -> Vec<sorting::branches::Choice> {
+        sorting::branches::choices(&self.sorters, &self.net, &self.branches, self.column_groups.len())
+    }
+
+    pub(super) fn collectors(&self) -> Vec<sorting::branches::Choice> {
+        sorting::branches::collectors(&self.sorters, self.column_groups.len())
+    }
+
     pub fn new(
         job: &Job,
         net: Network<'a>,

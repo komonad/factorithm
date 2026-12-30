@@ -8,6 +8,8 @@ use crate::fabric::{check_grid, GRID_TILES};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod partition;
+
 const DRAFT_TILES: i64 = 2 * GRID_TILES;
 
 /// Prune only this band assignment. Other assignments can have a different
@@ -448,6 +450,9 @@ pub(super) fn initial(
         bands[j].push(id);
     }
     balance(&mut bands, &mut fill, &levels, &weights, &dims, f.align);
+    if f.flow_rows {
+        partition::align(t,f,&dims,&weights,&mut fill,&mut bands);
+    }
     for (j, band) in bands.iter_mut().enumerate() {
         levels[j] = band.iter().map(|&i| dims[i].height).max().unwrap_or(7);
         let rank = |i: usize| {
@@ -475,7 +480,12 @@ pub(super) fn initial(
         let height = *levels.iter().max().unwrap();
         levels.fill(height);
     }
-    let longest = *fill.iter().max().unwrap();
+    // The incoming floor already pays for its full width. Let shorter
+    // strips use that same interval for shared beacons and live outlets.
+    let mut longest = *fill.iter().max().unwrap();
+    if f.span_supply && !f.supplies.lateral && f.supplies.size.0>0 {
+        longest=longest.max(f.supplies.size.0+3-8-2*f.border+f.gap);
+    }
     let cut = split(&bands, &weights, &ends, longest, f.inset);
     let longest = longest + cut.extra;
     let width = longest - f.gap + 2 * f.border + 8;

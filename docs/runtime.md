@@ -65,6 +65,8 @@ factorithm audit output/ice
 | `--warmup auto` | 取 340 秒与供热启动估计的 1.2 倍向上取整再加 30 秒二者中的较大值。显式给出正整数秒数时严格按该值测量 |
 | `--seconds N` | 预热结束后的连续测量时长，单图默认 105 秒 |
 | `--copies N` | 默认为 1。大于 1 时，单图通过后再在同一地表铺设 N 份，每份连续验收至少 166 秒，或按更长的单图测量时间执行 |
+| `--period continuous` | 在有限接收缓存上按到期的游戏 tick 检查取货 |
+| `--loads 0,0.25,0.5,0.75,1` | 分别测量各负载下的连续交付、原料入厂量和实际消耗，要求单副本 |
 | `--stall A B` | 在预热中从第 A 秒到第 B 秒暂停出口，要求 0 < A < B < 预热秒数 |
 | `--no-activity`、`--no-hands`、`--no-surface-activity` | 分别关闭机器活动、机械臂和地上带占用观测。关掉某类观测会减少可用于定位缺额的证据 |
 
@@ -86,6 +88,8 @@ factorithm audit output/ice
 
 独立工厂默认使用 `--period auto`。出口按目标速率取货，预热后枚举能在观测窗内重复至少两次的整秒周期，选择所有出口都能满足的最短周期。每个完整周期末，累计取货量都要达到累计需求。固体每周期的需求量必须为整数。观测结束时还要结清尾段中已经到期的取货量。固体累计需求向下取整，液体按实际数量计。报告保留尾段长度和理论需求与实取量的差。显式指定 `--period N` 时允许只观察一个完整周期。例如每秒需要 2.5 件的出口可以在两秒内交付 5 件。
 
+连续交付要求在约定的时间窗内，下游以任意不超过额定值的恒定速率取货时，每次到期都能足量取走。具体验收区分额定工况和抽测的负载。`--period continuous` 按额定速率测量，`--loads` 按指定比例分别测量。设一个出口的额定速率为 $r$ 件/秒，负载比例为 $q$，正式观测从 $t=0$ 开始。到第 $t$ 个 tick 为止，固体应取 $\lfloor rqt/60\rfloor$ 件，流体应取 $rqt/60$。固体接收端只开放一个物品栏，预热形成的库存保留，预热欠货清零。机器可成批生产，接收端按时取货即可。`late_ticks` 记录欠货的 tick 数，`first_debt` 和 `max_debt` 记录首次欠货时刻和最大缺额。任一出口发生欠货都会使本档连续交付失败，即使之后补齐。
+
 `--strict` 让出口不限速并逐秒检查。对于固体，每秒只能交付整数件，若目标是 2.5/s，则严格验收每秒至少要交付 3 件。对于流体，每秒使用 $10^{-6}$ 的数值容差。指定 `--mean` 可以按整个窗口的均值检查非满带目标。`passed` 记录所选规则的结果，`strict_passed` 始终保留逐秒结果。
 
 满带有独立的物理上限。绿带每秒通过 60 个堆叠位置，四层堆叠科技包的目标是 240/s。即使启用了 `--mean`，每秒也必须恰好 240 件。单图还要求两侧车道在整个测量窗口各交付总量的一半。
@@ -104,6 +108,43 @@ factorithm audit output/ice
 单图的副本证据位于 `replicas`，多张布局一起测量时位于对应的 `cases[i].replicas`。`validation` 按所选规则汇总，`strict_validation` 按严格规则汇总。`plots` 保存每个副本的坐标和逐秒序列。单图未通过时不会有阵列通过的结论。
 
 在供热地表上，验收从交换串重建热网、供热塔、燃料入口和控制连接。供热设备必须由燃料实际启动。报告的 `heating.ready_tick` 应落在预热期内，正式测量的 `frozen_ticks` 必须为零，`minimum_c` 必须达到地表的解冻温度。消耗的燃料热量还应与维持生产的耗热量和热网储能变化相符。由于热管有热容，短窗口中没有新增燃料消耗也可能维持正常生产。
+
+#### 定速负载与原料预算
+
+```sh
+factorithm generate examples/fulgora-recovery-1.json --demand-control --attempts 1 -o output/recovery
+factorithm validate output/recovery --native --warmup 1800 --seconds 3600 --loads 0,0.25,0.5,0.75,1 -o output/curve
+factorithm audit output/curve
+```
+
+`validate`、`verify` 和 `measure` 的 `--loads` 接受互不重复的 0 到 1 之间的数。每档从独立的额定预热开始，正式观测时所有出口同时按同一个比例取货。零负载仍允许收货库存填满。同时指定 `--stall A B` 时，物理关闭接口期间也会记录进料与消耗，保存在该档的 `stall.inputs`。这段时间的取货量为零，原料预算单独检查，恢复供货后重新计时。多档测试使用连续交付规则，要求 `copies=1` 且无跨地表联运。`coverage=sampled` 的结果只覆盖列出的比例、预热条件和时长。`runs` 保留各档测量，`summary` 列出交付、原料与判定，`review` 和 `audit` 从记录重算。
+
+在 `--options` 文件中可以按原料指定额定产量下每秒的允许消耗量 `rate_s` 和固定周转量 `buffer`。例如额定每秒交付 2 瓶，每瓶允许使用 60 份废料，另有 15,000 份周转量时可用以下参数。省略 `rate_s` 时使用布局的 `inputs_s`。
+
+```json
+{
+  "loads": [0, 0.25, 0.5, 0.75, 1],
+  "input_budgets": {
+    "scrap": {"rate_s": 120, "buffer": 15000}
+  }
+}
+```
+
+在每个整秒边界，令 $W_i(t)$ 为出口 $i$ 已取的累计量，$r_i$ 为该口每秒额定速率。按最慢的出口，将已取走的整套产物折算成额定生产时间 $D(t)=\min_i W_i(t)/r_i$，单位为秒。对原料 $j$，在窗口内任意两个整秒边界 $u\le v$ 检查
+
+$$
+I_j(v)-I_j(u) \le a_j [D(v)-D(u)] + b_j
+$$
+
+其中 $a_j$ 是 `rate_s`，$b_j$ 是 `buffer`。累计量 $I_j$ 分别取厂内净消耗和可计量的入厂量，对两种计数独立检查，取需要的较大周转量。连续停单时 $D$ 不增长，消耗和进料都受固定周转量约束。计划速率按配方期望值计算，随机回收的实际速率可能不同。
+
+| 字段 | 计量方式 |
+| --- | --- |
+| `inputs[j].inlet`、`inventory_change` | 各进料带两侧车道的入厂总数及其与净消耗之差。没有带式计量时为 `null` |
+| `consumed`、`produced`、`net_consumption` | 地表的原料使用量、同种物料产量及前者减后者 |
+| `quantity`、`basis`、`second_half_s`、`last_increase_s` | 优先列进料量，缺少进料带时列净消耗。另列后半窗均速和最近一次增加的秒数。`net_second_half_s` 和 `last_net_increase_s` 总是按净消耗计算 |
+| `required_buffer`、`critical_interval_s`、`limiting_counter` | 满足所有子区间所需的最小周转量、对应时段及决定它的计数器 |
+| `delivery_passed`、`input_passed`、`passed` | 交付结果、已声明的原料预算结果和综合验收结果。未指定预算时 `input_passed` 为 `null`，原料统计仅供评估 |
 
 ### 3.3　离线复核
 

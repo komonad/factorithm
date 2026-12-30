@@ -791,7 +791,9 @@ impl Board {
             || source.attrs.get("control_behavior").is_some()
             || self.wires.iter().any(|w| w[0] == id || w[2] == id)
             || self.tails.iter().any(|t| t.drop == pin.p)
-            || self.tunnels.iter().any(|t| t.inside().any(|p| p == pin.p))
+            // Removing the crossing of another belt can expose an empty
+            // span. A pipe pair remains legal without a surface crossing.
+            || self.tunnels.iter().any(|t| t.layer != 3 && t.inside().any(|p| p == pin.p))
             || self.get(pin.before()).is_none_or(|e| {
                 !e.name.ends_with("belt") || e.d != pin.d || e.attrs["type"] == "input"
             })
@@ -987,6 +989,25 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_second_belt_requires_the_unused_terminal_as_an_obstacle() -> Answer<()> {
+        for layer in [1, 3] {
+            let mut b = Board::default();
+            b.underground(P(0, 0), P(0, 2), S, 1)?;
+            b.underground(P(-1, -1), P(-1, 3), S, layer)?;
+            b.belt(P(-2, 1), E)?;
+            b.belt(P(-1, 1), E)?;
+            for _ in 0..4 {
+                let mut expanded = b.clone();
+                expanded.finish_spans()?;
+                assert_eq!(expanded.tunnels.len(), if layer == 3 { 1 } else { 2 });
+                expanded.check_belt_spans()?;
+                b.clockwise();
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn rotation_preserves_footprints_and_tunnel_mouths() -> Answer<()> {
