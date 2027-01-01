@@ -387,12 +387,73 @@ fn partition(k: &str, sinks: &[Flow]) -> Option<(Vec<usize>, [f64; 2])> {
     Some((ids[..i].to_vec(), rates))
 }
 
+// A branch with its own producer can consume more shared stock than its
+// residual draw. Protect the other branch when it needs over half the supply.
+fn preferred_output(
+    sinks: &[Flow],
+    left: &[usize],
+    rates: [f64; 2],
+    supplemented: &BTreeSet<P>,
+) -> Option<usize> {
+    let mut backup = [false; 2];
+    for (i, flow) in sinks.iter().enumerate() {
+        if supplemented.contains(&flow.pin.p) {
+            backup[usize::from(!left.contains(&i))] = true;
+        }
+    }
+    (0..2).find(|&i| !backup[i] && backup[1 - i] && rates[i] > rates[1 - i] + EPS)
+}
+
+/// A fork can supply both a lane merge and exclusive consumers. If the
+/// merge has first access to recovered stock on the near lane it can
+/// consume the other branch's allocation before its local line drains.
+fn priority(
+    board: &Board,
+    links: &[Link],
+    sinks: &[Flow],
+    left: &[usize],
+    rates: [f64; 2],
+    supplemented: &BTreeSet<P>,
+) -> Option<usize> {
+    let mut independent = [0.; 2];
+    let mut overdraw = [0.; 2];
+    let mut mixed = [0.; 2];
+    let mut balanced = [true; 2];
+    for (i, sink) in sinks.iter().enumerate() {
+        let side = usize::from(!left.contains(&i));
+        if let Some(excess) = lanes::excess(board, links, sink) {
+            overdraw[side] += excess;
+        } else if !supplemented.contains(&sink.pin.p) {
+            independent[side] += sink.rate;
+        } else if let Some(draw) = lanes::shared_draw(board, links, sink) {
+            mixed[side] += draw;
+        } else {
+            balanced[side] = false;
+        }
+    }
+    for i in 0..2 {
+        if independent[i] > EPS && independent[1 - i] <= EPS && overdraw[1 - i] > EPS {
+            // A local producer can already protect this branch. Giving it
+            // priority twice starves the larger lane on the opposite side.
+            if balanced[i] && mixed[i] > EPS
+                && independent[i] + mixed[i] <= (rates[0] + rates[1]) * 0.5 + EPS
+            {
+                return None;
+            }
+            return Some(i);
+        }
+    }
+    preferred_output(sinks, left, rates, supplemented)
+}
+
 impl Hubs<'_> {
     pub(super) fn exchange(
         &mut self,
         k: &str,
         sources: &mut [Flow],
         sinks: &[Flow],
+        supplemented: &BTreeSet<P>,
+        fixed: &[Link],
     ) -> Answer<Option<Vec<Shipment>>> {
         let [a, b] = sources else { return Ok(None) };
         let Some((left, rates)) = partition(k, sinks) else {
@@ -413,6 +474,15 @@ impl Hubs<'_> {
             v[v.len() / 2]
         });
         let node = self.junction(Pin::new(mid, a.pin.d), targets, true, false)?;
+        if let Some(index) = priority(self.b, fixed, sinks, &left, rates, supplemented) {
+            let side = if node.pair[index].p == node.trunk.p {
+                "left"
+            } else {
+                "right"
+            };
+            let owner = self.b.occ[&node.trunk.p];
+            self.b.entities[owner].attrs["output_priority"] = json!(side);
+        }
         let back = node.close.unwrap();
         self.b.reserved.remove(&back);
         self.guard.insert(back);
@@ -506,6 +576,105 @@ mod tests {
                     && links.iter().filter(|l| trunk.contains(&l.from.p)).count() == 2
             }));
         Ok(())
+    }
+
+    #[test]
+    fn local_lane_orientation_controls_access_to_the_exclusive_tap() {
+        let k = "iron-plate";
+        let rate = data().belt_rate(k);
+        let origin = P(10, 6);
+        let inputs = [
+            Flow::new(k, rate * 0.4, origin, S),
+            Flow::new(k, rate * 0.12, P(16, 2), E),
+            Flow::new(k, rate * 0.09, P(24, 6), E),
+        ];
+        let supplemental = BTreeSet::from([inputs[1].pin.p]);
+        let target = P(18, 10);
+        let links = [
+            Link {
+                item: k.into(),
+                from: Pin::new(P(10, 9), N),
+                to: Pin::new(origin, N),
+                rate: rate * 0.4,
+            },
+            Link {
+                item: k.into(),
+                from: Pin::new(origin, E),
+                to: Pin::new(target, E),
+                rate: rate * 0.8,
+            },
+        ];
+        for (face, index) in [(N, 1), (S, 0)] {
+            let mut b = Board::default();
+            b.belt(origin, E).unwrap();
+            b.belt(target, E).unwrap();
+            b.add(BULK, target.step(face, 1), face ^ 2, json!({}))
+                .unwrap();
+            let rates = [rate * 0.4, rate * 0.21];
+            assert_eq!(
+                priority(&b, &links, &inputs, &[0], rates, &supplemental),
+                Some(index)
+            );
+            assert_eq!(
+                priority(
+                    &b,
+                    &links,
+                    &inputs,
+                    &[1, 2],
+                    [rates[1], rates[0]],
+                    &supplemental
+                ),
+                Some(1 - index)
+            );
+        }
+    }
+
+    #[test]
+    fn upstream_fairness_accounts_for_the_downstream_merge() -> Answer<()> {
+        let k = "iron-plate";
+        let rate = data().belt_rate(k);
+        let mut board = Board::default();
+        let pin = P(4, 3);
+        let end = P(8, 3);
+        let join = P(5, 9);
+        board.belt(pin, E)?;
+        board.belt(end, E)?;
+        board.add(BULK, end.step(N, 1), S, json!({}))?;
+        let mixer = board.add("turbo-splitter", join, E, json!({}))?;
+        let sinks = [
+            Flow::new(k, 0.4 * rate, pin, S),
+            Flow::new(k, 0.12 * rate, join, E),
+            Flow::new(k, 0.09 * rate, P(5, 13), E),
+        ];
+        let feeds = BTreeSet::from([join]);
+        let fixed = [
+            Link { item: k.into(), from: Pin::new(P(4, 6), N), to: Pin::new(pin, N), rate: 0.4 * rate },
+            Link { item: k.into(), from: Pin::new(pin, E), to: Pin::new(end, E), rate: 0.8 * rate },
+            Link { item: k.into(), from: Pin::new(P(2, 8), E), to: Pin::new(join.step(N, 1), E), rate: 0.2 * rate },
+        ];
+        let side = |b: &Board| priority(b, &fixed, &sinks, &[0], [0.4 * rate, 0.21 * rate], &feeds);
+        assert_eq!(side(&board), None);
+        board.entities[mixer].attrs["input_priority"] = json!("right");
+        assert_eq!(side(&board), Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn shared_supply_protects_the_larger_draw_without_a_local_producer() {
+        let sinks =
+            [(9, 22.), (13, 73.), (16, 29.)].map(|(x, q)| Flow::new("stone", q, P(x, 1), N));
+        let ports = |v: &[usize]| v.iter().map(|&i| sinks[i].pin.p).collect();
+        assert_eq!(
+            preferred_output(&sinks, &[0], [22., 102.], &ports(&[0])),
+            Some(1)
+        );
+        assert_eq!(
+            preferred_output(&sinks, &[1, 2], [102., 22.], &ports(&[0])),
+            Some(0)
+        );
+        for s in [ports(&[]), ports(&[2]), ports(&[0, 1])] {
+            assert_eq!(preferred_output(&sinks, &[0], [22., 102.], &s), None);
+        }
     }
 
     #[test]

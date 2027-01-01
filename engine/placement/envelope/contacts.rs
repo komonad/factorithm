@@ -33,12 +33,32 @@ fn removable(b:&Board,axis:Axis,i:usize,keep:&BTreeSet<P>)->bool {
     if !solid(e) || axis.other(P(0,0).step(e.d,1))!=0 || keep.contains(&e.pos) {
         return false;
     }
-    let inline=|q:P| b.get(q).is_some_and(|t|t.name==e.name && t.d==e.d && t.cargo==e.cargo && solid(t));
-    [-1,1].into_iter().all(|k|inline(e.pos.step(e.d,k))) &&
+    let Some(tier)=BeltTier::by_name(&e.name)else{return false};
+    // A surface segment can abut either mouth without changing lanes.
+    // An output feeds its successor and an input accepts its predecessor.
+    let inline=|k| b.get(e.pos.step(e.d,k)).is_some_and(|t| {
+        t.d==e.d && t.cargo==e.cargo && (t.name==e.name && solid(t)
+            || t.name==tier.underground && t.attrs["type"]==if k<0{"output"}else{"input"})
+    });
+    [-1,1].into_iter().all(inline) &&
         [1,3].into_iter().all(|k| {
             let side=(e.d+k)%4;
             b.get(e.pos.step(side,1)).is_none_or(|a|!carrier(a)||a.d!=side^2||a.attrs["type"]=="input")
         })
+}
+
+// The lower coordinate contracts onto its successor. At least the two
+// end contacts of each run remain, including any connected pipe socket.
+fn inline_pipe(b:&Board, axis:Axis, i:usize, keep:&BTreeSet<P>) -> bool {
+    let e=&b.entities[i];
+    if e.name!="pipe" || keep.contains(&e.pos) || e.attrs.get("control_behavior").is_some() {
+        return false;
+    }
+    let along=if axis==Axis::X {E} else {S};
+    [along,along^2].into_iter().all(|d| b.get(e.pos.step(d,1))
+        .is_some_and(|n| n.name=="pipe" && n.cargo==e.cargo))
+        && [along^1,along^3].into_iter().all(|d| b.get(e.pos.step(d,1))
+            .is_none_or(|n| !exposed(n,d^2)))
 }
 
 mod reach;
@@ -53,6 +73,13 @@ impl Contacts {
     }
 
     pub(super) fn build(b:&Board, axis:Axis, radius:i32, movable:bool, tracks:bool) -> Option<Self> {
+        Self::components(b, axis, radius, movable, tracks, false)
+    }
+
+    /// A service connection has a reach interval along the moving axis.
+    /// Preserve every existing construction link. Signal wires may shorten
+    /// without relying on prototype-specific connector offsets.
+    pub(super) fn components(b:&Board, axis:Axis, radius:i32, movable:bool, tracks:bool, elastic:bool) -> Option<Self> {
         let mut uf=Components::new(b.entities.len());
         let anchors = tracks.then(||reach::Anchors::new(b));
         let mut keep=b.reserved.clone();
@@ -62,10 +89,25 @@ impl Contacts {
         if let Some(lock)=&anchors {lock.preserve_order(b,axis,&mut avoid);}
         let mut rovers=vec![];
         let mut loaders=BTreeMap::new();
+        if tracks {
+            keep.extend(b.openings.keys().copied());
+            keep.extend(b.faces.iter().map(|(p,_,_)|*p));
+            for e in b.entities.iter().filter(|e|!e.recipe.is_empty()) {
+                for s in e.sockets().ok()? {keep.insert(e.pos+P(s.dx,s.dy));}
+            }
+        }
         for &[a,k,z,_] in &b.wires {
             keep.extend(b.entities[a-1].tiles());
             keep.extend(b.entities[z-1].tiles());
-            if k!=5 {uf.join(a-1,z-1);}
+            if k!=5 {
+                if elastic {
+                    let x=axis.along(b.entities[a-1].pos-b.entities[z-1].pos);
+                    if x<0 {avoid.push((a-1,z-1,-x));avoid.push((z-1,a-1,0));}
+                    else {avoid.push((z-1,a-1,x));avoid.push((a-1,z-1,0));}
+                }else{
+                    uf.join(a-1,z-1);
+                }
+            }
         }
         for tail in &b.tails {
             keep.extend(tail.channel());
@@ -110,7 +152,21 @@ impl Contacts {
                 }
             }
         }
-        uf.merge(&rovers);
+        if elastic {
+            let reach=crate::power::ports::LINK;
+            for (index,&a) in rovers.iter().enumerate() {
+                for &z in &rovers[..index] {
+                    let d=b.entities[a].pos-b.entities[z].pos;
+                    if d.0.abs().max(d.1.abs())<=reach {
+                        let x=axis.along(d);
+                        avoid.push((a,z,reach-x));
+                        avoid.push((z,a,reach+x));
+                    }
+                }
+            }
+        }else{
+            uf.merge(&rovers);
+        }
         super::repeat::keep_pitch(b,axis,&mut uf);
         for (i,e) in b.entities.iter().enumerate() {
             if e.name == BEACON || !e.recipe.is_empty() {
@@ -129,6 +185,32 @@ impl Contacts {
         for t in &b.tunnels {
             if axis.along(t.a)==axis.along(t.b) {
                 uf.join(b.occ[&t.a],b.occ[&t.b]);
+            }
+        }
+        if tracks {
+            // Contract each straight interior towards its two end contacts.
+            // The central seam stays connected through at least one edge.
+            let dir=if axis==Axis::X {E} else {S};
+            let mut interiors=b.entities.iter().enumerate()
+                .filter(|(i,_)|inline_pipe(b,axis,*i,&keep))
+                .map(|(i,e)|(axis.other(e.pos),axis.along(e.pos),i)).collect::<Vec<_>>();
+            interiors.sort_unstable();
+            for run in interiors.chunk_by(|a,b|a.0==b.0 && a.1+1==b.1) {
+                let branched=|p:P| [dir^1,dir^3].into_iter().any(|d|
+                    b.get(p.step(d,1)).is_some_and(|e|exposed(e,d^2)));
+                let left=branched(b.entities[run[0].2].pos.step(dir^2,1));
+                let right=branched(b.entities[run.last()?.2].pos.step(dir,1));
+                let split=match (left,right) {
+                    (true,false)=>0,
+                    (false,true)=>run.len(),
+                    _=>run.len().div_ceil(2),
+                };
+                for (n,&(_,_,i)) in run.iter().enumerate(){
+                    let p=b.entities[i].pos;
+                    let key=if n<split{(b.occ[&p.step(dir^2,1)],i)}
+                            else{(i,b.occ[&p.step(dir,1)])};
+                    seams.insert(key,i);
+                }
             }
         }
         // Preserve empty forward cells and unused fluid sockets against a
@@ -189,7 +271,8 @@ impl Contacts {
                         if !exposed(e,d) {continue}
                         let q=p.step(d,1);
                         if let Some(&j)=b.occ.get(&q).filter(|&&j|exposed(&b.entities[j],d^2)) {
-                            uf.join(i,j);
+                            let (a,z)=if axis.along(p)<axis.along(q) {(i,j)} else {(j,i)};
+                            if !seams.contains_key(&(a,z)) {uf.join(i,j);}
                         } else {
                             exclude(i,q,&|t|exposed(t,d^2));
                         }
@@ -212,6 +295,25 @@ impl Contacts {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn service_links_slide_within_their_reach() {
+        let mut b=Board::default();
+        let a=b.add("roboport",P(4,5),N,json!({})).unwrap();
+        let z=b.add("roboport",P(53,5),N,json!({})).unwrap();
+        let h=b.add("steel-chest",P(2,1),N,json!({})).unwrap();
+        let k=b.add("steel-chest",P(9,1),N,json!({})).unwrap();
+        b.wire(h,k,1);
+        let pins=Contacts::components(&b,Axis::X,3,true,true,true).unwrap();
+        assert_ne!(pins.groups[a],pins.groups[z]);
+        assert!(pins.avoid.contains(&(z,a,1)));
+        assert_ne!(pins.groups[h],pins.groups[k]);
+        assert!(pins.avoid.contains(&(k,h,0)));
+        assert!(pins.avoid.contains(&(h,k,7)));
+        let pins=Contacts::build(&b,Axis::X,3,true,true).unwrap();
+        assert_eq!(pins.groups[a],pins.groups[z]);
+        assert_eq!(pins.groups[h],pins.groups[k]);
+    }
 
     #[test]
     fn overflow_valve_stays_on_machine_even_when_the_route_starts_at_the_pipe() {

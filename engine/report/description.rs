@@ -31,7 +31,7 @@ fn connections(ports: &[Value], role: &str, item: &str, tier: &str) -> String {
     let mut layers = Vec::new();
     for port in ports
         .iter()
-        .filter(|p| p["role"] == role && p["item"] == item)
+        .filter(|p| p["role"] == role && (p["item"] == item || p["lanes"][1]==item))
     {
         n += 1;
         if let Some(limit) = port["stack_limit"].as_u64() {
@@ -51,7 +51,11 @@ fn connections(ports: &[Value], role: &str, item: &str, tier: &str) -> String {
         "turbo" => "绿带",
         _ => "传送带",
     };
-    let mut text = format!(" · {n} 条{belt}");
+    let single=ports.iter().find(|p|p["role"]==role&&p["lanes"].as_array().is_some_and(|pair|pair.iter().any(|v|v==item)));
+    let mut text=if let Some(p)=single.filter(|_|n==1){
+        let lane=if p["lanes"][0]==item{"左"}else{"右"};
+        format!(" · {belt}{lane}车道")
+    }else{format!(" · {n} 条{belt}")};
     layers.sort_unstable();
     layers.dedup();
     if let [limit] = layers[..] {

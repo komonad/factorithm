@@ -4,8 +4,11 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 mod model;
 pub(crate) mod terminals;
+pub(crate) mod fixed;
 pub(crate) use model::{Costs, Hardware, Obstacles, Request, Solution};
 mod approach;
+mod proximity;
+mod resolve;
 mod memo;
 pub(crate) use memo::{batch, solve};
 pub(crate) mod reach;
@@ -157,6 +160,7 @@ struct Grid {
     n: usize,
     height: usize,
     coords: Vec<[i32; 2]>,
+    expansion: Vec<i32>,
     slots: Vec<Slot>,
     weight: i32,
     fixed: Vec<usize>,
@@ -370,6 +374,7 @@ impl Grid {
             coords: (0..h)
                 .flat_map(|y| (0..w).map(move |x| [x as i32, y as i32]))
                 .collect(),
+            expansion: Vec::new(),
             slots: vec![Slot::default(); n * 9],
             weight: 0,
             fixed: vec![0; n],
@@ -441,6 +446,30 @@ impl Grid {
             s.history + s.usage * self.weight + i32::from(s.hull_cost)
         }
     }
+    /// A path pays for each additional row or column when it leaves
+    /// the current outline. Moving along that row and returning to the
+    /// floor do not pay again. A tunnel pays across its entire span.
+    fn outline(&mut self,[left,top,right,bottom]:[i32;4],price:i32) {
+        let w=i64::from(right-left);
+        let h=i64::from(bottom-top);
+        self.expansion=self.coords.iter().map(|&[x,y]|{
+            let dx=i64::from((left-x).max(x+1-right).max(0));
+            let dy=i64::from((top-y).max(y+1-bottom).max(0));
+            ((dx*h+dy*w+dx*dy)*i64::from(price)).min(i64::from(INF/8)) as i32
+        }).collect();
+    }
+
+    #[inline]
+    fn opening(&self,from:usize,to:usize)->i32{
+        if self.expansion.is_empty(){return 0}
+        (self.expansion[to]-self.expansion[from]).max(0)
+    }
+
+    fn extent(&self,route:&Route)->i32{
+        if self.expansion.is_empty(){return 0}
+        route.resources.iter().filter_map(|&p|self.expansion.get(p)).copied().max().unwrap_or(0)
+    }
+
     fn reset(&mut self) {
         for i in self.touched.drain(..) {
             self.dist[i] = INF;
@@ -541,7 +570,7 @@ impl Grid {
                 return Some(route);
             }
             let Some(q) = self.step(p, dir) else { continue };
-            let price = self.price(q);
+            let price = self.price(q)+self.opening(p,q);
             if price >= INF {
                 continue;
             }
@@ -618,7 +647,7 @@ impl Grid {
                     } else {
                         12 * blue as i32
                     };
-                    let base = v + price + edge + penalty + end_price + extra;
+                    let base = v + price + edge + penalty + end_price + extra + self.opening(q,r);
                     if base >= self.dist[r * 4 + dir] && self.bend >= 0 {
                         continue;
                     }
@@ -640,7 +669,8 @@ impl Grid {
     }
     // Freeze occupied surfaces and protected tower sites, then shorten each net
     // in the remaining free space. No route may acquire a new contested site.
-    fn tidy(&mut self, nets: &[Net], routes: &mut [Route], protected: &[usize], tax: i32) {
+    fn tidy(&mut self, nets: &[Net], routes: &mut [Route], protected: &[usize], tax: i32, shell:Option<&[u8]>) {
+        let mut field=Vec::new();
         self.weight = INF;
         self.polish = tax;
         for slot in &mut self.slots {
@@ -666,7 +696,7 @@ impl Grid {
             .iter()
             .enumerate()
             .filter(|(i, r)| {
-                matches!(nets[*i], Net::Belt(..)) && r.edges.iter().any(|e| e.kind >= 4)
+                matches!(nets[*i], Net::Belt(..)) && (shell.is_some() || r.edges.iter().any(|e| e.kind >= 4))
             })
             .map(|(i, r)| (score(r), i))
             .collect();
@@ -678,9 +708,16 @@ impl Grid {
             for &p in &routes[i].resources {
                 self.slots[p].usage -= 1;
             }
+            if let Some(hull)=shell{self.price_separation(&mut field,hull);}
             if let Some(path) = self.belt(a, b, c, d) {
                 let (q, n) = score(&path);
-                if ((q < pairs && n <= length + length / 10 + 2) || (q == pairs && n < length))
+                let tighter=q==pairs && n==length &&
+                    proximity::exposure(&path,&field)<proximity::exposure(&routes[i],&field);
+                let before=self.extent(&routes[i]);
+                let after=self.extent(&path);
+                let saves_space=after<before &&
+                    i64::from(before-after)>=(n.saturating_sub(length) as i64)*i64::from(SURFACE_STEP)+q.saturating_sub(pairs) as i64*i64::from(tax);
+                if (saves_space || after<=before && ((q < pairs && n <= length + length / 10 + 2) || (q == pairs && n < length) || tighter))
                     && path.resources.iter().copied().collect::<HashSet<_>>().len()
                         == path.resources.len()
                 {
@@ -691,6 +728,7 @@ impl Grid {
                 self.slots[p].usage += 1;
             }
         }
+        if let Some(hull)=shell{self.reset_separation(hull);}
     }
     fn headers(&mut self, request:&Request, through:bool) {
         if through {
@@ -716,7 +754,9 @@ impl Grid {
         routes: &mut [Route],
         protected: &[usize],
         rounds: usize,
+        shell:Option<&[u8]>,
     ) {
+        let mut field=Vec::new();
         self.weight = INF;
         for slot in &mut self.slots {
             slot.history = 0;
@@ -762,6 +802,7 @@ impl Grid {
                 for &p in &routes[i].resources {
                     self.slots[p].usage -= 1;
                 }
+                if let Some(hull)=shell{self.price_separation(&mut field,hull);}
                 for &branch in &[false, true] {
                     self.branch = branch;
                     let mut points = terms.clone();
@@ -773,7 +814,10 @@ impl Grid {
                     if let Some(next) = self.pipes(&points, i + 1) {
                         let a = score(&routes[i]);
                         let b = score(&next);
-                        if b < a
+                        let value=|v:(usize,usize,usize),path:&Route|
+                            (v.0*SURFACE_STEP as usize+proximity::exposure(path,&field),v.1,v.2);
+                        if value(b,&next)<value(a,&routes[i])
+                            && self.extent(&next)<=self.extent(&routes[i])
                             && b.2 <= a.2 + a.2 / 25 + 2
                             && b.1 <= a.1
                             && next.resources.iter().all(|&p| self.slots[p].usage == 0)
@@ -790,6 +834,7 @@ impl Grid {
             }
             order.reverse();
         }
+        if let Some(hull)=shell{self.reset_separation(hull);}
     }
     /// The hardware exchange may move several complete routes at once.
     /// Keep fixed reservations and non-belt resources outside its budget.
@@ -1495,7 +1540,7 @@ impl Grid {
                     && !bans.contains(&(a, a))
                     && (self.through[a] >= 4 || self.through[a] as usize == d ^ 2)
                 {
-                    let wet = self.wet_price(a, net);
+                    let wet = self.wet_price(a, net)+self.opening(i,a);
                     self.push(
                         a * stride + heading,
                         key,
@@ -1551,7 +1596,7 @@ impl Grid {
                             continue;
                         }
                         let short = (5 - len).max(0) * self.bend / 4;
-                        let base = v + 31 + 5 * len + turn + short + cost + inlet + outlet;
+                        let base = v + 31 + 5 * len + turn + short + cost + inlet + outlet + self.opening(i,s);
                         if base >= self.dist[s * stride + heading] {
                             continue;
                         }
@@ -1735,12 +1780,18 @@ fn negotiate_faces(request: &Request, isolate: bool) -> Solution {
 }
 
 fn negotiate_grid(request: &Request, through: bool, isolate: bool) -> Solution {
+    trace_grid(request,through,isolate,None)
+}
+
+type Observer<'a>=dyn FnMut(usize,&[Route],&[Slot])+'a;
+fn trace_grid(request: &Request, through: bool, isolate: bool,mut observe:Option<&mut Observer<'_>>) -> Solution {
     let (w,h,rounds,seed)=(request.w,request.h,request.rounds,request.seed);
     let Costs{polish:tax,lock,branch,legalize,pipe_passes:polish_pipes,bend,preview,relax,early_bend,archive:limit,hardware}=request.costs;
     let merges=&request.merges;
     let mut installed=Vec::new();
     let mut g=Grid::new(w,h,request.compact);
     g.isolate = isolate;
+    if let Some((bounds,rate))=request.outline {g.outline(bounds,rate);}
     for (slot,&cost) in g.slots[..w*h].iter_mut().zip(&request.hull) {
         slot.hull_cost=cost;
     }
@@ -1807,11 +1858,16 @@ fn negotiate_grid(request: &Request, through: bool, isolate: bool) -> Solution {
     let mut order: Vec<usize> = (0..nets.len()).collect();
     let mut best = usize::MAX;
     let mut last_gain = 0;
+    let mut snapshot=None;
     let mut conflicts = Vec::new();
     let mut random = seed as u64 + 1664525;
     let mut misses = HashSet::new();
     for round in 0..rounds {
-        let stalled = patience > 0
+        crate::progress::step("布线协商", round + 1, rounds);
+        // A near-complete negotiation can require both relaxations of
+        // the initial pad prices before a crowded terminal can move.
+        let await_relaxation=relax && request.cohesive && best<=6 && round<=2*rounds/3;
+        let stalled = patience > 0 && !await_relaxation
             && round + 1 >= 24
             && round - last_gain >= patience * if best <= 6 { 2 } else { 1 };
         // Initial site prices guide the first paths. Release part of that
@@ -1944,6 +2000,26 @@ fn negotiate_grid(request: &Request, through: bool, isolate: bool) -> Solution {
                 }
             }
         }
+        if count>0 && request.cohesive && !preview && limit>0 {
+            let last=round+1==rounds || (stalled && count>=best);
+            if !last && count<best && count<=6{
+                snapshot=Some(resolve::Snapshot::new(&g,&routes,&held,&nets));
+            }
+            if last && count.min(best)<=6 {
+                if count>best {
+                    if let Some(prior)=snapshot.take(){
+                        prior.restore(&mut g,&mut routes,&mut held,&mut nets);
+                        count=best;
+                    }
+                }
+                if resolve::resolve(&mut g,&nets,&domains,&mut routes,early_bend,limit*2){
+                    count=0;
+                }
+            }
+        }
+        if count>0 {
+            if let Some(record)=observe.as_mut(){record(round+1,&routes,&g.slots);}
+        }
         if preview && (count == 0 || round + 1 == rounds) {
             let used: Vec<_> = g.slots[..g.n]
                 .iter()
@@ -1973,10 +2049,10 @@ fn negotiate_grid(request: &Request, through: bool, isolate: bool) -> Solution {
             let choices=g.commit_terminals(&request.domains,&mut routes,&mut nets);
             g.bend = bend;
             if tax > 0 {
-                g.tidy(&nets, &mut routes, &protected, tax);
+                g.tidy(&nets, &mut routes, &protected, tax,request.cohesive.then_some(&request.hull));
             }
             if polish_pipes > 0 {
-                g.polish_pipes(&nets, &mut routes, &protected, polish_pipes);
+                g.polish_pipes(&nets, &mut routes, &protected, polish_pipes,request.cohesive.then_some(&request.hull));
             }
             if let Some(cfg) = hardware {
                 g.exchange_menu(&nets, &mut routes, cfg, &protected);
@@ -2097,6 +2173,18 @@ mod tests {
             }
             assert_eq!(queue.pop(), None);
         }
+    }
+
+    #[test]
+    fn an_outward_excursion_pays_for_the_extra_row_once() {
+        let mut g=Grid::new(12,10,false);
+        g.outline([1,2,11,7],10);
+        let at=|x:usize,y:usize|y*12+x;
+        assert_eq!(g.opening(at(3,6),at(3,7)),100);
+        assert_eq!(g.opening(at(3,7),at(8,7)),0);
+        assert_eq!(g.opening(at(8,7),at(8,6)),0);
+        assert_eq!(g.opening(at(5,4),at(5,0)),200);
+        assert_eq!(g.opening(at(1,4),at(0,4)),50);
     }
 
     #[test]

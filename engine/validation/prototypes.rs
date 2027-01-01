@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::{fs, io, path::Path};
 
 mod extract;
+mod nodes;
 mod sockets;
 
 fn map(v: &Value) -> Result<&Map<String, Value>> {
@@ -99,7 +100,7 @@ impl serde_json::ser::Formatter for Row {
 
 fn encode(mut v: Value) -> Result<Vec<u8>> {
     let obj = v.as_object_mut().ok_or("无法序列化原型")?;
-    let tables = ["cargo", "recipes"]
+    let tables = ["cargo", "recipes", "deposits", "devices", "technologies", "footprints"]
         .into_iter()
         .filter_map(|k| obj.shift_remove(k).map(|x| (k, x)))
         .collect::<Vec<_>>();
@@ -143,10 +144,12 @@ pub fn export_prototypes(out: &Path, refresh: bool) -> Result<Value> {
         }
         let mut rules =
             extract::rules(&raw, game, &release).map_err(|e| format!("{game} · {e}"))?;
-        drop(raw);
         if game == "space-age" {
+            let endpoints = nodes::export(&raw, &rules, &release, refresh)?;
+            files.push((out.join("nodes.json"), encode(endpoints)?));
             probe = sockets::bind(&mut rules, &release, refresh)?;
         }
+        drop(raw);
         let bytes = encode(rules)?;
         let catalog: Catalog =
             serde_json::from_slice(&bytes).map_err(|e| format!("{game} · {e}"))?;

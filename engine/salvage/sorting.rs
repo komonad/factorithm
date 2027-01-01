@@ -54,6 +54,22 @@ enum Tap {
     Reclaim(i32),
 }
 
+/// A unique binding output can throttle its producer. This requires an
+/// independent path for unused input whenever the product belt backs up.
+pub(super) fn limiting_product<'a>(outputs:&'a crate::catalog::Rates,cycles:f64,demand:&crate::catalog::Rates)->Option<&'a String>{
+    let mut limiting=None;
+    if outputs.len()<2 || cycles<=EPS{return None;}
+    for (item,quantity) in outputs {
+        let required=demand.get(item).copied().unwrap_or_default();
+        let supplied=quantity*cycles;
+        if required>supplied+EPS{return None;}
+        if required>EPS && (required-supplied).abs()<=EPS && limiting.replace(item).is_some(){
+            return None;
+        }
+    }
+    limiting
+}
+
 /// A hand waiting for a sparse item can miss arrivals during its round trip.
 /// In the single-item limit the interval is a swing plus one interarrival.
 /// The filtered belt calibration also limits service at high arrival rates.
@@ -530,5 +546,21 @@ mod tests {
         assert_eq!(b.get(P(6, -1)).unwrap().d, S);
         assert_eq!(b.get(P(6, 1)).unwrap().d, N);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod throttle_tests {
+    use super::*;
+    #[test]
+    fn only_a_unique_binding_coproduct_can_close_the_recycler() {
+        let pair=|a,b|crate::catalog::Rates::from([("a".into(),a),("b".into(),b)]);
+        let supply=pair(1.,3.);
+        let selected=|demand| limiting_product(&supply,4.,&demand).map(String::as_str);
+        assert_eq!(selected(pair(2.,12.)),Some("b"));
+        assert_eq!(selected(pair(4.,3.)),Some("a"));
+        assert_eq!(selected(pair(4.,12.)),None);
+        assert_eq!(selected(pair(4.,13.)),None);
+        assert_eq!(selected(pair(3.,11.)),None);
     }
 }

@@ -233,6 +233,7 @@ struct Intake {
 }
 
 mod ports;
+pub(super) mod leading;
 
 impl Intake {
     fn schedule(
@@ -344,8 +345,12 @@ impl Intake {
     }
 }
 
-pub(super) fn feed(b: &mut Board, slots: &[i32], m: i32, k: &str, amount: f64) -> Answer<i32> {
-    let plan = Intake::from_outlets(slots, m)?;
+pub(super) fn feed(b: &mut Board, slots: &[i32], m: i32, k: &str, amount: f64, grouped: bool) -> Answer<i32> {
+    let plan = if grouped {
+        Intake::best(slots, m)?
+    } else {
+        Intake::from_outlets(slots, m)?
+    };
     let mut active = std::collections::BTreeMap::new();
     for y in plan.ports {
         let p = P(0, y);
@@ -444,12 +449,31 @@ fn equal_splits_feed_each_quarter_at_full_speed() -> Answer<()> {
 }
 
 #[test]
+fn grouped_feeds_keep_disconnected_departures_on_one_interface() -> Answer<()> {
+    for rows in 1..=5 {
+        for pitch in [7, 12, 17] {
+            let slots = (0..rows).flat_map(|r| (0..4).map(move |j| r * pitch + j)).collect::<Vec<_>>();
+            for m in 1..=slots.len() as i32 {
+                let mut b = Board::default();
+                let width = feed(&mut b, &slots, m, "scrap", f64::from(m) * 225., true)?;
+                let mut ports = b.feeder_load.keys().map(|p| p.1).collect::<Vec<_>>();
+                ports.sort_unstable();
+                assert_eq!(ports.len(), m as usize);
+                assert!(ports.windows(2).all(|p| p[1] == p[0] + 1));
+                assert!(slots.iter().all(|&y| b.get(P(width - 2,y)).is_some_and(|e| e.d == E)));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn independent_intakes_reach_each_spaced_draw() -> Answer<()> {
     for n in 1..=20 {
         let slots = (0..n).map(|i| 2 * i + 4 * (i / 3)).collect::<Vec<_>>();
         for m in 1..=n {
             let mut b = Board::default();
-            let width = feed(&mut b, &slots, m, "scrap", f64::from(m) * 213.)?;
+            let width = feed(&mut b, &slots, m, "scrap", f64::from(m) * 213., false)?;
             assert_eq!(b.feeder_load.len(), m as usize);
             assert!(b.feeder_load.iter().all(|(p, &rate)| {
                 p.0 == 0 && (slots[0]..=slots[slots.len() - 1]).contains(&p.1) && rate == 213.

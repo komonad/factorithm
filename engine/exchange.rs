@@ -5,6 +5,7 @@ use flate2::{bufread::ZlibDecoder, write::ZlibEncoder, Compression};
 use serde_json::Value;
 use std::io::{Read, Write};
 
+pub(crate) const BLUEPRINT_VERSION:u64=(2u64 << 48) | (1u64 << 32) | (25u64 << 16) | 10u64;
 const MAX_DOCUMENT: usize = 64 << 20;
 
 pub fn encode(doc: &Value) -> String {

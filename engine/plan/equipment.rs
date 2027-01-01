@@ -183,6 +183,11 @@ impl Setup {
                         * price(job, self.modules.speed_id(), self.modules.speed.quality)
             }
             "area" => whole(m.size * (m.size + 7)),
+            "ups" => {
+                let r = &db.recipes[&self.recipe];
+                let hands = r.inputs.iter().chain(&r.outputs).filter(|(item, _)| !db.is_fluid(item)).count();
+                whole(1 + hands)
+            }
             "arms" => whole(1 + db.recipes[&self.recipe].inputs.len()),
             _ => Q::one(),
         }
@@ -199,6 +204,7 @@ pub(crate) struct Scope<'a> {
     pub db: &'static Catalog,
     pub job: &'a Job,
     pub raw: BTreeSet<String>,
+    pub(super) nodes: super::nodes::System,
     pub choices: Map<Setup>,
     pub options: Map<Vec<&'static str>>,
     pub excluded: Map<Vec<String>>,
@@ -306,10 +312,14 @@ impl<'a> Scope<'a> {
                 .iter()
                 .any(|(k, q)| q.is_positive() && job.recipes.get(k).is_some_and(|v| v != r))
         });
+        let nodes = super::nodes::System::compile(job, site)?;
+        let mut raw = job.external();
+        raw.extend(nodes.supplied.iter().cloned());
         Ok(Self {
             db,
             job,
-            raw: job.external(),
+            raw,
+            nodes,
             choices,
             options,
             excluded,

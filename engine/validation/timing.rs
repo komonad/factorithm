@@ -20,6 +20,13 @@ pub(super) fn windows(
     let mut names = vec!["wholeUpdate", "entityUpdate", "transportLinesUpdate"];
     if profile {
         names.extend(["Inserter", "AssemblingMachine"]);
+        if let Some(header) = log.lines().find(|line| line.starts_with("tick,")) {
+            for key in ["Furnace", "Loader", "electricNetworkUpdate", "fluidFlowUpdate", "scriptUpdate"] {
+                if header.split(',').any(|field| field == key) {
+                    names.push(key);
+                }
+            }
+        }
     }
     let mut columns = Vec::new();
     let mut rows = vec![Vec::<f64>::new(); names.len()];
@@ -124,6 +131,15 @@ pub(crate) fn summary(windows: &[Value], names: &[&str]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detailed_updates_follow_the_game_header() {
+        let rows = "tick,Furnace,Inserter,entityUpdate,wholeUpdate,AssemblingMachine,transportLinesUpdate,fluidFlowUpdate,\nt1,2000,3000,7000,11000,1000,2000,800,";
+        let (_, summary) = windows(rows,1,1,1,true).unwrap();
+        assert_eq!(summary["Furnace"]["mean_us"], 2.);
+        assert_eq!(summary["fluidFlowUpdate"]["mean_us"], 0.8);
+        assert!(summary.get("Loader").is_none());
+    }
 
     #[test]
     fn timing_extracts_complete_windows_and_respects_header_order() {

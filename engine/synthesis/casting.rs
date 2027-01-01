@@ -1,6 +1,7 @@
 //! Surplus consumers for co-products of lava smelting.
 use super::*;
 use crate::plan::Job;
+mod line;
 
 const FLUID: &str = "molten-copper";
 const PRIMARY: &str = "metallurgic-science-pack";
@@ -152,6 +153,31 @@ pub(super) fn stone_sinks(job: &Job, plan: &Plan, trial: usize) -> Answer<Vec<Bl
 /// Two foundries can serve the opposite edges of the same assembler.
 /// Only the compressed product uses a shared transport line.
 pub(super) fn compact_landfill(job: &Job, plan: &Plan, trial: usize) -> Option<Vec<Block>> {
+    let continuous=job.design.get("shared_casting").is_some_and(|v|v==true);
+    let result=presses(job,plan,trial,continuous)?;
+    if continuous {
+        if let Some(span) = job.design.get("casting_span").and_then(|v| v.as_u64()) {
+            return line::partition(&result, trial, span as i32);
+        }
+        if let Some(band)=line::join(&result,trial){return Some(vec![band])}
+    }
+    Some(result)
+}
+
+pub(crate) fn repeatable_bays(job:&Job,plan:&Plan,trial:usize,columns:usize)->bool {
+    let Some(parts)=presses(job,plan,trial,true)else{return false};
+    if parts.len()%2!=0{return false}
+    let count=parts.len()/2;
+    (2..=count.min(columns)).any(|n| {
+        columns%n==0 && count%n==0 && parts.chunks_exact(count).all(|side|{
+            let block=count/n;
+            side.chunks_exact(block).all(|interval|interval.iter().zip(side)
+                .all(|(a,b)|a.cell.size.0==b.cell.size.0))
+        })
+    })
+}
+
+pub(super) fn presses(job: &Job, plan: &Plan, trial: usize,continuous:bool) -> Option<Vec<Block>> {
     let flow = *plan.recycle_s.get("landfill")?;
     let assembler = provider(plan, "landfill")?;
     let press = &plan.processes[assembler];
@@ -164,7 +190,8 @@ pub(super) fn compact_landfill(job: &Job, plan: &Plan, trial: usize) -> Option<V
         return None;
     }
     let feed = *press.inputs.get("stone")?;
-    let hand = crate::inserters::throughput(BULK, "direct") * 0.93;
+    let transfer=if continuous && job.inserters.contains(STACK){STACK}else{BULK};
+    let hand = crate::inserters::throughput(transfer, "direct") * 0.93;
     let mut jobs = vec![];
     let mut total = 0.;
     for step in providers(plan, "stone") {
@@ -176,8 +203,9 @@ pub(super) fn compact_landfill(job: &Job, plan: &Plan, trial: usize) -> Option<V
             return None;
         }
         let q = op.outputs["stone"];
+        let coverage=if !job.beacons{0}else if continuous{job.towers}else{1+trial%3};
         let limit = (3. * hand)
-            .min(op.capacity(if job.beacons { 1 + trial % 3 } else { 0 }) * q)
+            .min(op.capacity(coverage) * q)
             .min(press.capacity(0) * feed / 2.);
         let n = (op.runs_s * q / limit).ceil().max(1.) as usize;
         if n > crate::fabric::GRID_TILES as usize / 25 {
@@ -194,6 +222,10 @@ pub(super) fn compact_landfill(job: &Job, plan: &Plan, trial: usize) -> Option<V
         let mut b = Block::new("press", assembler);
         let mut stone = 0.;
         let mut calcite = 0.;
+        let exterior=job.design.get("infill").is_some_and(|v|v==true)
+            && job.design.get("outer_rails").is_some_and(|v|v==true);
+        let intake=if exterior{N}else{S};
+        let feed_y=P(0,0).step(intake,4).1;
         for (idx, &(step, runs)) in group.iter().enumerate() {
             let sign = if idx == 0 { -1 } else { 1 };
             let center = P(5 * sign, 0);
@@ -202,7 +234,10 @@ pub(super) fn compact_landfill(job: &Job, plan: &Plan, trial: usize) -> Option<V
             stone += volume;
             calcite += op.inputs["calcite"] * runs;
             let board = &mut b.cell.board;
-            rows::fluid_machine(board, plan, step, center, N, false)?;
+            let interior=job.design.get("infill").is_some_and(|v|v==true);
+            let face=if interior && trial/3%2==0{S}else{N};
+            let mirror=interior && sign<0 && data().machines[&op.machine].use_mirroring;
+            rows::oriented_machine(board, plan, step, center, face, mirror, false)?;
             b.cell.services.push(Service {
                 step,
                 required: runs,
@@ -212,21 +247,26 @@ pub(super) fn compact_landfill(job: &Job, plan: &Plan, trial: usize) -> Option<V
             for i in 0..count {
                 let at = P(2 * sign, i - count / 2);
                 board
-                    .add(BULK, at, if sign < 0 { W } else { E }, json!({}))
+                    .add(transfer, at, if sign < 0 { W } else { E }, json!({}))
                     .ok()?;
                 board.tag(at, "stone");
             }
-            let arm = P(center.0, 3);
-            board.add(BULK, arm, S, json!({})).ok()?;
+            let arm=center.step(intake,3);
+            board.add(BULK, arm, intake, json!({})).ok()?;
             board.tag(arm, "calcite");
         }
         let runs = stone / feed;
         let rate = runs * press.outputs["landfill"];
         b.machine(plan, assembler, P(0, 0), N, runs).ok()?;
         let board = &mut b.cell.board;
-        for x in -5..=if group.len() == 2 { 5 } else { -5 } {
-            board.belt(P(x, 4), E).ok()?;
-            board.tag(P(x, 4), "calcite");
+        if job.design.get("infill").is_some_and(|v|v==true) {
+            let taps=(0..group.len()).map(|i|10*i as i32-5).collect::<BTreeSet<_>>();
+            rows::trunk::run(board,"calcite",feed_y,*taps.first()?,&taps)?;
+        }else{
+            for x in -5..=if group.len() == 2 { 5 } else { -5 } {
+                board.belt(P(x, 4), E).ok()?;
+                board.tag(P(x, 4), "calcite");
+            }
         }
         let arm = P(0, -2);
         let out = P(0, -3);
@@ -235,7 +275,7 @@ pub(super) fn compact_landfill(job: &Job, plan: &Plan, trial: usize) -> Option<V
             .ok()?;
         board.tag(arm, "landfill");
         board.belt(out, N).ok()?;
-        b.inlet("calcite", calcite, Pin::new(P(-5, 4), E), false);
+        b.inlet("calcite", calcite, Pin::new(P(-5, feed_y), E), false);
         b.outlet("landfill", rate, Pin::new(out, N));
         result.push(b.finish().ok()?);
     }

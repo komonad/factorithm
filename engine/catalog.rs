@@ -149,7 +149,6 @@ pub struct Recipe {
     pub outputs: Vec<(String, f64)>,
     #[serde(default)]
     pub ignored_by_productivity: Rates,
-    #[cfg(not(target_arch = "wasm32"))]
     #[serde(default)]
     pub ignored_by_stats: Rates,
     #[cfg(not(target_arch = "wasm32"))]
@@ -405,7 +404,8 @@ impl Catalog {
             .keys()
             .filter_map(|k| local_inputs(k).map(|items| (k, items)))
             .collect::<std::collections::BTreeMap<_, _>>();
-        json!({"version":self.version,"generator_version":crate::GENERATOR_VERSION,"surfaces":sites,"heating":self.heating,"items":items,"labels":labels(),"base_raw":BASE, "surface_raw":surface_raw,"settings":crate::plan::defaults(self)})
+        let nodes=if self.game=="space-age"{crate::plan::nodes::catalog(self)}else{Value::Null};
+        json!({"nodes":nodes,"version":self.version,"generator_version":crate::GENERATOR_VERSION,"surfaces":sites,"heating":self.heating,"items":items,"labels":labels(),"base_raw":BASE, "surface_raw":surface_raw,"settings":crate::plan::defaults(self)})
     }
     pub fn materials(&self) -> BTreeSet<&str> {
         self.recipes

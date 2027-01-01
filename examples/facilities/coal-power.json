@@ -1,0 +1,31 @@
+{
+  "power_mw": 12,
+  "levels": {},
+  "raw": [],
+  "sources": [
+    {
+      "entity": "electric-mining-drill",
+      "resource": "coal"
+    },
+    {
+      "entity": "steam-engine"
+    }
+  ],
+  "beacons": false,
+  "machine_modules": false,
+  "belts": {
+    "allowed": [
+      "basic"
+    ]
+  },
+  "belt_stack_size": 1,
+  "power": {
+    "pole": "small-electric-pole",
+    "quality": "normal"
+  },
+  "inserters": [
+    "inserter",
+    "burner-inserter"
+  ],
+  "inserter_capacity_level": 0
+}

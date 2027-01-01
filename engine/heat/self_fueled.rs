@@ -13,11 +13,11 @@ fn stack_size(fuel: &str) -> Answer<u32> {
     }
 }
 
-fn sensor() -> Value {
+pub(crate) fn sensor() -> Value {
     json!({"read_temperature":true,"temperature_signal":{"type":"virtual","name":"signal-T"}})
 }
 
-fn control(target: i64) -> Value {
+pub(crate) fn control(target: i64) -> Value {
     json!({"circuit_enabled":true,"circuit_condition":{"first_signal":{"type":"virtual","name":"signal-T"},"constant":target,"comparator":"<"}})
 }
 

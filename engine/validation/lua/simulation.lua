@@ -138,13 +138,17 @@ local function commission(i,spec)
   local entries=bp.get_blueprint_entities()
   if #entries~=spec.entities then fail(c,"lost blueprint entries") end
   bp.build_blueprint{surface=surface,force=force,position=position,build_mode=defines.build_mode.forced}
-  for _,g in pairs(surface.find_entities_filtered{type="entity-ghost",area=area}) do
+  local ghosts=surface.find_entities_filtered{type="entity-ghost",area=area}
+  local function revive(g)
     if g.valid then
       local label=g.ghost_name.." "..g.position.x..","..g.position.y
       local _,e=g.revive{raise_revive=true}
       if e then c.revived=c.revived+1 else fail(c,"revive "..label) end
     end
   end
+  -- A rolling stock ghost can only be revived on an existing track.
+  for _,g in pairs(ghosts) do if g.valid and g.ghost_name=="straight-rail" then revive(g) end end
+  for _,g in pairs(ghosts) do revive(g) end
   if c.revived~=spec.entities then fail(c,"revived "..c.revived.."/"..spec.entities) end
   for _,proxy in pairs(surface.find_entities_filtered{type="item-request-proxy",area=area}) do
     if proxy.valid then
@@ -210,11 +214,11 @@ local function commission(i,spec)
         local half=e.prototype.tile_width/2
         if e.direction==4 or e.direction==12 then half=e.prototype.tile_height/2 end
         local x=e.position.x-c.dx
-        if x+half>spec.left+spec.width-1 and e.name~="ee-infinity-pipe" and
+        if spec.outlet_edge~=false and x+half>spec.left+spec.width-1 and e.name~="ee-infinity-pipe" and
             (e.name~="ee-infinity-loader" or e.loader_type~="input") then
           fail(c,"obstructed outlet "..detail(c,e))
         end
-        if x-half<spec.left+1 and e.name~="ee-infinity-pipe" and
+        if spec.inlet_edge~=false and x-half<spec.left+1 and e.name~="ee-infinity-pipe" and
             (e.name~="ee-infinity-loader" or e.loader_type~="output") then
           fail(c,"obstructed inlet "..detail(c,e))
         end
@@ -874,7 +878,7 @@ local function construction(c)
     end
   end
   if count~=c.counts.roboport then fail(c,"robot port count") return nil end
-  local uncovered=0
+  local uncovered,logistics_missing=0,0
   local area=c.spec.construction_area or c.spec
   for i=0,area.width-1 do
     for j=0,area.height-1 do
@@ -884,10 +888,16 @@ local function construction(c)
         if other==network then found=true break end
       end
       if not found then uncovered=uncovered+1 end
+      if c.surface.find_logistic_network_by_position(p,force)~=network then
+        logistics_missing=logistics_missing+1
+      end
     end
   end
   if uncovered>0 then fail(c,"uncovered construction area "..uncovered) end
-  return {ports=count,tiles=area.width*area.height,missing=uncovered}
+  if c.spec.logistics_required and logistics_missing>0 then
+    fail(c,"uncovered logistics area "..logistics_missing)
+  end
+  return {ports=count,tiles=area.width*area.height,missing=uncovered,logistics_missing=logistics_missing}
 end
 
 local function finish(c)
@@ -967,7 +977,8 @@ local function finish(c)
     count.used=count.used-c.initial_flow[name].used
   end
   if idle>0 then fail(c,"unconnected arms "..idle) end
-  if #c.surface.find_entities_filtered{type="item-entity",area=c.area}>0 then fail(c,"items on ground") end
+  local loose=c.surface.find_entities_filtered{type="item-entity",area=c.area,limit=1}
+  if loose[1] then fail(c,"items on ground "..detail(c,loose[1]).." "..loose[1].stack.name) end
   local hands=nil
   if c.hands then
     hands={}

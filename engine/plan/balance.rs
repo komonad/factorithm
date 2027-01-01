@@ -230,6 +230,7 @@ pub(super) fn select<C: Ord + Clone, M: Ord + Clone>(
 
 #[derive(Default)]
 pub(super) struct Ledger {
+    pub nodes: super::nodes::ResultNodes,
     pub operations: Map<(Setup, Q)>,
     pub targets: Amounts,
     pub inputs: Amounts,
@@ -239,6 +240,7 @@ pub(super) struct Ledger {
 impl Ledger {
     pub fn check(&self) -> Answer<()> {
         let mut balances = self.inputs.clone();
+        self.nodes.balance(&mut balances);
         for (op, rate) in self.operations.values() {
             if rate <= &Q::zero() {
                 return Err(format!("{} 的运行速率无效", op.recipe));
@@ -289,9 +291,10 @@ impl Scope<'_> {
     }
     fn system_with_target(&self, fixed: bool, extra: Option<&str>) -> Answer<System> {
         let targets = self
-            .job
-            .exact_rates
+            .nodes
+            .targets
             .keys()
+            .chain(&self.nodes.requirements)
             .chain(&self.job.recycle)
             .cloned()
             .chain(extra.map(str::to_owned))
@@ -346,12 +349,17 @@ impl Scope<'_> {
                 rows.entry(k.clone()).or_default().insert(i, q.clone());
             }
         }
+        if self.job.has_nodes() {
+            for item in targets.intersection(&self.raw) {
+                rows.entry(item.clone()).or_default();
+            }
+        }
         if let Some(item) = targets.iter().find(|k| !rows.contains_key(*k)) {
             return Err(self.explain(item));
         }
         let inputs = rows
             .keys()
-            .filter(|k| self.raw.contains(*k))
+            .filter(|k| self.raw.contains(*k) && !self.nodes.supplied.contains(*k))
             .cloned()
             .collect();
         Ok(System {
@@ -403,7 +411,7 @@ impl Scope<'_> {
 
     /// A supply limit can reject the fastest setup yet admit a slower, more
     /// productive one. Per-material limits bound flows directly. A shared
-    /// budget counts whole belts because unused capacity cannot be pooled.
+    /// budget counts two independent lanes per physical input belt.
     fn inlet_limits(&self, program: &mut Program, inputs: &Map<usize>) -> bool {
         let total = self
             .job
@@ -421,17 +429,17 @@ impl Scope<'_> {
                 continue;
             }
             let capacity = decimal(self.job.belts.input.rate(self.db, item));
-            if let Some(n) = individual.and_then(|v| v[item].as_u64()) {
+            if let Some(n) = self.job.inlet_budget(item) {
                 program.at_most(Terms::from([(i, Q::one())]), whole(n) * &capacity);
             }
             if total.is_some() {
                 let n = program.variable(0., None, true);
-                program.at_most(Terms::from([(i, Q::one()), (n, -capacity)]), Q::zero());
+                program.at_most(Terms::from([(i, whole(2)), (n, -capacity)]), Q::zero());
                 belts.insert(n, Q::one());
             }
         }
         if let Some(n) = total.filter(|_| !belts.is_empty()) {
-            program.at_most(belts, decimal(n.floor()));
+            program.at_most(belts, decimal(n.floor())*whole(2));
             return true;
         }
         false
@@ -460,6 +468,23 @@ impl Scope<'_> {
         automatic: bool,
         sink: Option<&str>,
     ) -> Answer<ResultPlan> {
+        let mut load=decimal(self.job.auxiliary_mw.unwrap_or_default());
+        if self.nodes.generates && self.nodes.export.is_zero() && load.is_zero(){load=linear::frac(1,1_000_000);}
+        loop {
+            let plan=self.dispatch(model,integer,automatic,sink,&load)?;
+            if !self.nodes.generates {return Ok(plan)}
+            let required=super::nodes::load(self.job,&plan.ledger);
+            if required<=load {return Ok(plan)}
+            if required>whole(1_000_000_000) {
+                return Err("内部用电超过发电链供给能力".into());
+            }
+            load=required;
+        }
+    }
+
+    fn dispatch(
+        &self,model:&System,integer:bool,automatic:bool,sink:Option<&str>,load:&Q,
+    )->Answer<ResultPlan>{
         let optimized = integer || automatic || !self.job.equipment.is_empty();
         let objective = if optimized { self.job.goal() } else { "inputs" };
         let mut program = Program::default();
@@ -545,6 +570,10 @@ impl Scope<'_> {
                 joint.extend(self.choices[recipe].outputs.keys().cloned());
             }
         }
+        let nodes=self.nodes.variables(&mut program,&mut balances);
+        if self.nodes.supplied.contains("depleted-uranium-fuel-cell") {
+            joint.insert("depleted-uranium-fuel-cell".into());
+        }
         joint.extend(self.job.recycle.iter().cloned());
         joint.extend(sink.map(str::to_owned));
         for k in joint {
@@ -557,7 +586,8 @@ impl Scope<'_> {
         for (item, row) in balances {
             program.equal(
                 row,
-                self.job.exact_rates.get(&item).cloned().unwrap_or_default(),
+                if item==super::nodes::ELECTRICITY { &self.nodes.export+load }
+                else { self.nodes.targets.get(&item).cloned().unwrap_or_default() },
             );
         }
         let solution = program.minimize(&groups, primary)?;
@@ -571,7 +601,8 @@ impl Scope<'_> {
         let mut ledger = Ledger {
             inputs: recover(inputs),
             surplus: recover(exports),
-            targets: self.job.exact_rates.clone(),
+            targets: self.nodes.targets.clone(),
+            nodes: self.nodes.resolve(self.job,nodes,&values,load)?,
             ..Default::default()
         };
         if let Some(item) = sink {
@@ -616,11 +647,16 @@ impl Scope<'_> {
     }
 
     pub(super) fn solve(&self) -> Answer<ResultPlan> {
-        if self.job.exact_rates.keys().any(|k| self.raw.contains(k)) {
+        if self.job.exact_rates.keys().any(|k| self.raw.contains(k) && !self.nodes.supplied.contains(k)) {
             return Err("目标物品必须由本地生产".into());
         }
         let fixed = self.job.planner == "fixed";
+        if self.job.has_nodes() && fixed && self.job.equipment.is_empty() {
+            return self.system(true).and_then(|model|self.optimize(&model,false,false))
+                .or_else(|reason|self.system(false).and_then(|model|self.optimize(&model,false,false)).or(Err(reason)));
+        }
         if !fixed
+            || self.job.has_nodes()
             || self.job.byproducts
             || !self.job.recycle.is_empty()
             || !self.job.equipment.is_empty()

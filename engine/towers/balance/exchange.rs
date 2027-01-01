@@ -190,6 +190,7 @@ mod tests {
             !square(P(7, 8), 2).any(|q| q == p) && !square(P(7, 10), 3).any(|q| q == p)
         }));
         let loads = vec![Group {
+            node:None,
             positions: vec![c],
             rates: vec![(0, op.runs_s)],
         }];

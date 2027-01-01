@@ -417,10 +417,10 @@ fn choose(
         let limit = base.optimistic(id);
         let goal = m.demand[id];
         if limit + EPS < goal {
-            let op = &plan.processes[group.rates[0].0];
+            let name=group.name(plan);
             return Err(format!(
                 "{} 机组（首台 {:?}，共 {} 台）的插件塔空间不足，总需求 {:.3} 次/秒，总产能上限 {:.3} 次/秒",
-                label(&op.recipe),
+                label(name),
                 group.positions[0],
                 group.positions.len(),
                 goal,

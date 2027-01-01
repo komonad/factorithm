@@ -34,7 +34,7 @@ impl Plane<'_>{
         })
     }
 
-    fn service(&self,state:&Partial,size:P)->i64{
+    pub(super) fn service(&self,state:&Partial,size:P)->i64{
         let mut risk=0;
         for (i,p) in state.placements.iter().enumerate(){
             let Some(p)=p else{continue};

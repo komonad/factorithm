@@ -5,6 +5,7 @@ const metrics = {
   balanced: ["balanced", "综合评分", ""],
   area: ["area", "面积", " 格"],
   compact: ["compact", "占地与物流合计", " 格"],
+  cohesion_cost: ["cohesion_cost", "内聚排布代价", " 格"],
   beacon_run_score: ["beacon_run_score", "塔排平方分", ""],
   machine_run_score: ["machine_run_score", "机器排平方分", ""],
   arm_run_score: ["arm_run_score", "机械臂排平方分", ""],
@@ -20,6 +21,9 @@ const metrics = {
   non_routing_occupancy: ["non_routing_occupancy", "非管带占地率", "%"],
   manhattan_hull: ["manhattan_hull", "整厂曼哈顿凸包", " 格"],
   used_fraction: ["used_fraction", "地面利用率", "%"],
+  ups: ["ups", "UPS 估算代价", ""],
+  ups_entities: ["ups_entities", "设备合计", " 台"],
+  belt_hand_contacts: ["belt_hand_contacts", "接带端点", " 个"],
   arms: ["arms", "机械臂", " 个"],
   machines: ["machines", "机器", " 台"],
   entities: ["entities", "实体", " 个"],
@@ -84,14 +88,35 @@ function describe(id, text) {
   write(id, text);
 }
 
+export function taskText(t) {
+  let label = "第 " + number.format(t.round) + " 轮";
+  if (t.batch) {
+    label += " · " + t.batch.label + " " + number.format(t.batch.index) + "/" + number.format(t.batch.count);
+  }
+  if (t.label) label += " · " + t.label;
+  if (t.index && t.count !== 1) {
+    label += " " + number.format(t.index);
+    if (t.count) label += " / " + number.format(t.count);
+  }
+  return label;
+}
+
 export function searchPanel() {
   const points = [];
   const log = $("search-log");
   const toggle = $("search-toggle");
-  let config, state, best, initial, lastFailures;
+  let config, state, best, initial, lastFailures, lastTasks;
 
   function drawDetails() {
     if (!state || log.hidden) return;
+    const tasks = (state.tasks ?? []).map((t) => "线程 " + t.thread + " · " + taskText(t));
+    const signature = tasks.join("|");
+    if (lastTasks !== signature) {
+      lastTasks = signature;
+      $("search-tasks").hidden = !tasks.length;
+      $("search-tasks").replaceChildren(...tasks.map((text) => element("li", "", text)));
+    }
+    describe("search-blocked", state.lastConflict ? "最近一次布线受阻 · " + state.lastConflict : "");
     $("search-trend").hidden = !best;
     if (best) {
       const { path, x, y } = bestCurve(points, state.completed);
@@ -160,16 +185,26 @@ export function searchPanel() {
       config = job;
       points.length = 0;
       state = best = initial = null;
+      describe("search-first-time", "");
       log.scrollTop = 0;
     },
     update(next, phase, running) {
       state = next;
       const status = searchStatus(state, phase);
       $("search-state").hidden = false;
-      write("search-phase", status.title);
+      const focus = running && state.tasks?.[0];
+      const provisional = !state.completed && (running || state.previewed);
+      const preview = state.previewed && (running ? (state.previews > 1 ? "预览已更新 · 继续优化" : "首图可用 · 继续优化") : "已保留候选图");
+      write("search-phase", preview || (focus ? phase : status.title));
+      describe("search-work", focus ? taskText(focus) : "");
+      const routes = state.routes ? number.format(state.routed) + " / " + number.format(state.routes) : "";
+      describe("search-routing", !provisional && routes ? "布线通过 " + routes : "");
       write("search-rounds", status.rounds);
-      write("search-solved", number.format(state.solved));
-      write("search-unique", state.unique == null ? "—" : number.format(state.unique));
+      write("search-solved-label", provisional ? "布线通过" : "出图");
+      write("search-unique-label", provisional ? "当前预览" : "去重后");
+      write("search-solved", provisional ? routes || "—" : number.format(state.solved));
+      const retained = state.unique == null ? "—" : number.format(state.unique);
+      write("search-unique", provisional ? state.previewSize?.join(" × ") || "—" : retained);
       best = bestMetric(config, state.best_metrics);
       $("search-best").hidden = !best;
       if (best) {
@@ -197,6 +232,10 @@ export function searchPanel() {
         bar.removeAttribute("aria-valuemax");
       }
       drawDetails();
+    },
+    first(ms) {
+      const value = ms < 1000 ? Math.max(1, Math.round(ms)) + " 毫秒" : number.format(Math.round(ms / 100) / 10) + " 秒";
+      describe("search-first-time", "首图 " + value);
     },
     clock(current, elapsed, running) {
       write(

@@ -1,0 +1,40 @@
+{
+  "surface": "vulcanus",
+  "raw": [
+    "tungsten-ore",
+    "coal",
+    "sulfuric-acid",
+    "rocket-fuel",
+    "processing-unit",
+    "low-density-structure",
+    "calcite",
+    "lava"
+  ],
+  "seed": 5,
+  "power": {
+    "pole": "medium-electric-pole",
+    "quality": "legendary"
+  },
+  "utilization": 0.83,
+  "objective": "balanced",
+  "attempts": 8,
+  "keep": 4,
+  "sinks": [
+    {
+      "entity": "rocket-silo",
+      "productivity_modules": 4,
+      "cargo_per_min": {
+        "metallurgic-science-pack": 28800
+      },
+      "quality": "legendary"
+    }
+  ],
+  "quality": {
+    "machines": "legendary",
+    "inserters": "legendary",
+    "modules": "legendary",
+    "beacons": "legendary",
+    "heating_towers": "legendary"
+  },
+  "towers": 10
+}

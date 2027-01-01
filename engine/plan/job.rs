@@ -13,6 +13,27 @@ const DESIGN: &[&str] = &[
     "lane",
     "max_taps",
     "towers",
+    "device_towers",
+    "sink_contacts",
+    "sink_population",
+    "shared_bank",
+    "shared_casting",
+    "casting_span",
+    "share_suppliers",
+    "shared_branches",
+    "shared_inlets",
+    "repeat_bays",
+    "variable_pitch",
+    "align_receivers",
+    "single_bank",
+    "infill",
+    "parallel_feeds",
+    "buried_feeds",
+    "opposed_pipes",
+    "opposed_banks",
+    "reverse_chain",
+    "outer_rails",
+    "mixed_inlets",
     "buffers",
     "direct",
     "switches",
@@ -47,6 +68,9 @@ const DESIGN: &[&str] = &[
     "opposed",
     "pool_capacity",
     "pair_bus",
+    "pooled_buses",
+    "bus_rows",
+    "contiguous_rows",
     "facing_suppliers",
     "independent_feeds",
     "feed_mode",
@@ -63,6 +87,7 @@ const FLOOR: &[&str] = &[
     "parallel_rows",
     "recovery_links",
     "recovery_contacts",
+    "recovery_storage",
     "recovery_capacity",
     "recovery_overlap",
     "recovery_reserve",
@@ -70,6 +95,26 @@ const FLOOR: &[&str] = &[
     "recovery_sort",
     "recovery_faces",
     "recovery_rows",
+    "recovery_lateral",
+    "recovery_pack",
+    "beacon_bands",
+    "pack_columns",
+    "packing_depth",
+    "repack_pads",
+    "repack_choice",
+    "repack_span",
+    "station_slack",
+    "balance_stations",
+    "output_ends",
+    "sort_ports",
+    "nest_inputs",
+    "nest_stations",
+    "free_drains",
+    "dedicated_draws",
+    "balanced_inputs",
+    "redundant_feeds",
+    "route_feedback",
+    "recovery_share",
     "recovery_columns",
     "flow_rows",
     "span_supply",
@@ -80,6 +125,7 @@ const FLOOR: &[&str] = &[
     "compaction",
     "refit",
     "inlet_faces",
+    "feed_ends",
     "transverse",
     "regions",
     "variant",
@@ -158,6 +204,7 @@ const ALLOCATION: &[&str] = &[
     "arrival_limit",
     "inlet_run",
     "movable_inputs",
+    "group_inputs",
     "inventory_contacts",
     "source_turns",
     "handoffs",
@@ -198,6 +245,9 @@ const MINIMIZE: &[&str] = &[
     "depth",
     "interface_width",
     "arms",
+    "ups",
+    "ups_entities",
+    "belt_hand_contacts",
     "unpaired_arms",
     "unpaired_output_arms",
     "unpaired_chutes",
@@ -218,19 +268,38 @@ const MINIMIZE: &[&str] = &[
     "belt_entities",
     "pipe_entities",
     "largest_void",
+    "largest_clear_square",
+    "equipment_gap_depth",
     "equipment_gaps",
     "largest_equipment_gap",
     "irregular_tiles",
     "cohesion_cost",
+    "edge_recess_tiles",
+    "detached_site_tiles",
+    "row_mismatch_tiles",
+    "remote_tiles",
+    "remote_depth",
+    "largest_remote_area",
+    "process_span",
+    "mean_process_gap",
+    "max_process_gap",
+    "pattern_loss",
     "belt_backtrack",
     "longest_belt_backtrack",
     "open_area",
+    "receiver_gap_tiles",
+    "open_area_2",
+    "open_area_3",
     "inlet_open_area",
     "logistics_missing",
     "roboports",
     "construction_missing",
     "parallel_columns",
     "double_beacon_span",
+    "beacon_order",
+    "beacon_disorder",
+    "beacon_disorder_area",
+    "production_gap",
     "beacon_stagger",
     "beacon_irregularity",
     "aspect_ratio",
@@ -258,6 +327,8 @@ const MINIMIZE: &[&str] = &[
 ];
 const MAXIMIZE: &[&str] = &[
     "pattern_score",
+    "repeat_score",
+    "mirror_score",
     "arm_symmetry",
     "recycler_sorting",
     "occupancy",
@@ -308,6 +379,11 @@ pub enum SurplusStrategy {
 #[serde(default, deny_unknown_fields)]
 pub struct Job {
     pub per_min: Rates,
+    pub sources: Vec<super::nodes::Spec>,
+    pub sinks: Vec<super::nodes::Spec>,
+    pub power_mw: Option<f64>,
+    #[serde(skip)]
+    pub(crate) auxiliary_mw: Option<f64>,
     #[serde(skip)]
     pub(crate) target_order: Vec<String>,
     pub spm: Option<f64>,
@@ -484,7 +560,7 @@ fn check_allocation(prices: &Map<Value>) -> Answer<()> {
     if prices.get("hull_price").is_some_and(|v| v.as_u64().is_none_or(|n| n > 64)) {
         return Err("allocation.hull_price 需要 0 至 64 的整数".into());
     }
-    for name in ["source_turns", "handoffs", "movable_inputs", "inventory_contacts"] {
+    for name in ["source_turns", "handoffs", "movable_inputs", "inventory_contacts", "group_inputs"] {
         if prices.get(name).is_some_and(|v| !v.is_boolean()) {
             return Err(format!("allocation.{name} 需要布尔值"));
         }
@@ -507,6 +583,7 @@ impl Job {
                 serde_json::from_str::<Targets>(input.trim_start_matches('\u{feff}'))
                     .map_err(|e| format!("目标顺序无效 · {e}"))?
                     .per_min;
+            job.target_order.retain(|k| k!="electricity");
         }
         Ok(job)
     }
@@ -523,8 +600,11 @@ impl Job {
         if obj.get("raw").is_some_and(|v| !v.is_array()) {
             return Err("raw 应为物料名称数组".into());
         }
+        let internal = obj.contains_key("power_mw")
+            || obj.get("per_min").is_some_and(|d| d.get("electricity").is_some())
+            || ["sources", "sinks"].iter().any(|k| obj.get(*k).and_then(Value::as_array).is_some_and(|a|!a.is_empty()));
         if !obj.contains_key("spm") && !obj.contains_key("per_min") {
-            if site {
+            if site || internal {
                 obj.insert("per_min".into(), json!({}));
             } else {
                 obj.insert("spm".into(), json!(14400));
@@ -560,7 +640,7 @@ impl Job {
             ("arm_activity", json!(true)),
             ("surface_activity", json!(true)),
             ("job", json!("verify")),
-            ("towers", json!(8)),
+            ("towers", json!(if obj.get("objective").is_some_and(|v| v=="ups") { 12 } else { 8 })),
             ("beacons", json!(true)),
             ("machine_modules", json!(true)),
             ("fill_machine_slots", json!(true)),
@@ -569,7 +649,7 @@ impl Job {
         ] {
             obj.entry(k).or_insert(v);
         }
-        if obj["game"] == "base" && !obj.contains_key("quality") {
+        if (internal || obj["game"] == "base") && !obj.contains_key("quality") {
             obj.insert(
                 "quality".into(),
                 json!(crate::quality::Quality::uniform(
@@ -582,7 +662,10 @@ impl Job {
                 grades.entry("heating_towers").or_insert(machines);
             }
         }
-        if !site && obj["game"] == "space-age" {
+        let local_cargo = obj["surface"]=="fulgora" && obj.get("sinks")
+            .and_then(Value::as_array).is_some_and(|s|s.iter().any(|node|
+                node["entity"]=="rocket-silo" && node["cargo_per_min"].is_object()));
+        if !site && obj["game"] == "space-age" && (!internal || local_cargo || obj["per_min"].get("electromagnetic-science-pack").is_some()) {
             let surface = obj["surface"].as_str().unwrap_or_default();
             if let Some(inputs) = crate::catalog::local_inputs(surface) {
                 let preset = obj.get("raw").is_none_or(|v| {
@@ -666,6 +749,18 @@ impl Job {
         for value in exact.values_mut() {
             *value /= whole(60);
         }
+        if let Some(mw) = exact.remove("electricity") {
+            if job.power_mw.replace(scalar(&mw)).is_some() {
+                return Err("电力目标重复，请选择 power_mw 或 per_min.electricity".into());
+            }
+            job.per_min.remove("electricity");
+        }
+        if job.has_nodes() && (site || job.game != "space-age") {
+            return Err("图内设施需要太空时代单地表求解".into());
+        }
+        if job.power_mw.is_some_and(|q| !q.is_finite() || q <= 0.) {
+            return Err("power_mw 须为正的净外送功率".into());
+        }
         job.target_order = if job.spm.is_some() {
             PACKS.iter().map(|k| k.to_string()).collect()
         } else {
@@ -678,6 +773,17 @@ impl Job {
             job.equipment = super::alternatives::parse(&job, &options)?;
         }
         Ok(job)
+    }
+    /// Inlet counts describe the repeated cell. The material balance
+    /// accounts for the combined capacity before a plan is partitioned.
+    pub(super) fn inlet_budget(&self,item:&str)->Option<u64>{
+        let local=self.floor.get("inlets")?.get(item)?.as_u64()?;
+        let copies=self.floor.get("regions").and_then(|v|v["count"].as_u64()).unwrap_or(1);
+        Some(local.saturating_mul(copies))
+    }
+
+    pub fn has_nodes(&self) -> bool {
+        self.power_mw.is_some() || !self.sources.is_empty() || !self.sinks.is_empty()
     }
     pub fn rules(&self) -> &'static Catalog {
         profile(&self.game).expect("validated game profile")
@@ -744,7 +850,11 @@ impl Job {
         self.joint_search_steps!=Some(0) && !self.beacons && !self.recycle_overflow
             && !self.platform()
             && (self.placement==PlacementMode::Adaptive
-                || matches!(self.objective.as_str(),"area"|"compact"|"non_routing_occupancy"|"manhattan_hull"))
+                || matches!(self.objective.as_str(),"area"|"compact"|"cohesion_cost"|"non_routing_occupancy"|"manhattan_hull"))
+    }
+
+    pub(crate) fn update_priority(&self) -> bool {
+        self.optimize.first().map_or(self.objective=="ups", |key| key=="ups" || key.get("ups").is_some())
     }
 
     pub(crate) fn machine_density(&self) -> bool {
@@ -797,7 +907,11 @@ impl Job {
             | "non_routing_occupancy"
             | "manhattan_hull"
             | "compact"
+            | "cohesion_cost"
+            | "repeat_score"
+            | "mirror_score"
             | "pattern_score"
+            | "beacon_order"
             | "alignment"
             | "layout_complexity" => "area",
             other => other,
@@ -914,6 +1028,65 @@ impl Job {
         }) {
             return Err("floor.recovery_capacity 需要 peak、envelope 或 continuous".into());
         }
+        if self.floor.get("recovery_share").is_some_and(|v| !v.is_boolean()) {
+            return Err("floor.recovery_share 需要布尔值".into());
+        }
+        if self.design.get("pooled_buses").is_some_and(|v|!v.is_boolean()){
+            return Err("design.pooled_buses 需要布尔值".into());
+        }
+        if self.design.get("bus_rows").is_some_and(|v|!matches!(v.as_u64(),Some(1..=64))) {
+            return Err("design.bus_rows 需要 1 到 64 的整数".into());
+        }
+        if self.floor.get("nest_stations").is_some_and(|v| !v.is_boolean() && !matches!(v.as_u64(), Some(0..=3))) {
+            return Err("floor.nest_stations 需要布尔值或 0 到 3 的整数".into());
+        }
+        for key in ["dedicated_draws","redundant_feeds","balanced_inputs","sort_ports","nest_inputs","balance_stations"]{
+            if self.floor.get(key).is_some_and(|v|!v.is_boolean()){
+                return Err(format!("floor.{key} 需要布尔值"));
+            }
+        }
+        if self.floor.get("free_drains").is_some_and(|v|!v.is_boolean()){
+            return Err("floor.free_drains 需要布尔值".into());
+        }
+        if self.design.get("contiguous_rows").is_some_and(|v|!v.is_boolean()){
+            return Err("design.contiguous_rows 需要布尔值".into());
+        }
+        if self.floor.get("route_feedback").is_some_and(|v| !v.is_boolean()) {
+            return Err("floor.route_feedback 需要布尔值".into());
+        }
+        if self.floor.get("repack_span").is_some_and(|v| !matches!(v.as_u64(), Some(0..=4))) {
+            return Err("floor.repack_span 需要 0 到 4 的整数".into());
+        }
+        if self.floor.get("repack_choice").is_some_and(|v|!matches!(v.as_u64(),Some(0..=15))){
+            return Err("floor.repack_choice 需要 0 到 15 的整数".into());
+        }
+        if self.floor.get("repack_pads").is_some_and(|v|!matches!(v.as_u64(),Some(0..=16))){
+            return Err("floor.repack_pads 需要 0 到 16 的整数".into());
+        }
+        if self.floor.get("station_slack").is_some_and(|v|!matches!(v.as_u64(),Some(0..=3))){
+            return Err("floor.station_slack 需要 0 到 3 的整数".into());
+        }
+        if self.floor.get("output_ends").is_some_and(|v|!matches!(v.as_str(),Some("nearest"|"longest"))){
+            return Err("floor.output_ends 需要 nearest 或 longest".into());
+        }
+        if self.floor.get("packing_depth").is_some_and(|v|!v.as_i64().is_some_and(|n|(1..=i64::from(i32::MAX)).contains(&n))){
+            return Err("floor.packing_depth 需要正整数".into());
+        }
+        if self.floor.get("pack_columns").is_some_and(|v|!matches!(v.as_u64(),Some(0..=3))){
+            return Err("floor.pack_columns 需要 0 到 3 的整数".into());
+        }
+        if self.floor.get("beacon_bands").is_some_and(|v| !v.is_boolean()) {
+            return Err("floor.beacon_bands 需要布尔值".into());
+        }
+        if self.floor.get("recovery_pack").is_some_and(|v| !v.is_boolean()) {
+            return Err("floor.recovery_pack 需要布尔值".into());
+        }
+        if self.floor.get("recovery_lateral").is_some_and(|v|!v.is_boolean()) {
+            return Err("floor.recovery_lateral 需要布尔值".into());
+        }
+        if self.floor.get("recovery_storage").is_some_and(|v|!matches!(v.as_str(),Some("silo"|"wagon"))) {
+            return Err("floor.recovery_storage 需要 silo 或 wagon".into());
+        }
         if self.floor.get("recovery_contacts").is_some_and(|v| {
             !matches!(v.as_str(), Some("belt" | "chute" | "pickup" | "hybrid"))
         }) {
@@ -991,11 +1164,13 @@ impl Job {
         if !matches!(
             self.objective.as_str(),
             "balanced"
+                | "repeat_score"
+                | "mirror_score"
                 | "pattern_score"
                 | "alignment"
                 | "route_shape"
                 | "beacon_periodic_links"
-                | "beacon_periodic_sites"
+                | "beacon_order" | "beacon_periodic_sites"
                 | "longest_periodic_run"
                 | "layout_complexity"
                 | "manhattan_hull"
@@ -1003,10 +1178,12 @@ impl Job {
                 | "depth"
                 | "interface_width"
                 | "area"
+                | "cohesion_cost"
                 | "compact"
                 | "occupancy"
                 | "machine_occupancy"
                 | "arms"
+                | "ups"
                 | "cost"
                 | "inputs"
                 | "machines"
@@ -1073,12 +1250,12 @@ impl Job {
         if self.raw.as_ref().is_some_and(|a| a.len() != raw.len()) {
             return Err("外部输入不能重复".into());
         }
-        if (!site && self.per_min.is_empty())
+        if (!site && self.per_min.is_empty() && !self.has_nodes())
             || self.per_min.values().any(|n| *n <= 0. || !n.is_finite())
         {
             return Err("请填写产品和有效的每分钟需求量".into());
         }
-        if self.raw.is_some() && self.per_min.keys().any(|k| raw.contains(k)) {
+        if self.sources.is_empty() && self.raw.is_some() && self.per_min.keys().any(|k| raw.contains(k)) {
             return Err("目标产品必须在厂内生产".into());
         }
         let materials = db.materials();
@@ -1117,6 +1294,13 @@ impl Job {
             self.levels.entry(k).or_insert(v);
         }
         for (key, &count) in &self.levels {
+            if self.game == "space-age" {
+                match key.as_str() {
+                    "mining-productivity" | "research-productivity" => continue,
+                    "research-speed" if (count as usize) <= super::nodes::data().research_speed.len() => continue,
+                    _ => {}
+                }
+            }
             let bonus = db.bonus.values().find(|(name, _)| key == name);
             if bonus.is_none_or(|(_, v)| decimal(*v) * whole(count) > whole(3)) {
                 return Err(format!("科技等级无效 {key}"));
@@ -1164,6 +1348,18 @@ impl Job {
             if let Some(k) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
                 return Err(format!("未知布局设置 {k}"));
             }
+        }
+        // Archived strip searches store an empty list for the unused
+        // buffer set. Receiver layouts use a boolean for this setting.
+        if self.design.get("buffers").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+            self.design.remove("buffers");
+        }
+        if self.design.get("casting_span").is_some_and(|v|
+            v.as_u64().is_none_or(|n| n == 0 || n > crate::pipeline::LIMIT as u64)) {
+            return Err("casting_span 需要有效的生产排长度".into());
+        }
+        for k in ["infill","buried_feeds","parallel_feeds","opposed_pipes","opposed_banks","reverse_chain","sink_contacts","shared_bank","buffers","share_suppliers","shared_branches","shared_casting","shared_inlets","repeat_bays","variable_pitch","align_receivers","single_bank","outer_rails"] {
+            if self.design.get(k).is_some_and(|v|!v.is_boolean()){return Err(format!("design.{k} 需要布尔值"))}
         }
         if self.design.get("dense").is_some_and(|v|!v.is_boolean()) {
             return Err("design.dense 需要布尔值".into());

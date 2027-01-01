@@ -1,7 +1,6 @@
 use super::{balance::Ledger, equipment::input_price, Amounts, Answer, Job};
 use crate::catalog::{Catalog, Map, Rates};
 use crate::linear::{frac, rounded_up, scalar, whole, Q};
-use num_traits::Zero;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -66,6 +65,11 @@ impl Ledger {
                     have.extend(op.outputs.keys().cloned());
                 }
             }
+            for node in &self.nodes.items {
+                if node.inputs_s.keys().all(|k|have.contains(k)){
+                    have.extend(node.outputs_s.keys().cloned());
+                }
+            }
             if have.len() == n {
                 return have;
             }
@@ -84,6 +88,10 @@ impl Ledger {
             if !needed.is_empty() {
                 blocked.insert(op.recipe.clone(), needed);
             }
+        }
+        for node in &self.nodes.items {
+            let missing:Rates=node.inputs_s.iter().filter(|(k,_)|!have.contains(*k)).map(|(k,v)|(k.clone(),*v)).collect();
+            if !missing.is_empty(){blocked.insert(node.id.clone(),missing);}
         }
         blocked
     }
@@ -230,17 +238,14 @@ impl Ledger {
             }
             if !db.is_fluid(item) {
                 let minimum = ports(db, job.belts.input, item, q);
-                belts += minimum;
-                if job
-                    .floor
-                    .get("inlets")
-                    .and_then(|m| m[item].as_u64())
-                    .is_some_and(|n| n < minimum)
+                belts += rounded_up(&(q*whole(2)/crate::linear::decimal(job.belts.input.rate(db,item))));
+                if job.inlet_budget(item).is_some_and(|n| n < minimum)
                 {
                     return Err(format!("{item} 至少需要 {minimum} 条满带"));
                 }
             }
         }
+        let belts=belts.div_ceil(2);
         if !job.best_effort
             && job
                 .constraints
@@ -267,6 +272,10 @@ impl Ledger {
                     suppliers.insert(op.recipe.clone(), scalar(&(n * q)));
                 }
             }
+            for node in &self.nodes.items {
+                if let Some(q)=node.inputs_s.get(item){consumers.insert(node.id.clone(),*q);}
+                if let Some(q)=node.outputs_s.get(item){suppliers.insert(node.id.clone(),*q);}
+            }
             let mut info = json!({"rate_s":scalar(quantity),"exact":quantity.to_string(),"consumers_s":consumers});
             if !suppliers.is_empty() {
                 info["internal_supply_s"] = json!(suppliers);
@@ -277,6 +286,7 @@ impl Ledger {
                 let total = whole(n) * whole(capacity);
                 info["belt_capacity"] = json!(capacity);
                 info["minimum_belts"] = json!(n);
+                info["minimum_lanes"]=json!(rounded_up(&(quantity*whole(2)/whole(capacity))));
                 info["utilization"] = json!(scalar(&(quantity / &total)));
                 info["free_s"] = json!(scalar(&(total - quantity)));
             }
@@ -287,7 +297,7 @@ impl Ledger {
     pub fn summary(&self, job: &Job, site: &str) -> Value {
         let db = job.rules();
         let mut operations = Map::new();
-        let mut minimum = 0u64;
+        let mut minimum = self.nodes.items.iter().map(|v|u64::from(v.count)).sum::<u64>();
         for (name, (op, n)) in &self.operations {
             let recipe = &db.recipes[name];
             let capacity = op.capacity(db, job.towers);
@@ -313,18 +323,28 @@ impl Ledger {
             }
             operations.insert(name.clone(), detail);
         }
-        json!({"game":job.game,"version":db.version,"surface":site,"levels":job.levels,"quality":job.quality,"modules":job.modules,
+        let mut summary=json!({"game":job.game,"version":db.version,"surface":site,"levels":job.levels,"quality":job.quality,"modules":job.modules,
             "towers":job.towers,"beacons":job.beacons,"machine_modules":job.machine_modules,"fill_machine_slots":job.fill_machine_slots,"alternatives":job.recipes,
             "targets":floats(&self.targets),"inputs":floats(&self.inputs),
             "materials":self.materials(job),"startup_blocked":self.blocked(self.inputs.keys().cloned().collect()),
-            "surplus_s":floats(&self.surplus),"minimum_machines":minimum,"operations":operations})
+            "surplus_s":floats(&self.surplus),"minimum_machines":minimum,"operations":operations});
+        if !self.nodes.items.is_empty(){
+            summary["nodes"]=json!(self.nodes.items);
+            let cargo=super::nodes::shipments(&self.nodes.items);
+            if !cargo.is_empty(){summary["orbital_exports_s"]=json!(cargo)}
+            if let Some(power)=&self.nodes.power {
+                summary["power"]=json!(power);
+                summary["targets"]["electricity"]=json!(power.target_mw);
+            }
+        }
+        summary
     }
 
     /// A 3×3 beacon reaches at most twelve non-overlapping recipient pads.
     /// A direct inserter can satisfy one output role and one input role.
     pub fn lower_bound(&self, job: &Job) -> Answer<Value> {
         let db = job.rules();
-        let mut production = Q::zero();
+        let mut production = whole(self.nodes.footprint());
         let mut per_recipe = Map::new();
         for (name, (op, rate)) in &self.operations {
             let size = db.machines[&op.machine].size as usize;
@@ -370,11 +390,9 @@ impl Ledger {
             per_recipe.insert(name.clone(), json!({"area":scalar(&area),"beacons":towers}));
             production += area;
         }
-        let sources = self
-            .inputs
-            .iter()
-            .map(|(k, q)| ports(db, job.belts.input, k, q))
-            .sum::<u64>();
+        let sources=self.inputs.iter().map(|(k,q)|{
+            if db.is_fluid(k){2}else{rounded_up(&(q*whole(2)/crate::linear::decimal(job.belts.input.rate(db,k))))}
+        }).sum::<u64>().div_ceil(2);
         let mut sinks = 0;
         let mut solids = 0;
         for (k, q) in self.outlets() {

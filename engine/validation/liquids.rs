@@ -212,8 +212,13 @@ pub(super) fn bind(
             {
                 return Err("泵的管网信号与液体不符".into());
             }
-            result.push(json!({"pump":pump.center(),"tank":t.center(),"sensor":"pipe","direction":d*4,
-                "fluid":material,"threshold":threshold,"mode":"overflow","pump_quality":pump.attrs["quality"].as_str().unwrap_or("normal")}));
+            let mut rule = json!({"pump":pump.center(),"tank":t.center(),"sensor":"pipe","direction":d*4,
+                "fluid":material,"threshold":threshold,"mode":"overflow","pump_quality":pump.attrs["quality"].as_str().unwrap_or("normal")});
+            if let Some(machine) = b.get(outer.step(flow, 1))
+                .filter(|e| e.attrs["control_behavior"]["set_recipe"] == true) {
+                rule["receiver"] = json!({"name":machine.name,"position":machine.center()});
+            }
+            result.push(rule);
             continue;
         }
         for q in sockets(t.pos, t.d) {
@@ -267,6 +272,7 @@ pub(super) fn verify(spec: &Value, measured: &Value, seconds: u64) -> Result<()>
             None => 1.,
         };
         if !super::equivalent(&r["rule"], rule)
+            || rule["receiver"].is_object() && r["connected"] != true
             || r["ticks"] != ticks
             || working > ticks
             || low < 0.

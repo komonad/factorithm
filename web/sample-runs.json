@@ -204,138 +204,87 @@
   },
   "circuits-normal": {
     "config_sha256": "615f40b1da1243104cfd3fd9d1b6ab1b0f7aa219ff73a755669f2ffd32291084",
-    "blueprint_sha256": "db6166dab2718a02526288ce37bbe30d4bcf6227e7c2c2cf30f89b04761aa73c",
-    "construction_sha256": "0111f64f0378c6f1674da60ea682f041db78e568f96431ff53c2a3c8663bb70f",
+    "blueprint_sha256": "7ce9acef72080bc7b6449fb9fc8da005fea8c0127b4005014769215fdb272935",
+    "construction_sha256": "a507c28ca4c241997cd26dbb4af5d62ad83e292a6a81e341a9268e443a80a10f",
     "search": {
       "trial": 1,
-      "rounds": 24,
+      "rounds": 46,
       "attempts": 4,
       "solved": 4,
       "replay": {
         "design": {
-          "choices": [
-            [
-              "advanced-circuit",
-              "feed_mode",
-              "forward"
-            ]
-          ],
           "shared": true
         },
         "floor": {
           "assignment": {
             "free": false,
             "original": [
-              87,
-              42
+              78,
+              48
             ],
             "size": [
-              84,
-              42
+              77,
+              48
             ],
             "sites": [
               [
-                2,
-                3,
-                74,
-                22
-              ],
-              [
                 3,
                 0,
-                67,
-                0
-              ],
-              [
-                4,
-                0,
-                59,
-                0
-              ],
-              [
-                5,
-                0,
-                78,
-                2
-              ],
-              [
-                6,
-                0,
-                50,
-                2
-              ],
-              [
-                7,
-                0,
-                43,
-                2
+                23,
+                3
               ],
               [
                 8,
                 0,
-                64,
-                23
+                40,
+                3
               ],
               [
-                9,
-                0,
-                27,
-                34
-              ],
-              [
-                10,
-                0,
-                20,
-                11
+                14,
+                1,
+                53,
+                15
               ],
               [
                 16,
-                0,
-                40,
-                22
+                4,
+                66,
+                15
               ],
               [
-                20,
-                232,
-                33,
-                1
+                19,
+                0,
+                2,
+                4
               ],
               [
-                24,
-                0,
-                23,
-                0
-              ],
-              [
-                25,
-                0,
-                52,
-                22
+                21,
+                5,
+                69,
+                4
               ],
               [
                 27,
                 0,
-                14,
-                33
+                2,
+                37
               ]
             ]
           },
           "crop": [
-            4,
             3,
-            5,
-            3
+            0,
+            6,
+            0
           ],
-          "variant": 0,
+          "variant": 1,
           "resolved": true
         },
-        "allocation": {
-          "inventory_contacts": true
-        },
+        "allocation": {},
         "attempts": 1,
-        "keep": 1,
-        "service_allocation": {}
-      }
+        "keep": 1
+      },
+      "restored": true
     }
   },
   "circuits-normal-depth": {
@@ -435,11 +384,11 @@
   },
   "early-trio": {
     "config_sha256": "f5b9aa7c3b4e17be01ac172ebe4be6e12fefa18f72275da797ffe8139330617e",
-    "blueprint_sha256": "4b8b595a64b5a786fa407c03956ecde1327ddbf0ca1d2f6c750ad91b2d1c4e44",
-    "construction_sha256": "5e609038fa0d73959eb9ada84c9bd377b5c0582b30a1187fc4d17c3cc2096f93",
+    "blueprint_sha256": "d58882419b27f6cd774b81753eb5f0e834d005788371edd0b7a8905bee85c7ad",
+    "construction_sha256": "64129687d48ced67ba0551a541e004180cdc75ee998c0ea2ace2700b2e3c49f5",
     "search": {
-      "trial": 0,
-      "rounds": 3,
+      "trial": 3,
+      "rounds": 117,
       "attempts": 8,
       "solved": 8,
       "replay": {
@@ -463,7 +412,7 @@
               ],
               "side": false,
               "offset": 0,
-              "lanes": 0,
+              "lanes": 1,
               "pads": [],
               "weave": false,
               "contacts": [
@@ -546,63 +495,63 @@
               0
             ],
             "size": [
-              57,
+              56,
               23
             ],
             "sites": [
               [
                 3,
                 0,
-                18,
-                12
+                17,
+                0
               ],
               [
                 4,
                 0,
-                23,
-                0
+                22,
+                11
               ],
               [
                 5,
-                0,
+                5,
                 18,
-                5
+                16
               ],
               [
                 6,
                 0,
-                3,
-                1
+                2,
+                16
               ],
               [
                 7,
-                233,
+                220,
                 13,
-                0
+                16
               ],
               [
                 8,
-                219,
-                8,
-                20
+                178,
+                15,
+                7
               ],
               [
                 9,
-                243,
-                9,
-                11
+                233,
+                8,
+                6
               ],
               [
                 10,
                 0,
-                3,
-                8
+                2,
+                0
               ],
               [
                 11,
-                216,
-                15,
-                9
+                3,
+                10,
+                2
               ]
             ]
           },
@@ -610,7 +559,7 @@
           "pickup_routes": 3,
           "residual": "optimize_all",
           "spatial_inputs": true,
-          "variant": 0,
+          "variant": 3,
           "resolved": true
         },
         "allocation": {
@@ -669,10 +618,86 @@
       }
     }
   },
+  "fulgora-orbit": {
+    "config_sha256": "1f249b4b07b1571706091c9c4b3a0109e1abf3d1aa8825e17fe27737b17cdbc7",
+    "blueprint_sha256": "a2dbf1121000de71452407875549d838c7be791fe9c178327d9ebcabfc86b69d",
+    "construction_sha256": "bfe5a8e61b8a87aa29fbe8ba03c97a6f5c10c5beaef825a93266c458df7839c5",
+    "search": {
+      "trial": 0,
+      "rounds": 108,
+      "attempts": 1,
+      "solved": 1,
+      "replay": {
+        "design": {
+          "align_receivers": true,
+          "buffers": false,
+          "bus_rows": 2,
+          "contiguous_rows": false,
+          "dense": false,
+          "device_towers": 1,
+          "individual": false,
+          "lane": 120,
+          "share_suppliers": true,
+          "shared": true,
+          "shared_bank": true,
+          "single_bank": false,
+          "sink_contacts": false,
+          "sink_population": 5,
+          "towers": 5,
+          "variable_pitch": true
+        },
+        "floor": {
+          "aisle": 4,
+          "align": false,
+          "align_rows": true,
+          "balance_stations": true,
+          "balanced_inputs": false,
+          "beacon_bands": true,
+          "border": 1,
+          "contour": true,
+          "dedicated_draws": false,
+          "feed_ends": true,
+          "flow_rows": true,
+          "free_drains": false,
+          "gap": 3,
+          "nest_stations": false,
+          "pack_columns": 1,
+          "packing_depth": 138,
+          "recovery_capacity": "continuous",
+          "recovery_contacts": "hybrid",
+          "recovery_lateral": true,
+          "recovery_links": "cascade",
+          "recovery_pack": true,
+          "recovery_share": true,
+          "recovery_storage": "silo",
+          "recovery_supply": "joint",
+          "redundant_feeds": false,
+          "repack_choice": 2,
+          "repack_pads": 4,
+          "rows": 5,
+          "seed": 894201626,
+          "sort_ports": true,
+          "spatial_inputs": false,
+          "squeeze": true,
+          "station_slack": 3,
+          "stitch": true,
+          "variant": 6,
+          "resolved": true
+        },
+        "allocation": {
+          "arrival_limit": 0
+        },
+        "attempts": 1,
+        "keep": 1,
+        "service_allocation": {}
+      },
+      "restored": true
+    }
+  },
   "fulgora-recovery-1": {
     "config_sha256": "4be6aacd8f657a4c41e807fd9009e8b1cdbea92a3d3a550286f1add97c5f37e4",
-    "blueprint_sha256": "a140522740bca89d978052459d2e1f0c6be28886a28cd35af53e8ebc22a1b0d8",
-    "construction_sha256": "49a0741744348618b881203a5c9e4aa428ba0f9ca6dbc12ea24b0424638301fb",
+    "blueprint_sha256": "eec685fa51ae9745ae1309bb401b7fc1add6b9aa33edf3f7a089880bff1d91af",
+    "construction_sha256": "1f859e35c464fe631ff3890e10f98c6807f27fe6cc262b34e28dec00c45746a5",
     "search": {
       "trial": 0,
       "rounds": 18,
@@ -711,7 +736,8 @@
         "allocation": {},
         "attempts": 1,
         "keep": 1
-      }
+      },
+      "restored": true
     }
   },
   "fulgora-scrap": {
@@ -1543,11 +1569,11 @@
   },
   "plates-six-45": {
     "config_sha256": "f1864fdf4353e17b5e090a5e23b0ced6d01b061a38c2ce880a16cb37b85b17e1",
-    "blueprint_sha256": "e5415dd147c4207a597cb3300551188fd6041ece17d005ac519e4c99938828ec",
-    "construction_sha256": "d4f856e75494e214cb7e69545b9f7953f96722c64118823e77e60de98b9a38a6",
+    "blueprint_sha256": "0fdefadfc273248223e125bf69096a0208dad52c6f37b41cd1e49ec466c0239b",
+    "construction_sha256": "56075170e90cf7a9a3953c876c78d5188929341d141b5fbbea22e12604bc6c82",
     "search": {
       "trial": 14,
-      "rounds": 54,
+      "rounds": 88,
       "attempts": 16,
       "solved": 10,
       "replay": {
@@ -1671,8 +1697,7 @@
         "attempts": 1,
         "keep": 1,
         "service_allocation": {}
-      },
-      "restored": true
+      }
     }
   },
   "platform-90": {
@@ -1742,8 +1767,8 @@
   },
   "rocket-90": {
     "config_sha256": "b11aa640d2e94d061d8ae8defd23ac6ecc335b9691bd0bb176940773d6b35cd2",
-    "blueprint_sha256": "ffc3899c55098d5a62ff7d9551a415cccbea7a1b39d6a87822d6f373fe2d2018",
-    "construction_sha256": "c8237f0ca8df4c6ddd314913e5dc9202aea2f508a6187f15c9c359a8e2445f95",
+    "blueprint_sha256": "38e20719b8167ece3b4dfc724daa3fd85bd83302ee8e6a864e39588d98432a48",
+    "construction_sha256": "47e7baa55af4909f37e133a265c97c65622427c3aaf7f3ec79b5505df5591b28",
     "search": {
       "trial": 0,
       "rounds": 150,
@@ -1789,7 +1814,8 @@
         "allocation": {},
         "attempts": 1,
         "keep": 1
-      }
+      },
+      "restored": true
     }
   },
   "rocket-supplies": {
@@ -3784,11 +3810,11 @@
   },
   "science-legendary": {
     "config_sha256": "f6b5dcfba9081030740ce77d4793dda328d84c388a4dd0bb9603b7d2928c29a7",
-    "blueprint_sha256": "449b54d1a2ea42100288923f2c3d94569e21503376d7471638a537f39348d537",
-    "construction_sha256": "095d3973a9900e7a66c82bf539aa521fd752459cbc34c4d40277f62b3d78d704",
+    "blueprint_sha256": "db79a5572c25b965eb37dd43f8fecc16ed57fc3c5b2a7baf63478e9e6dadde21",
+    "construction_sha256": "e1ae238a7049bc477af59824aa018a729604bad4e76741746039b65df9f3c934",
     "search": {
-      "trial": 1,
-      "rounds": 215,
+      "trial": 0,
+      "rounds": 72,
       "attempts": 3,
       "solved": 2,
       "replay": {
@@ -3843,6 +3869,49 @@
           "align": false,
           "anneal": 39560,
           "aspect": 2.99055560127858,
+          "assignment": {
+            "free": false,
+            "original": [
+              257,
+              59
+            ],
+            "size": [
+              257,
+              59
+            ],
+            "sites": [
+              [
+                13,
+                0,
+                194,
+                49
+              ],
+              [
+                14,
+                0,
+                225,
+                49
+              ],
+              [
+                20,
+                248,
+                181,
+                48
+              ],
+              [
+                21,
+                240,
+                172,
+                47
+              ],
+              [
+                24,
+                0,
+                182,
+                26
+              ]
+            ]
+          },
           "balance_ports": true,
           "bank_weight": 1,
           "border": 3,
@@ -3874,25 +3943,6 @@
           "locality": 0.67,
           "pivot": true,
           "rebalance": 0,
-          "refit": {
-            "moves": [
-              [
-                45,
-                13,
-                -14
-              ],
-              [
-                12,
-                9,
-                11
-              ],
-              [
-                10,
-                -17,
-                2
-              ]
-            ]
-          },
           "regional": true,
           "rematch": true,
           "repair": [],
@@ -3925,6 +3975,7 @@
           "express": 72,
           "extra_pairs": 16,
           "guard_capacity": true,
+          "inventory_contacts": true,
           "joint_power": true,
           "lattice": 0,
           "legalize": true,
@@ -12068,6 +12119,63 @@
         "attempts": 1,
         "keep": 1
       }
+    }
+  },
+  "vulcanus-orbit": {
+    "config_sha256": "383714810181cf96e49ff40dfc5092eabb3e5cfd549797f5246226bc68fa7e4a",
+    "blueprint_sha256": "44583f5c984b61a4e64f4fa58840f0f0d8ca68850926024a530da56ac2c25b28",
+    "construction_sha256": "fdbafb8065eb2d92adfc9fed3146005a51c35f2414a1d5e641a3336abc6c432f",
+    "search": {
+      "trial": 0,
+      "rounds": 60,
+      "attempts": 1,
+      "solved": 1,
+      "replay": {
+        "design": {
+          "align_receivers": true,
+          "buffers": true,
+          "buried_feeds": true,
+          "dense": true,
+          "device_towers": 1,
+          "individual": false,
+          "lane": 120,
+          "mixed_inlets": false,
+          "reserve": 0.11111111111111116,
+          "share_suppliers": true,
+          "shared": true,
+          "shared_bank": true,
+          "sink_contacts": true,
+          "sink_population": 6,
+          "towers": 9
+        },
+        "floor": {
+          "aisle": 5,
+          "align": true,
+          "align_rows": true,
+          "border": 3,
+          "flow_rows": true,
+          "gap": 2,
+          "inlets": {
+            "calcite": 1,
+            "coal": 1,
+            "tungsten-ore": 3
+          },
+          "seed": 2055997089,
+          "squeeze": true,
+          "stitch": true,
+          "variant": 22,
+          "resolved": true
+        },
+        "allocation": {
+          "arrival_limit": 0,
+          "movable_inputs": false,
+          "source_turns": false
+        },
+        "attempts": 1,
+        "keep": 1,
+        "service_allocation": {}
+      },
+      "restored": true
     }
   }
 }

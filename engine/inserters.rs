@@ -8,10 +8,12 @@ use std::sync::OnceLock;
 mod allowed;
 mod commission;
 mod grades;
+mod inventory;
+pub(crate) use inventory::{inventory_pickups, Pickup};
 pub(crate) use grades::size_short;
 mod long;
 mod spacing;
-pub(crate) use spacing::{adjacent, before_power, parallel, space};
+pub(crate) use spacing::{adjacent, bank, before_power, parallel, space};
 mod supply;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use allowed::capacities;
@@ -19,7 +21,7 @@ pub(crate) use allowed::{allowed, hand_capacity, stack_height, Allowed};
 pub(crate) use commission::fit;
 pub(crate) use commission::stagger;
 pub(crate) use long::shorten;
-pub(crate) use supply::{belt, dispatch, output, pickup, speed, stacked, supply, tiers};
+pub(crate) use supply::{belt, with_tiers, dispatch, output, pickup, speed, stacked, supply, tiers};
 
 pub(crate) const LONG: &str = "long-handed-inserter";
 
@@ -30,7 +32,9 @@ pub(crate) fn accepts(arm: &crate::board::Entity, item: &str) -> bool {
 
 pub(crate) fn permits(arm: &crate::board::Entity, item: &str) -> bool {
     let attrs = &arm.attrs;
-    if attrs["use_filters"] == true {
+    // Circuit-driven arms replace the manual list on every tick. A
+    // board-independent test can only enforce the static filter bank.
+    if attrs["use_filters"] == true && attrs["control_behavior"]["circuit_set_filters"] != true {
         let Some(proto)=crate::catalog::data().inserters.get(&arm.name) else {return false};
         let found=attrs["filters"].as_array().into_iter().flatten().any(|rule| {
             let slot=rule["index"].as_u64().unwrap_or(1) as usize;

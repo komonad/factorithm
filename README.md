@@ -26,95 +26,43 @@
 
 ## 蓝图示例
 
-点击图片可以放大查看，在网页中打开对应示例可以追踪物料、修改配置并重新求解。尺寸不含测试接口。
+[打开示例库](https://factorithm.pages.dev/?gallery=all)。选择游戏阶段后，可以查看厂内物流、修改设备和产量、重新求解。每份测试蓝图的交付记录只对应那份交换串。
+
+| 阶段 | 在线预览 | 每分钟交付 | 建造条件与接口 | 文件 |
+| --- | --- | --- | --- | --- |
+| 新地星六瓶 | [钢炉炼铁](https://factorithm.pages.dev/?example=iron-smelting) | 3,600 铁板 | 普通钢炉，单层红带进矿，双带出铁 | [配置](examples/iron-smelting.json) · [蓝图串](docs/examples/iron-smelting.txt) |
+| 新地星六瓶 | [红绿灰瓶](https://factorithm.pages.dev/?example=early-trio) | 各 90 瓶 | 二级组装机，机械臂运量 0 级 | [配置](examples/early-trio.json) · [蓝图串](docs/examples/early-trio.txt) |
+| 新地星六瓶 | [板材六色](https://factorithm.pages.dev/?example=plates-six-45) | 各 45 瓶 | 厂内炼油和裂解，黄带进出 | [配置](examples/plates-six-45.json) · [蓝图串](docs/examples/plates-six-45.txt) |
+| 火箭 | [火箭三件套](https://factorithm.pages.dev/?example=rocket-90) | 各 90 件 | 小电杆、黄带，只有处理器使用产能插件 | [配置](examples/rocket-90.json) · [蓝图串](docs/examples/rocket-90.txt) |
+| 三颗星 | [祝融星冶金科技](https://factorithm.pages.dev/?example=metallurgy) | 600 瓶 | 普通品质铸造厂，厂内制碳 | [配置](examples/metallurgy.json) · [蓝图串](docs/examples/metallurgy.txt) |
+| 三颗星 | [雷神星电磁科技](https://factorithm.pages.dev/?example=fulgora-recovery-1) | 120 瓶 | 废料回收增产 1 级，四条单层红带进料 | [配置](examples/fulgora-recovery-1.json) · [蓝图串](docs/examples/fulgora-recovery-1.txt) |
+| 玄冥 | [红板与蓝板联产](https://factorithm.pages.dev/?example=circuits-normal) | 红板 1,440，蓝板 720 | 原油和熔融金属进厂，低温工厂处理化工原料 | [配置](examples/circuits-normal.json) · [蓝图串](docs/examples/circuits-normal.txt) |
+| 传说 | [火箭零件原料](https://factorithm.pages.dev/?example=rocket-supplies) | 各 14,400 件 | 三条堆叠绿带分别出货 | [配置](examples/rocket-supplies.json) · [蓝图串](docs/examples/rocket-supplies.txt) |
+| 传说 | [六色科技](https://factorithm.pages.dev/?example=science-legendary) | 各 14,400 瓶 | 六个出口，接口宽度上限 59 格 | [配置](examples/science-legendary.json) · [蓝图串](docs/examples/science-legendary.txt) |
+| 传说 | [冶金科技包发射](https://factorithm.pages.dev/?example=vulcanus-orbit) | 14,400 瓶 | 钨矿、硫酸、方解石、煤和岩浆，六座井发射 | [配置](examples/vulcanus-orbit.json) · [测试蓝图串](docs/examples/vulcanus-orbit.txt) |
+| 传说 | [电磁科技包发射](https://factorithm.pages.dev/?example=fulgora-orbit) | 14,400 瓶 | 废料和重油，分拣库存控制进料，五座井发射 | [配置](examples/fulgora-orbit.json) · [测试蓝图串](docs/examples/fulgora-orbit.txt) |
+
+### 红绿灰瓶
+
+[![红绿灰瓶联产，53 × 23 格](docs/examples/early-trio.png)](docs/examples/early-trio.png)
+
+铁板、铜板、钢材、石砖和煤从同一侧进入。三种科技包各交付 90 个/分。图中尺寸按进深 × 接口宽度计，外侧测试接口单独标出。
+
+### 雷神星电磁科技
+
+[![电磁科技包，60 × 45 格](docs/examples/fulgora-recovery-1.png)](docs/examples/fulgora-recovery-1.png)
+
+普通品质设备和二级插件，机械臂运量 5 级。外供废料和重油，目标为每分钟 120 个电磁科技包。
 
 ### 六色科技
 
-[![六色科技包联产，260 × 56 格](docs/examples/science-legendary.png)](docs/examples/science-legendary.png)
+[![六色科技包联产，255 × 59 格](docs/examples/science-legendary.png)](docs/examples/science-legendary.png)
 
-**260 × 56**　煤、石矿、原油、水、熔融铁和熔融铜进厂，经过 38 道工序，六种科技包各产出 14,400 个/分。游戏内预热 1,800 秒后连续取货 600 秒，六个出口各交付 144,000 个。
+煤、石矿、原油、水、熔融铁和熔融铜进厂，经过 38 道工序，六种科技包各产出 14,400 个/分。在游戏内预热 1,800 秒后连续取货 600 秒，六个出口各交付 144,000 个。
 
-[在线查看](https://factorithm.pages.dev/?example=science-legendary) · [蓝图串](docs/examples/science-legendary.txt) · [配置](examples/science-legendary.json) · [进深限制为 222 格](https://factorithm.pages.dev/?example=science-75-legendary) · [普通变电站方案 216 × 73](https://factorithm.pages.dev/?example=science-75)
+### 轨道交付
 
-### 板材六色 · 45 SPM
-
-[![二级组装机与黄带接口，104 × 74 格](docs/examples/plates-six-45.png)](docs/examples/plates-six-45.png)
-
-**104 × 74**　输入铁板、铜板、钢材、石矿、石砖、煤、原油和水。使用二级组装机、运量加成 2 级和单层传送带，黄带进出。预热 30 分钟后，每 4 秒各取 3 瓶，一小时六种科技包各交付 2,700 瓶。
-
-[在线查看](https://factorithm.pages.dev/?example=plates-six-45) · [蓝图串](docs/examples/plates-six-45.txt) · [配置](examples/plates-six-45.json) · [红绿灰瓶 90 SPM](https://factorithm.pages.dev/?example=early-trio)
-
-### 红绿瓶 · 150 SPM
-
-[![红绿科技包联产，62 × 21 格](docs/examples/early-pair-order.png)](docs/examples/early-pair-order.png)
-
-**简化布局 · 62 × 21**　两条黄带送铁板，一条黄带送铜板。齿轮和铜板共用一条带，供上排生产红瓶。中排直插生产黄带和机械臂，从两端供应下排的绿瓶组装机。两种成品各走一条直带。全厂只有一对地下带，位于铜板入口。
-
-**面积优先 · 64 × 19**　绿瓶组装机从近侧车道取机械臂，向远侧车道放绿瓶。出口用分流器筛出绿瓶。共带节省 56 格传送带，沿线多用 6 对地下带。两张图均每 4 秒各取 10 瓶，10 分钟内各交付 1,500 瓶。
-
-[简化布局](https://factorithm.pages.dev/?example=early-pair-order) · [蓝图串](docs/examples/early-pair-order.txt) · [配置](examples/early-pair-order.json)　｜　[共带进出](https://factorithm.pages.dev/?example=early-pair) · [蓝图串](docs/examples/early-pair.txt) · [配置](examples/early-pair.json)
-
-### 双车道长排
-
-[![28 台蓝瓶组装机共用一条双车道成品带](docs/examples/science-lines.png)](docs/examples/science-lines.png)
-
-在 222 × 71 格的布局中，28 台蓝瓶组装机连成一排。原料从两端进入，前 14 台在中点把产品侧装到另一条车道，后 14 台继续向同一条带出料。与[面积优先的方案](https://factorithm.pages.dev/?example=science-75-legendary)相比，最长塔排从 24 座增至 26 座，传送带多用 37 格，管道少用 133 格。
-
-[在线查看](https://factorithm.pages.dev/?example=science-lines) · [蓝图串](docs/examples/science-lines.txt) · [配置](examples/science-lines.json)
-
-### 同一座六色工厂，三种场地
-
-[![相同比例的六色工厂，依次为限进深、限接口宽度和同时限制两边](docs/examples/science-sites.png)](docs/examples/science-sites.png)
-
-三张图使用同一套原料、设备和增产科技，种子都是 49。从左到右分别对应三种场地。
-
-- [132 × 125](https://factorithm.pages.dev/?example=science-legendary-depth)　进深最多 150 格。只需 5 台分流器，管带总长 10,515 格。[蓝图串](docs/examples/science-legendary-depth.txt) · [配置](examples/science-legendary-depth.json)
-- [155 × 102](https://factorithm.pages.dev/?example=science-legendary-width)　接口最多 122 格。34 台蓝瓶组装机连排。管带总长 8,423 格。[蓝图串](docs/examples/science-legendary-width.txt) · [配置](examples/science-legendary-width.json)
-- [147 × 114](https://factorithm.pages.dev/?example=science-legendary-box)　前两张都放不进 150 × 122 的地块。两边一起限制时，蓝瓶分成两排，每排 17 台。管带总长 8,551 格。[蓝图串](docs/examples/science-legendary-box.txt) · [配置](examples/science-legendary-box.json)
-
-预热 30 分钟后，三座工厂在 10 分钟内都交足了每种 144,000 个科技包。[实测条件和版本记录](docs/measurement.md#混带取料与场地限制)
-
-### 三色电路
-
-[![绿板、红板和蓝板联产，90 × 23 格](docs/examples/circuit-bus.png)](docs/examples/circuit-bus.png)
-
-**90 × 23**　输入铁板、铜板、塑料和硫酸。绿板和红板同时供应厂内下游和外部出口，每分钟可取走 4,800 块绿板、1,200 块红板和 600 块蓝板。
-
-进深只给 38 格时，[25 × 85 的方案](https://factorithm.pages.dev/?example=circuit-bus-depth)将产线沿接口一侧展开。主体占地从 2,070 格增加到 2,125 格，厂内传送带从 645 格增加到 791 格。
-
-[在线查看](https://factorithm.pages.dev/?example=circuit-bus) · [蓝图串](docs/examples/circuit-bus.txt) · [横排配置](examples/circuit-bus.json) · [横纵混排配置](examples/circuit-bus-depth.json)
-
-### 集成电路与处理器
-
-[![铸造、炼油与电路联产，81 × 42 格](docs/examples/circuits-normal.png)](docs/examples/circuits-normal.png)
-
-**81 × 42**　从原油、熔融铁和熔融铜起步，塑料、硫与硫酸在厂内生产。预热 16 分钟后，每秒取 24 块集成电路和 12 块处理器，一小时分别交付 86,400 和 43,200 块。
-
-[在线查看](https://factorithm.pages.dev/?example=circuits-normal) · [蓝图串](docs/examples/circuits-normal.txt) · [配置](examples/circuits-normal.json) · [限进深方案](https://factorithm.pages.dev/?example=circuits-normal-depth)
-
-### 雷神星电磁科技 · 120 SPM
-
-[![电磁科技包四带进料，60 × 45 格](docs/examples/fulgora-recovery-1.png)](docs/examples/fulgora-recovery-1.png)
-
-废料和重油进厂，黄带输出科技包。三种方案都使用普通品质设备、二级插件和 5 级机械臂运量加成。预热 30 分钟后，每秒取 2 瓶，一小时交付 7,200 瓶。
-
-| 回收增产 | 方案 | 废料入口 | 主体尺寸 | 文件 |
-| --- | --- | --- | --- | --- |
-| 0 级 | [登陆后启动](https://factorithm.pages.dev/?example=fulgora-arrival) | 5 条红带 | 57 × 49 | [布局](docs/examples/fulgora-arrival.png) · [蓝图串](docs/examples/fulgora-arrival.txt) · [配置](examples/fulgora-arrival.json) |
-| 1 级 | [面积优先](https://factorithm.pages.dev/?example=fulgora-recovery-1) | 4 条红带 | 60 × 45 | [布局](docs/examples/fulgora-recovery-1.png) · [蓝图串](docs/examples/fulgora-recovery-1.txt) · [配置](examples/fulgora-recovery-1.json) |
-| 1 级 | [机内分料](https://factorithm.pages.dev/?example=fulgora-sorting) | 4 条红带 | 63 × 51 | [布局](docs/examples/fulgora-sorting.png) · [蓝图串](docs/examples/fulgora-sorting.txt) · [配置](examples/fulgora-sorting.json) |
-
-[传说设备与余料再制造](https://factorithm.pages.dev/?example=fulgora-scrap) · [回收机的出料与取货记录](docs/measurement.md#电磁科技包的出料与取货)
-
-### 玄冥星低温科技
-
-[![玄冥星的热管、供热塔和氟酮循环，143 × 67 格](docs/examples/cryogenic.png)](docs/examples/cryogenic.png)
-
-**143 × 67**　每分钟生产 28,800 个低温科技包。供热塔用预装的固体燃料启动，升温后由厂内补充燃料，冷却后的氟酮循环使用。
-
-[在线查看](https://factorithm.pages.dev/?example=cryogenic) · [蓝图串](docs/examples/cryogenic.txt) · [配置](examples/cryogenic.json)
-
-[更多示例](examples/README.md) · [双列石炉](https://factorithm.pages.dev/?example=stone-smelting-depth) · [纵排铜线直插](https://factorithm.pages.dev/?example=green-circuits-depth) · [红绿科技](https://factorithm.pages.dev/?example=science-pair) · [原油与熔融金属制电路](https://factorithm.pages.dev/?example=circuits-normal-depth) · [火箭原料](https://factorithm.pages.dev/?example=rocket-supplies) · [废料制电磁科技包](https://factorithm.pages.dev/?example=fulgora-scrap)
+[雷神星电磁科技包](docs/examples/fulgora-orbit.png)与[祝融星冶金科技包](docs/examples/vulcanus-orbit.png)在厂内制造火箭组件并装货。两张图的目标各为 14,400 瓶/分，接口与发射设置见[图内供需与发电](docs/web.md#图内供需与发电)。
 
 ## 支持范围
 
@@ -133,7 +81,8 @@
 - [x] 在导入的蓝图中框选独立的地面带和管道，比较和撤销重新布线的结果
 - [ ] 在任意选区内联动重排生产建筑、机械臂与物流网络
 - [ ] 通用催化循环、从铀矿石开始的联产分拣与自动保种
-- [ ] 用货运车厢或火箭发射井组织多端口混料、分拣和缓存
+- [x] 以火箭发射井作分拣库存，按库存控制废料进料
+- [x] 用静止货运车厢合并回收产物，按物品设置可用货格（实验）
 
 ### 设备与控制
 
@@ -148,7 +97,8 @@
 - [x] 在已有平台上生产太空科技包和推进剂，估算星块粉碎产出
 - [x] [草星农业科技包](docs/gleba.md)末段生产、果实到科技包的物料规划，以及停取和新鲜度实验
 - [ ] 厂内逐批追踪新鲜度、处理变质产物和断供恢复
-- [ ] 铁路、物流机器人配送、火箭装卸和调度的实体布局
+- [x] 图内采矿、抽水、科研与净供电，火箭部件生产、装货和发射
+- [ ] 铁路、物流机器人配送和轨道卸货调度的实体布局
 - [ ] 完整飞船设计，包括船体、星块收集器、推进器、供能与航线补给
 
 游戏实测记录包括[钢炉带宽](docs/measurement.md#钢炉带宽实测)、[六色科技](docs/measurement.md#六色工厂的求解与取货)、[废料回收](docs/measurement.md#废料回收整厂验收)、[行星与平台](docs/measurement.md#原生地表验收)及[流体交付](docs/measurement.md#流体交付量的测量)。

@@ -27,14 +27,12 @@ struct Outlet<'a> {
     volume:f64,
 }
 
-fn discover<'a>(job:&'a Job, site:&str, fluid:&str) -> Option<Outlet<'a>> {
+fn outlets<'a>(job:&'a Job, site:&str, fluid:&str) -> Vec<Outlet<'a>> {
     let db=job.rules();
     let mut options=Vec::new();
     for (recipe,r) in &db.recipes {
-        if !r.inputs.iter().any(|(k,_)| !db.is_fluid(k)) ||
-            !r.inputs.iter().any(|(k,_)|k==fluid) {
-            continue;
-        }
+        let Some(&(_, volume)) = r.inputs.iter().find(|(k,_)| k == fluid) else { continue };
+        if !r.inputs.iter().any(|(k,_)| !db.is_fluid(k)) { continue; }
         let choices=db.options(r,Some(site));
         if !db.exclusion(r,Some(site),false,&choices).is_empty(){continue;}
         for machine in choices {
@@ -49,18 +47,25 @@ fn discover<'a>(job:&'a Job, site:&str, fluid:&str) -> Option<Outlet<'a>> {
             }) else {continue;};
             let Ok(ports)=crate::geometry::fluid_sockets(machine,recipe,N) else {continue;};
             for p in ports.iter().filter(|p|p.inlet && p.primary && p.direction==N && p.fluid==fluid && p.dy== -2){
-                let volume=r.inputs.iter().find(|(k,_)|k==fluid)?.1;
                 options.push(Outlet{primary:recipe.as_str(),dry,machine,dx:p.dx,volume});
             }
         }
     }
-    options.into_iter().min_by_key(|o|(o.dx.abs(),std::cmp::Reverse(o.volume as u32),o.machine,o.primary))
+    options
+}
+
+fn discover<'a>(job:&'a Job, site:&str, fluid:&str) -> Option<Outlet<'a>> {
+    outlets(job,site,fluid).into_iter().min_by_key(|o|(o.dx.abs(),std::cmp::Reverse(o.volume as u32),o.machine,o.primary))
 }
 
 /// The pump touches the input socket. The side tile stays available to the
 /// pipe router even if a different recipe temporarily closes the socket.
 pub(crate) fn install(b:&mut Board,job:&Job,site:&str,fluid:&str,level:u8,at:P,side:i32)->Answer<P>{
     let outlet=discover(job,site,fluid).ok_or_else(||format!("{fluid} 缺少可切换的配方与取液口"))?;
+    mount(b,job,fluid,level,at,side,&outlet)
+}
+
+fn mount(b:&mut Board,job:&Job,fluid:&str,level:u8,at:P,side:i32,outlet:&Outlet<'_>)->Answer<P>{
     let control=at+P(2*side,0);
     controller(b,outlet.machine,at,control,[outlet.primary,outlet.dry])?;
     let socket=at+P(outlet.dx,-2);
@@ -76,6 +81,24 @@ pub(crate) fn install(b:&mut Board,job:&Job,site:&str,fluid:&str,level:u8,at:P,s
         b.openings.insert(at+P(s.dx,s.dy),s.fluid);
     }
     Ok(q)
+}
+
+pub(crate) fn orientations(job:&Job,site:&str,fluid:&str,level:u8,rate:f64)->Answer<Vec<Board>> {
+    let mut layouts=Vec::new();
+    let mut seen=std::collections::BTreeSet::new();
+    for outlet in outlets(job,site,fluid) {
+        if rate>(outlet.volume*10.).min(240.)+EPS {continue}
+        if !seen.insert((outlet.machine,outlet.dx)) {continue}
+        for side in [-1,1] {
+            let mut local=Board::default();
+            mount(&mut local,job,fluid,level,P(0,0),side,&outlet)?;
+            for _ in 0..4 {
+                layouts.push(local.clone());
+                local.rotate_cw();
+            }
+        }
+    }
+    Ok(layouts)
 }
 
 pub(super) fn sinks(job:&Job,plan:&Plan)->Answer<Vec<Block>> {

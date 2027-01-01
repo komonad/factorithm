@@ -65,7 +65,7 @@ pub(crate) fn preview(b: &Board, lo: P, hi: P) -> Vec<[i32; 3]> {
     spans(b, lo, hi)
         .into_iter()
         .enumerate()
-        .filter_map(|(i, (a, z))| (a < z).then_some([i as i32, a - lo.0, z - lo.0]))
+        .filter_map(|(i, (a, z))| (a < z).then(||[i as i32, a - lo.0, z - lo.0]))
         .collect()
 }
 
@@ -76,15 +76,61 @@ pub(crate) fn equipment_gaps(b: &Board, lo: P, hi: P, planned: &[P]) -> i64 {
     open_rows(b,lo,hi,planned).iter().map(|&[_,a,z]|i64::from(z-a)).sum()
 }
 
+/// Count odd squares of work space left inside the equipment outline.
+/// The side of the largest empty square ending on each tile counts every
+/// smaller one at the same corner. Thin aisles contribute no nested pads.
+pub(crate) fn gap_profile(rows:&[[i32;3]],lo:P,hi:P)->(i64,i64,i32) {
+    if rows.is_empty(){return (0,0,0);}
+    let mut depths=vec![0;(hi.0-lo.0).max(0)as usize+1];
+    let mut prev=lo.1-2;
+    let mut edge=0;
+    let mut count=0i64;
+    let mut depth=0i64;
+    let mut widest=0;
+    let mut diagonal=0;
+    for &[y,start,end] in rows {
+        let a=(start-lo.0)as usize;
+        let z=(end-lo.0)as usize;
+        if y!=prev {
+            if y>prev+1{depths.fill(0);} else {depths[edge+1..].fill(0);}
+            diagonal=0;
+            edge=0;
+        }
+        if a>edge {
+            diagonal=depths[a];
+            depths[edge+1..=a].fill(0);
+        }
+        for x in a+1..=z {
+            let top=depths[x];
+            let side=1+depths[x-1].min(diagonal).min(top);
+            depths[x]=side;
+            diagonal=top;
+            count+=1;
+            depth+=i64::from((side-1)/2);
+            widest=widest.max(side);
+        }
+        edge=z;
+        prev=y;
+    }
+    (count,depth,widest)
+}
+
 /// The same half-open spans drive the placement estimate and the final report.
 pub(crate) fn open_rows(b:&Board,lo:P,hi:P,planned:&[P])->Vec<[i32;3]> {
+    open(b,lo,hi,planned,false).0
+}
+
+pub(super) fn site_rows(b:&Board,lo:P,hi:P)->(Vec<[i32;3]>, i64) {
+    open(b,lo,hi,&[],true)
+}
+
+fn open(b:&Board,lo:P,hi:P,planned:&[P],sites_only:bool)->(Vec<[i32;3]>, i64) {
     let h = (hi.1 - lo.1).max(0);
     let mut body = vec![EMPTY; h as usize];
     let mut bands = vec![Vec::new(); h as usize];
-    let db = crate::catalog::data();
     let occupied = b.entities.iter().filter(|e| {
-        !e.external() && (e.name == crate::board::BEACON
-            || db.machines.contains_key(&e.name)
+        !e.external() && (!sites_only || e.production_site()) && (e.name == crate::board::BEACON
+            || e.production_site()
             || e.name.ends_with("inserter")
             || e.name.ends_with("-chest")
             || e.name == "storage-tank")
@@ -103,10 +149,25 @@ pub(crate) fn open_rows(b:&Board,lo:P,hi:P,planned:&[P])->Vec<[i32;3]> {
     }
     sweep(&mut body);
     let mut gaps = Vec::new();
+    let mut placements = 0i64;
     for (y, ((mut x, end), line)) in body.into_iter().zip(&mut bands).enumerate() {
-        if x >= end { continue; }
         let y = y as i32 + lo.1;
+        if !sites_only && x >= end { continue; }
         line.sort_unstable();
+        // A 3×3 footprint has one possible centre per tile outside the
+        // expanded production rectangles. The full envelope also includes
+        // recesses which touch an edge of the production hull.
+        if sites_only && y > lo.1 && y < hi.1 - 1 {
+            let mut start = lo.0 + 1;
+            let last = hi.0 - 1;
+            for &(a, z) in line.iter() {
+                if start >= last { break; }
+                placements += i64::from((a.min(last) - start).max(0));
+                start = start.max(z);
+            }
+            placements += i64::from((last - start).max(0));
+        }
+        if x >= end { continue; }
         for &(a, z) in line.iter() {
             if x >= end { break; }
             if a > x { gaps.push([y, x, a.min(end)]); }
@@ -114,7 +175,7 @@ pub(crate) fn open_rows(b:&Board,lo:P,hi:P,planned:&[P])->Vec<[i32;3]> {
         }
         if end > x { gaps.push([y, x, end]); }
     }
-    gaps
+    (gaps, placements)
 }
 
 /// Marginal area for inserting one surface tile at each grid position.
@@ -211,6 +272,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn gap_profile_counts_each_possible_workshop_once() {
+        let lo=P(-5,3);
+        let hi=lo+P(4,3);
+        for mask in 0..1u32<<12 {
+            let open=|p:P| mask&(1<<(p-lo).index(4))!=0;
+            let rows=crate::board::rect(lo,hi).filter(|&p|open(p)).map(|p|[p.1,p.0,p.0+1]).collect::<Vec<_>>();
+            let mut squares=[0i64;4];
+            for p in crate::board::rect(lo,hi) {
+                for side in 1..=3 {
+                    let end=p+P(side,side);
+                    if end.0<=hi.0 && end.1<=hi.1 && crate::board::rect(p,end).all(open){
+                        squares[side as usize]+=1;
+                    }
+                }
+            }
+            let side=squares.iter().rposition(|&v|v!=0).unwrap_or(0)as i32;
+            assert_eq!(gap_profile(&rows,lo,hi),(squares[1],squares[3],side),"{mask}");
+        }
+        let rows=(0..5).map(|y|[y,0,5]).collect::<Vec<_>>();
+        assert_eq!(gap_profile(&rows,P(0,0),P(5,5)),(25,10,5));
     }
 
     #[test]

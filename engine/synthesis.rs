@@ -12,7 +12,8 @@ use std::collections::BTreeSet;
 mod batch;
 mod branches;
 mod casting;
-pub(crate) use casting::stone_loop;
+mod spans;
+pub(crate) use casting::{stone_loop,repeatable_bays};
 mod clusters;
 mod contact;
 mod coupled;
@@ -29,6 +30,7 @@ pub(crate) mod parallel;
 mod plane;
 pub(crate) mod returns;
 mod rows;
+mod continuous;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use rows::oriented_machine;
 mod sharing;
@@ -37,7 +39,7 @@ mod upstream;
 
 pub(crate) use lower::resized;
 pub(crate) use lower::{
-    can_contact, line_groups, lower, orient_feeds, paired_rows, row_moves, unfed,
+    bank_sets, Estimate, can_contact, line_groups, lower, orient_feeds, paired_rows, row_moves, unfed,
 };
 
 pub(crate) fn composed(job:&crate::plan::Job)->bool{
@@ -61,6 +63,7 @@ struct Policy {
     compose: Option<(usize,usize)>,
     row_limit: Option<f64>,
     duplex: bool,
+    banks: Option<plane::banks::Choice>,
     allow_spur: bool,
     counter: bool,
     switches: bool,
@@ -79,6 +82,8 @@ struct Policy {
     bulk_outlets: usize,
     opposed: usize,
     pair_bus: bool,
+    pooled_buses: bool,
+    bus_rows: usize,
     facing_suppliers: bool,
     side_ports: bool,
     independent_feeds: bool,
@@ -205,6 +210,7 @@ pub(crate) struct Endpoint {
 
 #[derive(Default, Clone)]
 pub(crate) struct Graph {
+    pub mixed_inlets:bool,
     pub blocks: Vec<Block>,
     pub edges: Vec<(Endpoint, Endpoint)>,
     /// Consumers whose supplier is assigned after spatial placement.

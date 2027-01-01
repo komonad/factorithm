@@ -48,8 +48,8 @@ fn evaluate(job: &Job, plan: &Plan, prev: &Candidate, mut b: Board) -> Option<Ca
         return None;
     }
     if metrics["area"] == old["area"] && metrics["routing_tiles"] == old["routing_tiles"]
-        && (metrics["equipment_gaps"].as_i64(), metrics["manhattan_hull"].as_i64())
-            >= (old["equipment_gaps"].as_i64(), old["manhattan_hull"].as_i64())
+        && (metrics["route_gap_tiles"].as_i64(),metrics["equipment_gaps"].as_i64(), metrics["manhattan_hull"].as_i64())
+            >= (old["route_gap_tiles"].as_i64(),old["equipment_gaps"].as_i64(), old["manhattan_hull"].as_i64())
     {
         return None;
     }
@@ -61,7 +61,7 @@ fn evaluate(job: &Job, plan: &Plan, prev: &Candidate, mut b: Board) -> Option<Ca
         metrics["connected_supply"] = json!(fraction);
     }
     let proposal = Candidate { b, metrics, ..prev.clone() };
-    proposal.check(job, plan).ok()?;
+    proposal.check_step(prev, job, plan).ok()?;
     (crate::search::select_metrics(job, &[old, &proposal.metrics]).ok()? == Some(1))
         .then_some(proposal)
 }
@@ -118,7 +118,37 @@ fn repipe(job: &Job, plan: &Plan, prev: &Candidate, free: &Board) -> Option<Cand
     best
 }
 
-fn summary(m: &Value) -> Value {
+/// Power, construction links and the fluid tree can span different
+/// cuts. Release their contacts in the same translation and reconnect
+/// before committing any move.
+fn release(job: &Job, plan: &Plan, prev: &Candidate, free: &Board) -> Option<Candidate> {
+    let mut best = None;
+    let mut bare = free.clone();
+    let pipes = !bare.pipes.is_empty() && crate::pipeline::disconnect(&mut bare).is_some();
+    for reroute in [false, true] {
+        if reroute && !pipes { continue; }
+        let base = if reroute { &bare } else { free };
+        for axis in [Axis::X,Axis::Y] {
+            let Some(moved)=model::release(job,base,axis,3) else {continue;};
+            let (lo,hi)=moved.bounds();
+            let (start,end)=free.bounds();
+            if axis.along(hi-lo)>=axis.along(end-start) {continue;}
+            let routed=if reroute {
+                super::strips::connect(&moved,job,plan)
+            }else{
+                power::supply_moves(&moved,job,&plan.surface)
+            };
+            if let Some(b)=routed {
+                if let Some(c)=evaluate(job,plan,best.as_ref().unwrap_or(prev),b) {
+                    best=Some(c);
+                }
+            }
+        }
+    }
+    best
+}
+
+pub(crate) fn summary(m: &Value) -> Value {
     json!({"width":m["width"],"height":m["height"],"area":m["area"],
         "routing_tiles":m["routing_tiles"],"equipment_gaps":m["equipment_gaps"]})
 }
@@ -174,6 +204,22 @@ pub(crate) fn polish(job: &Job, plan: &Plan, result: &mut Candidate) {
             tested += 1;
             if let Some(next) = repipe(job, plan, result, &free) {
                 edits.push(json!({"fluid_paths":summary(&next.metrics)}));
+                *result = next;
+            }
+        }
+        if initial == edits.len() && (job.connected() || !free.wires.is_empty()) {
+            tested += 1;
+            if let Some(next) = release(job, plan, result, &free) {
+                edits.push(json!({"service_links":summary(&next.metrics)}));
+                *result = next;
+            }
+        }
+        if initial == edits.len() {
+            if let Some(next) = super::inlet::solve(job, plan, &free, |layout| {
+                tested += 1;
+                evaluate(job, plan, result, layout)
+            }) {
+                edits.push(json!({"inlet":summary(&next.metrics)}));
                 *result = next;
             }
         }

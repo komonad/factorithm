@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct Periods {
     pub links: usize,
     pub sites: usize,
+    pub supported: usize,
     pub centers: usize,
     pub longest: usize,
 }
@@ -22,9 +23,14 @@ impl Periods {
 pub(crate) fn periods(sites: &BTreeSet<P>) -> Periods {
     let mut report = Periods::default();
     if sites.len() < 3 {
+        if sites.len() == 2 {
+            let (a, b) = (sites.first().unwrap(), sites.last().unwrap());
+            report.supported = 2 * usize::from(a.0 == b.0 || a.1 == b.1);
+        }
         return report;
     }
     let mut reached = BTreeSet::new();
+    let mut pairs = BTreeSet::new();
     let mut centers = BTreeSet::new();
     for vertical in [false, true] {
         let mut rows = BTreeMap::<i32, Vec<i32>>::new();
@@ -33,7 +39,25 @@ pub(crate) fn periods(sites: &BTreeSet<P>) -> Periods {
             let P(x, y) = point(p);
             rows.entry(y).or_default().push(x);
         }
+        // A pair can repeat across parallel rows, or as consecutive
+        // copies on the same line. A single matching gap on a distant,
+        // unrelated axis is insufficient.
+        let mut spans = BTreeMap::new();
         for (y, row) in rows {
+            let mut gaps = BTreeMap::new();
+            for w in row.windows(2) {
+                let (a, z) = (w[0], w[1]);
+                if let Some(prev) = spans.insert((a, z), y) {
+                    for line in [prev, y] {
+                        pairs.extend([point(P(a, line)), point(P(z, line))]);
+                    }
+                }
+                if let Some(prev) = gaps.insert(z - a, a) {
+                    for start in [prev, a] {
+                        pairs.extend([point(P(start, y)), point(P(start + (z - a), y))]);
+                    }
+                }
+            }
             if row.len() < 3 {
                 continue;
             }
@@ -70,6 +94,7 @@ pub(crate) fn periods(sites: &BTreeSet<P>) -> Periods {
         }
     }
     report.sites = reached.len();
+    report.supported = reached.union(&pairs).count();
     report.centers = centers.len();
     report
 }
@@ -88,6 +113,7 @@ mod tests {
                 Periods {
                     links: 42,
                     sites: 7,
+                    supported: 7,
                     centers: 5,
                     longest: 7
                 }
@@ -114,8 +140,18 @@ mod tests {
     }
 
     #[test]
+    fn repeated_pairs_require_a_common_line_or_two_registered_ends() {
+        let support = |xs: [P; 4]| periods(&xs.into_iter().collect()).supported;
+        assert_eq!(support([P(0, 0), P(3, 0), P(0, 19), P(3, 19)]), 4);
+        assert_eq!(support([P(0, 0), P(3, 0), P(10, 0), P(13, 0)]), 4);
+        assert_eq!(support([P(0, 0), P(3, 0), P(1, 19), P(4, 19)]), 0);
+    }
+
+    #[test]
     fn a_crossing_is_one_supported_site() {
-        let cross = [P(0,0), P(-5,0), P(5,0), P(0,-7), P(0,7)].into_iter().collect();
+        let cross = [P(0, 0), P(-5, 0), P(5, 0), P(0, -7), P(0, 7)]
+            .into_iter()
+            .collect();
         let report = periods(&cross);
         assert_eq!(report.centers, 1);
         assert_eq!(report.breaks(5), 4);
@@ -132,6 +168,7 @@ mod tests {
             Periods {
                 links: 24,
                 sites: 8,
+                supported: 8,
                 centers: 4,
                 longest: 4
             }
@@ -143,6 +180,7 @@ mod tests {
             Periods {
                 links: 30,
                 sites: 10,
+                supported: 10,
                 centers: 5,
                 longest: 4
             }

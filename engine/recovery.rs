@@ -13,6 +13,8 @@ const RECYCLER: &str = "recycler";
 const SPLITTER: &str = "turbo-splitter";
 
 pub(crate) mod pairs;
+mod return_path;
+pub(crate) use return_path::attach;
 
 #[cfg(test)]
 pub(crate) fn ejection(center: P, direction: u8, mirrored: bool) -> P {
@@ -350,7 +352,7 @@ pub(crate) fn direct(
 
 /// Repeated returns form a geometric series. Ejected items occupy one
 /// unstacked lane even when the fresh feed arrives in stacks.
-pub(crate) fn single_sink(item: &str, rate: f64, job: &Job) -> Option<Board> {
+fn return_load(item: &str, rate: f64, job: &Job) -> Option<(usize,f64)> {
     let c = Conversion::read(item, job).ok()?;
     if c.product != item || c.yield_each >= 1. || !rate.is_finite() || rate <= 0. {
         return None;
@@ -360,11 +362,16 @@ pub(crate) fn single_sink(item: &str, rate: f64, job: &Job) -> Option<Board> {
     let slots = c
         .slots((gross * 1.15).max(gross + 2. * returns.sqrt()))
         .ok()?;
-    let side = crate::inserters::belt(item);
+    let side=crate::inserters::belt(item);
+    (returns<=0.45*side.speed(data())).then_some((slots,returns))
+}
+
+pub(crate) fn single_sink(item: &str, rate: f64, job: &Job) -> Option<Board> {
+    let (slots,returns)=return_load(item,rate,job)?;
     let batch = data().stack(item).min(12);
     let feed = crate::inserters::belt_service(BULK, item, true, batch);
     let loose = crate::inserters::throughput(BULK, "feed-running-single") * batch as f64 / 12.;
-    if returns > 0.45 * side.speed(data()) || returns > loose * 0.9 || rate > feed * 0.9 {
+    if returns > loose * 0.9 || rate > feed * 0.9 {
         return None;
     }
     let shared = rate / feed + returns / loose <= 0.85;

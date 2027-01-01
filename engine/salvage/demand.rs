@@ -1,5 +1,7 @@
 //! Limit fresh material at the factory boundary. Work already on mixed
 //! belts can drain independently, including by-products of local recovery.
+mod orbit;
+
 use crate::{
     board::{Board, Entity, E, P, W},
     catalog::data,
@@ -261,13 +263,15 @@ pub(crate) fn controlled_report(
     attempts: usize,
     solved: usize,
 ) -> Value {
-    if !job.demand_control {
+    let actual=candidate.dispatch.as_deref().unwrap_or(plan);
+    let freighter=orbit::target(actual).is_some() && candidate.b.entities.iter().any(|e|e.storage_silo());
+    if !job.demand_control && !freighter {
         return candidate.report(plan, attempts, solved);
     }
     let mut copy = candidate.clone();
     let control = job
         .inserters
-        .scope(|| install(&mut copy.b, plan))
+        .scope(|| if freighter {orbit::install(&mut copy.b,actual)}else{install(&mut copy.b,actual)})
         .unwrap_or_else(|reason| json!({"installed":false,"reason":reason}));
     let mut report = copy.report(plan, attempts, solved);
     report["demand_control"] = control;

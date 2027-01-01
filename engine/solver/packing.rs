@@ -6,6 +6,7 @@ use crate::{board::P, plan::Job};
 use std::collections::BTreeSet;
 
 mod revisit;
+mod banks;
 
 struct Connection {
     port: Port,

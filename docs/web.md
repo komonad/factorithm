@@ -10,9 +10,17 @@
 
 配置存储在当前浏览器的当前站点中，包含生产参数和搜索条件。生成的蓝图需单独下载。切换浏览器、站点或设备前，请从“配置文件”导出 JSON。无痕窗口关闭或清空站点数据可能清除本地配置。
 
+## 图内供需与发电
+
+打开“图内供需与发电”，选择采矿、抽水、科研、发射或发电设备。核对地表、设备品质、科技等级和资源条件。净供电按 MW 填写，光伏可以搭配储能。现场需要的矿区和液面位置见布局预览。
+
+将成品送上轨道时，在发射井的“发射方式”中选择“按每分钟货量”或“按每发载荷”，再选择货物。地面出口和发往轨道的货量分别计入需求。全部发射时只填写发射井的货物目标。在轨道上设置相应的货物请求，留足接收空间。
+
+[电磁科技包](https://factorithm.pages.dev/?example=fulgora-orbit)和[冶金科技包](https://factorithm.pages.dev/?example=vulcanus-orbit)各向轨道交付 14,400 瓶/分。示例记录给出装载、轨道实收和净产出。点击“下载施工图”可取得去除测试供料设备的版本。
+
 ## 蓝图生成与导入
 
-1. 打开“示例库”，选择“[电路联产 · 普通设备](https://factorithm.pages.dev/?example=circuits-normal)”。把处理器的目标从每分钟 720 个改为 360 个，集成电路保持每分钟 1,440 个。
+1. 打开“示例库”，选择“[红板与蓝板联产 · 普通设备](https://factorithm.pages.dev/?example=circuits-normal)”。把处理器的目标从每分钟 720 个改为 360 个，集成电路保持每分钟 1,440 个。
 2. 点击“生成蓝图”或按 `Ctrl + Enter`。预览标题旁出现“静态通过”后，即可复制或下载当前最佳图。它通过了布局和理论产能检查，实际交付需要在游戏里测试。默认搜索强度为“均衡”，改进放缓后自动停止。
 3. 拖动画布平移，用滚轮或双指放大查看配方、机械臂和传送带方向。点击设备、出入口或“物料流量”中的物料追踪路径，按 `Esc` 退出。切换和退出追踪时画布位置和缩放保持不变。点击“适应画布”或在画布上按 `0` 可查看全图。
 4. 在游戏中启用太空时代和 Editor Extensions。点击“复制蓝图串”，在游戏快捷栏中选择“导入字符串”并粘贴。测试蓝图带永续物料接口，行星工厂需接入外部电网。施工图使用普通带口与管口，需要自行提供进料、出货和供电。
@@ -49,36 +57,19 @@
 
 在网页上选中示例后，地址栏会保留该示例的链接，刷新页面时重新打开它。链接只记录所选示例，修改过的配置可保存在浏览器中或导出为 JSON。
 
-[普通品质的六色工厂](https://factorithm.pages.dev/?example=science-normal)每种科技包的目标为每分钟 1,440 个。电路联产也用普通设备。它从熔融铁、熔融铜、煤、水和原油起步，生产的集成电路一部分供给处理器工序，剩下的交付到出口。要调整工厂的生产范围，在“外部输入”中选“自选”，只保留允许外供的物料。
+[示例库](https://factorithm.pages.dev/?gallery=all)按新地星六瓶、火箭、三颗星、玄冥和传说分组。卡片标明输入条件、目标产量、进深与接口宽度。两项尺寸都不包含永续测试接口。
 
-[祝融星的冶金工厂](https://factorithm.pages.dev/?example=planet-vulcanus)把钨矿分成两路，分别制造钨板和碳化钨，合成每分钟 28,800 个冶金科技包。[玄冥星的低温工厂](https://factorithm.pages.dev/?example=cryogenic)每分钟生产 28,800 个低温科技包，外供钬板、氨水、氟、锂盐水和原油。冷启动时需要给供热塔预装固体燃料，升温后工厂自行生产燃料并循环使用氟酮。
+- [钢炉炼铁](https://factorithm.pages.dev/?example=iron-smelting)用普通品质钢炉和单层红带，每秒交付 60 块铁板。
+- [火箭三件套](https://factorithm.pages.dev/?example=rocket-90)使用二级组装机、黄带和小电杆。每台处理器组装机装一块一级产能插件。
+- [祝融星冶金科技](https://factorithm.pages.dev/?example=metallurgy)每分钟交付 600 个冶金科技包。工厂接入钨矿、煤、硫酸和两种熔融金属。
+- [雷神星电磁科技](https://factorithm.pages.dev/?example=fulgora-recovery-1)采用废料回收增产 1 级、四条单层红带进料，目标为每分钟 120 个电磁科技包。
+- [六色科技](https://factorithm.pages.dev/?example=science-legendary)设置了 59 格的接口上限，每条堆叠绿带输出 14,400 个科技包/分。
 
-雷神星的三份电磁科技包示例都以每分钟 120 个为目标，使用普通品质、二级插件、红带进料和黄带出料。[启动方案](https://factorithm.pages.dev/?example=fulgora-arrival)按废料回收增产 0 级设计。完成首级研究后，可比较四带供料的[面积优先](https://factorithm.pages.dev/?example=fulgora-recovery-1)与[机内分料](https://factorithm.pages.dev/?example=fulgora-sorting)。物料面板分别列出由配方期望产出推算的需求和整厂实测消耗。进料带的额定总运力表示供料上限。
+## 比较不同场地
 
-[雷神星的废料循环](https://factorithm.pages.dev/?example=fulgora-scrap)用废料和重油生产电磁科技包。在“工艺计算”中开启余料回收，再用“混合余料处理”比较直接回收、自动选择和优先制造后回收。点击“预计余料流向”可分别查看新取料与就地返料。工艺计算展示首个方案，生成后可在负载页核对实际布置的工序。
+载入示例并另存配置。保持生产目标、原料、设备与科技相同，依次改变进深和接口宽度的上限。按同一种优化顺序和相同的固定轮数求解，比较实际外框、设备间隙、带长和管长。若出现超限提示，按返回的实际尺寸核对场地。已发表的布局与交付对照见[测量记录](measurement.md)。
 
-## 布局对照
-
-打开 **示例库 → [布局对照](https://factorithm.pages.dev/?gallery=layouts)**。每组固定产量、设备、科技和外供原料，卡片列出实际占地、传送带和管道总长。地下段计入长度，外部供料和取货接口不计入尺寸。卡片上的种子和轮数对应已实测的蓝图，载入后可以继续修改。
-
-例如把六色工厂放进 150 × 122 格的场地。[只限进深](https://factorithm.pages.dev/?example=science-legendary-depth)时需要 125 格宽，[只限宽度](https://factorithm.pages.dev/?example=science-legendary-width)时需要 155 格深。[同时限制两边](https://factorithm.pages.dev/?example=science-legendary-box)得到 147 × 114。三份配置的生产条件和种子相同。
-
-打开其中一张后，在“高级设置 → 布局条件”里修改边界。要按示例的预算重搜，选择“固定轮数”。限进深的示例填 3，其余两份填 12。切换回“均衡”或“持续搜索”可继续探索其他布局。
-
-## 六色科技包示例
-
-[六色传说示例](https://factorithm.pages.dev/?example=science-legendary)采用各项 10 级的增产科技。下表四份对照配置固定钢材增产 6 级、处理器和轻质框架增产各 1 级、塑料增产 0 级。每种科技包的目标均为每分钟 14,400 个。固体输入带数取下界，机器人网络保持连通。下表按接口侧可用宽度列出示例，尺寸不含两列永续接口。点击布局尺寸可打开交互预览。
-
-| 接口侧上限 | 进深 × 宽度 | 配置文件 |
-| ---: | --- | --- |
-| 59 格 | [272 × 59](https://factorithm.pages.dev/?example=science-compact) | [science-compact.json](../examples/science-compact.json) |
-| 61 格 | [281 × 61](https://factorithm.pages.dev/?example=science-61) | [science-61.json](../examples/science-61.json) |
-| 70 格 | [249 × 69](https://factorithm.pages.dev/?example=science-narrow) | [science-narrow.json](../examples/science-narrow.json) |
-| 75 格 | [216 × 73](https://factorithm.pages.dev/?example=science-75) | [science-75.json](../examples/science-75.json) |
-
-使用 10 级增产科技和传说变电站时，可比较 [260 × 56](https://factorithm.pages.dev/?example=science-legendary) 与 [221 × 70](https://factorithm.pages.dev/?example=science-75-legendary)。后者将接口上限放宽到 75 格，进深限制为 222 格。
-
-点击“生成蓝图”会用示例显示的参数重新求解。216 × 73 示例展开“分排搜索”，可调整边距、裁边、进深压缩量、退火轮数和转弯代价。选择“恢复自动搜索”清空这些参数。见[字段说明](configuration.md#分排搜索)。游戏实测按出口检查每个取货周期的累计交付量。
+“排布规律度”衡量设备重复、跨排对齐、接口和抓手配对。“塔阵规则度”分别统计进入等距或成对结构的塔，以及有重叠边、间隔小于一座塔宽的近邻中对齐的塔对。两项命中数之和除以可比较的塔位和近邻对数之和。三座以上连续相贴的塔另计，交叉处只计一次。设备间隙在设备外沿留一格操作位后计算，铺上管带不会消除这个间隙。
 
 ## 工艺规划与布局约束
 
@@ -95,6 +86,8 @@
 ## 搜索进度与轮数上限
 
 “搜索强度”决定何时结束。“首个可行解”在找到布局后停止派发新任务。“均衡”观察近期改进，“深入优化”延长观察期，“持续搜索”运行到手动停止或达到轮数上限。自动停止后，页面显示原因。点击“继续”可保留进度并切换到下一档强度。连续多轮找不到可行布局时也可继续尝试。具体判据见[搜索预算](configuration.md#4-搜索预算)。
+
+首轮完成前，进度区会显示当前阶段、已尝试的排布和布线通过数。有完整的候选图时可以先查看，继续搜索时会同步更新。试排数量取决于分支与约束，同一阶段也可能多次出现。
 
 进度区分别统计已完成的轮数、可行轮数和去重后的可行布局数。改进轮次按完成顺序计数，并行搜索时可能与候选编号不同。展开“详情”可查看最优布局的主指标轨迹、探索和局部改进轮数、平均每秒完成数与常见失败原因。每次更新最优布局，预览和下载内容同步更新。
 
@@ -115,6 +108,8 @@
 
 自动模式根据每格在屏幕上的大小显示细节，保存全图时按导出尺寸计算。棕色箭头表示回收机的出货方向，放大后方框标出实际出货格。
 
+选择“内聚布局”可一起比较面积、物流成本、设备间隙和重复排的局部失配。明细列出边缘缺口、离群设备、排内失配的格数。“高级设置 → 布局条件”中的机器人平台可选“建造与物流全覆盖”，预览图层可分别查看建造和物流范围，红色标出未覆盖区域。
+
 点击“优化目标”旁的“自定义”或“编辑”可按优先级选择多个指标，逐项设置允许偏差。详见[优化目标](configuration.md#3-优化目标)。概览中的传送带和管道总长包含地下段。优化目标可以选择总走线最短，也可以单独优化传送带或管道。明细列出总长度、分流器数量和地下带对数，便于区分线路缩短与设备数量变化。
 
 网页显示设计速率和静态指标。机械臂节拍、带面空位和预热过程都会影响实际交付。浏览器不启动游戏，也不测量每步更新时间。若已在本机配置命令行工具和游戏环境，可将导出的布局命名为 `layout.json`，运行 `factorithm validate layout.json` 实测逐秒产量。
@@ -125,7 +120,7 @@
 
 页面右上角的“论文”菜单提供[中文论文](https://factorithm.pages.dev/paper/factorithm.pdf)和[英文论文](https://factorithm.pages.dev/paper/factorithm-en.pdf)，两份 PDF 介绍工艺规划、布局布线和游戏验证方法。单文件版可以离线生成蓝图，打开菜单中的论文链接需要联网。
 
-示例库中的“[六色科技包 · 论文归档](https://factorithm.pages.dev/?example=compact)”打开[论文测量的固定蓝图](figures/compact.txt)。点击“游戏实测”可查看各产物的逐秒最低产量、平均产量以及整组更新耗时。点击“生成蓝图”会按生产配置重新搜索，归档的实测记录只适用于原图。
+[六色科技包 · 论文归档](https://factorithm.pages.dev/?example=compact)直接打开[论文测量的固定蓝图](figures/compact.txt)。点击“游戏实测”可查看各产物的逐秒最低产量、平均产量以及整组更新耗时。点击“生成蓝图”会按生产配置重新搜索，归档的实测记录只适用于原图。
 
 ## 数据与隐私
 
@@ -156,14 +151,14 @@
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo build --locked --profile web --lib --target wasm32-unknown-unknown
-cargo run --locked --release --bin factorithm-web
+cargo rustc --locked --profile web --lib --target wasm32-unknown-unknown -- -C link-arg=--compress-relocations
+cargo run --locked --profile site --bin factorithm-web
 ```
 
 示例重建默认按主机可用并行度调度，最多使用 8 个线程。线程按预计工作量领取下一份任务，最终按示例库顺序写出。可以用 `--threads 1` 串行核查，或将已验收的重建结果留在本地加快重复打包。
 
 ```sh
-cargo run --locked --release --bin factorithm-web -- --threads 4 --cache-dir target/site-samples
+cargo run --locked --profile site --bin factorithm-web -- --threads 4 --cache-dir target/site-samples
 node tools/check-web.mjs
 ```
 

@@ -100,10 +100,18 @@ impl Index {
 }
 
 impl Terminals {
-    pub fn collect(b:&Board,size:P,links:&[Link],entries:bool,hands:bool)->Self{
+    pub fn collect(b:&Board,size:P,links:&[Link],entries:bool,hands:bool,grouped:bool)->Self{
         let mut domains=Self::default();
         if links.is_empty() || !entries && !hands {return domains;}
         let index=Index::new(b,links);
+        // The interval assignment moves each bank as a whole. A single
+        // path negotiation may only move a one-port bank independently.
+        let mut counts=BTreeMap::new();
+        if entries && grouped {
+            for (_,key,output) in &b.ports{
+                if !output { *counts.entry(key.as_str()).or_insert(0usize)+=1; }
+            }
+        }
         let mut loaders=BTreeMap::new();
         for (i,link) in links.iter().enumerate() {
             if hands {
@@ -115,7 +123,7 @@ impl Terminals {
                 }
             }
             let a=link.from;
-            if entries && a.p.0==0 && a.d==E && !index.fixed.contains(&a.p)
+            if entries && counts.get(link.item.as_str()).copied().unwrap_or(0)<=1 && a.p.0==0 && a.d==E && !index.fixed.contains(&a.p)
                 && index.incidences.get(&a.p)==Some(&1)
                 && b.get(a.p).is_some_and(|e| e.name==LOAD && e.attrs["type"]=="output")
                 && b.ports.iter().any(|(p,k,out)|!out && *p==a.p && *k==link.item)
@@ -244,7 +252,7 @@ mod tests {
         let job=Job::parse(r#"{"allocation":{"inventory_contacts":true}}"#)?;
         let size=P(12,9);
         let links=[link];
-        let domain=Terminals::collect(&b,size,&links,false,true);
+        let domain=Terminals::collect(&b,size,&links,false,true,true);
         assert!(domain.targets[&0].choices.iter().any(|v|v.arms[0].0==P(6,5)));
         negotiated(&mut b,size,&links,0,&Default::default(),&job)?;
         let arm=b.get(P(6,5)).unwrap();
@@ -261,7 +269,7 @@ mod tests {
     fn observed_tracks_and_multi_item_contacts_keep_their_pins() {
         let (mut b,mut link)=assembly();
         let size=P(12,9);
-        let attached=|b:&Board,link:&Link|Terminals::collect(b,size,std::slice::from_ref(link),false,true).active(0);
+        let attached=|b:&Board,link:&Link|Terminals::collect(b,size,std::slice::from_ref(link),false,true,true).active(0);
         assert!(attached(&b,&link));
         link.item.push_str("|steel-plate");
         assert!(!attached(&b,&link));
@@ -284,7 +292,12 @@ mod tests {
             b.belt(q,E)?;
             links.push(Link{from:Pin::new(p,E),to:Pin::new(q,E),item:"iron-plate".into(),rate:y as f64});
         }
-        let job=Job::parse(r#"{"allocation":{"movable_inputs":true}}"#)?;
+        let grouped=Job::parse(r#"{"allocation":{"movable_inputs":true}}"#)?;
+        let mut contiguous=b.clone();
+        negotiated(&mut contiguous,P(11,10),&links,0,&Default::default(),&grouped)?;
+        assert_eq!(contiguous.ports,b.ports);
+        assert_eq!(contiguous.feeder_load,b.feeder_load);
+        let job=Job::parse(r#"{"allocation":{"movable_inputs":true,"group_inputs":false}}"#)?;
         negotiated(&mut b,P(11,10),&links,0,&Default::default(),&job)?;
         assert_eq!(b.ports[0].0,P(0,1));
         assert_eq!(b.ports[1].0,P(0,8));

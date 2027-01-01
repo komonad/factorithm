@@ -284,6 +284,15 @@ fn filter(item: &str, exclude: bool) -> serde_json::Value {
         "filters":[{"index":1,"name":item,"quality":"normal","comparator":"="}]})
 }
 
+/// A single-item pickup can wait for a full hand. Its belt only receives
+/// one lane regardless of the number of accessible downstream lanes.
+pub(super) fn single_capacity(item: &str) -> f64 {
+    let arm = crate::inserters::output(item);
+    let layers = if arm == STACK { crate::inserters::stack_height() } else { 1 };
+    let lane = super::super::production::lane_rate() * layers.min(crate::catalog::data().stack(item)) as f64;
+    crate::inserters::drop_limit(item).min(lane)
+}
+
 pub(super) fn take_product<'a>(
     op: &'a Process,
     demand: &Rates,
@@ -314,7 +323,7 @@ pub(super) fn take_product<'a>(
         .filter(|(k, _)| *k != item)
         .map(|(_, v)| v.min(1.))
         .sum::<f64>();
-    if qty.max(other) * duty > limit + EPS || moves * duty > swing + EPS {
+    if qty * duty > single_capacity(item) + EPS || other * duty > limit + EPS || moves * duty > swing + EPS {
         return None;
     }
     Some(item)
@@ -356,7 +365,7 @@ impl Plant<'_> {
                 .map(|p| p.step(N, 2))
                 .max()?;
             let arm = pin.step(S, 1);
-            b.add(BULK, arm, S, filter(item, false)).ok()?;
+            b.add(crate::inserters::output(item), arm, S, filter(item, false)).ok()?;
             b.tag(arm, item);
             b.belt(pin, N).ok()?;
             b.tag(pin, item);

@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone)]
 pub(super) struct Row {
     pub lines: Vec<Vec<usize>>,
+    pub ceilings:Vec<f64>,
     pub branch: Option<super::feeds::Branch>,
 }
 
@@ -18,6 +19,7 @@ impl Row {
     pub fn single(i: usize) -> Self {
         Self {
             lines: vec![vec![i]],
+            ceilings:Vec::new(),
             branch: None,
         }
     }
@@ -30,12 +32,12 @@ impl Row {
             return capacity[i] / demand[i].max(EPS);
         }
         let (mut supplied, mut needed) = (0., 0.);
-        for line in &self.lines {
+        for (index,line) in self.lines.iter().enumerate() {
             let weight = demand[line[0]];
             let bottleneck = line
                 .iter()
                 .map(|&k| capacity[k] / demand[k].max(EPS))
-                .fold(f64::INFINITY, f64::min);
+                .fold(self.ceilings.get(index).copied().unwrap_or(f64::INFINITY), f64::min);
             supplied += weight * bottleneck;
             needed += weight;
         }
@@ -158,6 +160,7 @@ pub(super) fn production_rows(
             if lines.len() == consumers.len() {
                 rows.push(Row {
                     lines,
+                    ceilings:Vec::new(),
                     branch: None,
                 });
                 grouped.extend(seen);
@@ -213,6 +216,29 @@ struct Variable {
     cost: f64,
     hits: Vec<usize>,
     conflicts: Vec<usize>,
+    peers: Vec<(usize, f64)>,
+}
+
+/// A pad always costs more than the sum of its possible pair credits.
+/// This keeps an otherwise redundant beacon removable even on a long row.
+fn link_peers(vars: &mut [Variable], by_pos: &BTreeMap<P, usize>, pairs: &[(P, P)]) {
+    if pairs.is_empty() {
+        return;
+    }
+    let mut degree = vec![0usize; vars.len()];
+    for &(p, q) in pairs {
+        if let (Some(&i), Some(&j)) = (by_pos.get(&p), by_pos.get(&q)) {
+            degree[i] += 1;
+            degree[j] += 1;
+        }
+    }
+    for &(p, q) in pairs {
+        if let (Some(&i), Some(&j)) = (by_pos.get(&p), by_pos.get(&q)) {
+            let credit = vars[i].cost.min(vars[j].cost).max(0.) / (1 + degree[i].max(degree[j])) as f64;
+            vars[i].peers.push((j, credit));
+            vars[j].peers.push((i, credit));
+        }
+    }
 }
 
 struct Clause {
@@ -297,9 +323,11 @@ impl<'a> Problem<'a> {
                 cost: 1. + costs.get(&s.pos).copied().unwrap_or_default(),
                 hits,
                 conflicts: Vec::new(),
+                peers: Vec::new(),
             });
             by_pos.insert(s.pos, i);
         }
+        link_peers(&mut vars, &by_pos, &m.pad_pairs);
         let mut poles = BTreeMap::new();
         for need in &pads.needs {
             let trigger = need.trigger.and_then(|p| by_pos.get(&p).copied());
@@ -319,6 +347,7 @@ impl<'a> Problem<'a> {
                         cost: 0.001,
                         hits: Vec::new(),
                         conflicts: Vec::new(),
+                        peers: Vec::new(),
                     });
                     next
                 });
@@ -392,14 +421,17 @@ struct State {
 }
 
 impl State {
+    fn marginal(&self, v: &Variable) -> f64 {
+        v.peers.iter().fold(v.cost, |cost, &(other, credit)| {
+            if self.selected[other] { cost - credit } else { cost }
+        })
+    }
+
     fn set(&mut self, problem: &Problem, i: usize, active: bool) {
         debug_assert_ne!(self.selected[i], active);
         self.selected[i] = active;
-        self.cost += if active {
-            problem.vars[i].cost
-        } else {
-            -problem.vars[i].cost
-        };
+        let price = self.marginal(&problem.vars[i]);
+        self.cost += if active { price } else { -price };
         let m = problem.model;
         if i < m.sites.len() {
             for &j in &m.sites[i].ids {
@@ -446,7 +478,17 @@ impl State {
         let reserve = (1. + problem.clauses[k].reserve - rate).max(0.);
         let loss = (1. - rate).max(0.);
         let weight = problem.clauses[k].weight;
-        weight * (120. * reserve + 60_000. * loss)
+        let mut partial=0.;
+        if loss>EPS && !problem.rows[k].ceilings.is_empty(){
+            // Several stages may tie at the same bottleneck. Giving each
+            // incomplete stage a gradient prevents a flat search direction
+            // until the last one has received its first beacon.
+            for &g in problem.rows[k].lines.iter().flatten(){
+                let ratio=self.capacity[g]/problem.model.demand[g].max(EPS);
+                partial+=(1.-ratio).max(0.);
+            }
+        }
+        weight * (120. * reserve + 60_000. * loss)+120.*partial
     }
 
     fn cost(&self, problem: &Problem) -> f64 {
@@ -512,12 +554,15 @@ impl Exchange {
         self.displaced.clear();
         self.hits.clear();
         self.hits.extend_from_slice(&p.vars[i].hits);
-        let mut delta = p.vars[i].cost;
+        // Sum independent pad prices before the much larger service
+        // penalties. Pair credits depend on the order of removals.
+        let paired = !p.model.pad_pairs.is_empty();
+        let mut delta = if paired { 0. } else { p.vars[i].cost };
         for &j in &p.vars[i].conflicts {
             if s.selected[j] {
+                if !paired { delta -= p.vars[j].cost; }
                 self.displaced.push(j);
                 self.hits.extend_from_slice(&p.vars[j].hits);
-                delta -= p.vars[j].cost;
             }
         }
         self.hits.sort_unstable();
@@ -526,8 +571,10 @@ impl Exchange {
             delta -= s.deficit(p, k) * prices[k];
         }
         for &j in &self.displaced {
+            if paired { delta -= s.marginal(&p.vars[j]); }
             s.set(p, j, false);
         }
+        if paired { delta += s.marginal(&p.vars[i]); }
         s.set(p, i, true);
         for &k in &self.hits {
             delta += s.deficit(p, k) * prices[k];
@@ -563,7 +610,7 @@ fn trim(s: &mut State, p: &Problem, prices: &[f64]) {
                 .map(|&k| s.deficit(p, k) * prices[k])
                 .sum::<f64>()
         };
-        let before = penalty(s) + var.cost;
+        let before = penalty(s) + s.marginal(var);
         s.set(p, id, false);
         if penalty(s) > before + EPS {
             s.set(p, id, true);
@@ -627,13 +674,14 @@ fn greedy(s: &mut State, p: &Problem, seed: usize) {
                 s.set(p, i, true);
                 let after = v.hits.iter().map(|&k| s.deficit(p, k)).sum::<f64>();
                 s.set(p, i, false);
-                let cost = if i < p.model.sites.len() { v.cost } else { 1. };
+                let price = s.marginal(v);
+                let cost = if i < p.model.sites.len() { price } else { 1. };
                 let order = if seed == 0 {
                     1.
                 } else {
                     0.92 + 0.16 * mix(i ^ seed) as f64 / u32::MAX as f64
                 };
-                gain[i] = if before > after + v.cost {
+                gain[i] = if before > after + price {
                     order * (before - after) / cost.max(0.05)
                 } else {
                     0.
@@ -652,6 +700,9 @@ fn greedy(s: &mut State, p: &Problem, seed: usize) {
         open[i] = false;
         for &j in &p.vars[i].conflicts {
             open[j] = false;
+        }
+        for &(j, _) in &p.vars[i].peers {
+            changed[j] = true;
         }
         for &k in &p.vars[i].hits {
             for &j in &p.clauses[k].choices {
@@ -758,7 +809,7 @@ fn improve(state: &mut State, p: &Problem) {
                 .iter()
                 .map(|&k| state.deficit(p, k) - repair.old[k])
                 .sum::<f64>()
-                - v.cost;
+                - state.marginal(v);
             repair.evaluations = if v.cost > 1. { 1500 } else { 160 };
             repair.root = i;
             if repair.visit(state, delta, if pass == 0 { 3 } else { 4 }) {
@@ -954,6 +1005,32 @@ mod tests {
     use super::*;
     use crate::plan::{for_layout, Job};
     use crate::synthesis::lower;
+
+    #[test]
+    fn paired_beacon_cost_survives_multiple_displacements_and_rollback() {
+        let points = [P(0,0),P(9,0),P(18,0),P(1,0)];
+        let model = Model {
+            groups: vec![], clients: vec![], speeds: vec![], demand: vec![], fixed: vec![],
+            sites: points.iter().map(|&pos| super::super::Site{pos,ids:vec![],span:0}).collect(),
+            pad_pairs: vec![(points[0],points[1]),(points[1],points[2])],
+        };
+        let pads=Pads{side:1,needs:vec![]};
+        let p=Problem::new(&model,&[],&[],&BTreeMap::new(),&pads,0.);
+        let mut s=p.state();
+        for i in 0..3 {s.set(&p,i,true);}
+        let full=s.cost;
+        assert!((full-7./3.).abs()<EPS);
+        assert!(s.marginal(&p.vars[1])>0.);
+        let mut edit=Exchange::default();
+        let delta=edit.apply(&mut s,&p,3,&[]);
+        assert!(!s.selected[0] && s.selected[3]);
+        assert!((s.cost-full-delta).abs()<EPS && delta>0.);
+        edit.revert(&mut s,&p,3);
+        assert!((s.cost-full).abs()<EPS);
+        trim(&mut s,&p,&[]);
+        assert!(!s.selected.iter().any(|v|*v));
+        assert!(s.cost.abs()<EPS);
+    }
 
     #[test]
     fn shared_output_pools_completed_units_but_not_intermediates() {

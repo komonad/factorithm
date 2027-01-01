@@ -34,6 +34,12 @@ pub(super) fn ranking(job: &Job) -> Answer<Vec<(&str, f64)>> {
     }
     if keys.is_empty() {
         keys.push((job.objective.as_str(), 0.));
+        if job.objective == "inputs" && job.recycle_overflow {
+            keys.push(("balanced", 0.));
+        }
+        if job.objective == "ups" {
+            keys.extend([("ups_entities", 0.), ("splitters", 0.), ("belt_tiles", 0.)]);
+        }
         if matches!(
             job.objective.as_str(),
             "manhattan_hull" | "non_routing_occupancy"
@@ -47,6 +53,11 @@ pub(super) fn ranking(job: &Job) -> Answer<Vec<(&str, f64)>> {
         }
         if job.objective == "area" {
             keys.push(("saturated_feeds", 0.));
+            if !job.sinks.is_empty() {
+                keys.extend([("receiver_gap_tiles",0.),("edge_recess_tiles",0.),
+                    ("detached_site_tiles",0.),("production_gap",0.),("row_mismatch_tiles",0.),
+                    ("beacon_disorder",0.),("open_area_3",0.)]);
+            }
             if job.recycle_overflow {
                 keys.extend([("equipment_gaps", 0.), ("belt_backtrack", 0.), ("wiring", 0.)]);
             } else {
@@ -195,8 +206,35 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn spatial_shortfalls_compete_with_area_only_in_combined_objectives() -> Answer<()> {
+        let mut job = Job::parse(r#"{"per_min":{"iron-gear-wheel":120}}"#)?;
+        for key in ["edge_recess_tiles", "detached_site_tiles", "row_mismatch_tiles"] {
+            let mut a = json!({"area":400,"width":20,"height":20,"cohesion_cost":435});
+            let b = json!({"area":420,"width":21,"height":20,"cohesion_cost":420});
+            a[key] = json!(35);
+            for (objective, winner) in [("balanced", 1), ("cohesion_cost", 1), ("area", 0)] {
+                job.objective = objective.into();
+                assert_eq!(select_metrics(&job, &[&a, &b])?, Some(winner), "{key} {objective}");
+                assert_eq!(select_parent(&job, &[&a, &b])?, Some(winner));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn interface_travel_competes_with_the_complete_floor() -> Answer<()> {
+        let job=Job::parse(r#"{"per_min":{"iron-gear-wheel":120},"objective":"balanced"}"#)?;
+        let split=json!({"area":3000,"width":60,"height":50,"input_breaks":1,"input_gather_length":40});
+        let joined=json!({"area":3000,"width":60,"height":50,"input_breaks":0,"input_gather_length":0});
+        let strip=json!({"area":4000,"width":20,"height":200,"input_breaks":0,"input_gather_length":0});
+        assert_eq!(select_metrics(&job,&[&split,&joined])?,Some(1));
+        assert_eq!(select_metrics(&job,&[&split,&strip])?,Some(0));
+        Ok(())
+    }
+
+    #[test]
     fn periodic_objectives_prefer_complete_repetitions() ->Answer<()> {
-        for key in ["beacon_periodic_links","beacon_periodic_sites","longest_periodic_run"] {
+        for key in ["beacon_order","beacon_periodic_links","beacon_periodic_sites","longest_periodic_run"] {
             let job=Job::parse(&json!({"per_min":{"iron-gear-wheel":120},"objective":key}).to_string())?;
             assert_eq!(select_metrics(&job,&[&json!({(key):4}),&json!({(key):8})])?,Some(1));
         }

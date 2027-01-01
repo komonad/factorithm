@@ -1,3 +1,5 @@
+const thumbnailBeltWidth = 0.62;
+
 const vectors = [
   [0, -1],
   [1, 0],
@@ -56,7 +58,7 @@ export function drawTunnel(g, path, z, traced, overview, colors) {
     g.lineTo(length, 0);
     g.stroke();
   } else {
-    const width = overview ? 0.74 : 0.78;
+    const width = overview ? thumbnailBeltWidth : 0.78;
     g.fillStyle = traced ? "#2362df30" : "#4278bb19";
     g.strokeStyle = traced ? "#215fdd" : overview ? "#3c689561" : "#365c8ba8";
     g.lineWidth = pen;
@@ -307,7 +309,6 @@ function groupStrokes(plan, filter, active, scale, overview, colors) {
 const overviewTones = {
   belt: "#bbcde0",
   underground: "#809ab6",
-  pipe: "#238bb8",
   heat: "#de671a",
 };
 
@@ -328,9 +329,9 @@ export function drawTracks(g, plan, z, options, active, overview = false) {
     const highlight = id[0] === "+" && options.trace;
     g.globalAlpha = id[0] === "+" ? 1 : 0.14;
     g.lineCap = belt ? "butt" : "round";
-    if (overview) {
-      const fill = highlight ? tones.trace[0] : color?.[0] || overviewTones[type];
-      stroke(g, body, fill, belt ? 0.74 : type === "heat" ? 0.36 : 0.76);
+    if (overview && type !== "pipe") {
+      const fill = highlight ? tones.trace[0] : overviewTones[type];
+      stroke(g, body, fill, belt ? thumbnailBeltWidth : 0.36);
       continue;
     }
     const [fill, ink] = highlight ? tones.trace : color || tones[type];
@@ -352,7 +353,7 @@ export function socketInset(direct) {
 }
 
 // Only an occupied socket gets a collar. At high zoom a triangle shows the fluid's travel.
-export function drawSockets(g, plan, z, options, active) {
+export function drawSockets(g, plan, z, options, active, overview = false) {
   if (z < 3.5) return;
   g.save();
   g.lineCap = "butt";
@@ -375,12 +376,13 @@ export function drawSockets(g, plan, z, options, active) {
     g.restore();
   }
   for (const { e, host, px, py, u, v, sign, item, direct, shared } of plan.sockets) {
+    if (overview && !item) continue;
     const match = options.trace ? item === options.trace : active(e) || active(host);
     g.globalAlpha = match ? 1 : 0.16;
     g.save();
     g.translate(px, py);
     g.rotate(Math.atan2(v, u));
-    const arrow = z >= 10 && sign && !(shared && options.layer === "pipes");
+    const arrow = !overview && z >= 10 && sign && !(shared && options.layer === "pipes");
     const paint = item ? options.fluidColors?.get(item) || tones.pipe : tones.heat;
     g.strokeStyle = match && options.trace ? tones.trace[1] : paint[1];
     if (direct) {

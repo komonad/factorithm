@@ -25,6 +25,34 @@ struct Bank {
     networks: Vec<Network>,
 }
 
+fn alignment_cost(points:&[P],y:i32,weight:f64)->f64{
+    points.iter().enumerate().map(|(i,p)|{
+        f64::from((y+i as i32-p.1).abs())*(1.+weight*12./f64::from(p.0.max(2)))
+    }).sum()
+}
+
+/// For taps sharing one row the y deviation is known for every
+/// boundary slot. The closest column has the largest deviation cost,
+/// so matching deviations in increasing order minimizes their sum.
+fn fanout(points:&[P], y:i32) -> Vec<usize> {
+    let mut order=(0..points.len()).collect::<Vec<_>>();
+    let mut lo=0;
+    while lo<points.len(){
+        let row=points[lo].1;
+        let mut end=lo+1;
+        while end<points.len() && points[end].1==row{end+=1;}
+        if end>lo+1 {
+            let mut positions=(lo..end).collect::<Vec<_>>();
+            positions.sort_by_key(|&i|(y+i as i32).abs_diff(row));
+            let mut taps=(lo..end).collect::<Vec<_>>();
+            taps.sort_by_key(|&i|points[i].0);
+            for (p,t) in positions.into_iter().zip(taps){order[p]=t;}
+        }
+        lo=end;
+    }
+    order
+}
+
 fn median(pts: &[P]) -> f64 {
     let mut ys = pts.iter().map(|v| v.1).collect::<Vec<_>>();
     ys.sort_unstable();
@@ -201,13 +229,7 @@ impl Supply {
     }
 
     fn vertical(&self, y: i32, weight: f64) -> f64 {
-        self.points
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                f64::from((y + i as i32 - p.1).abs()) * (1. + weight * 12. / f64::from(p.0.max(2)))
-            })
-            .sum()
+        alignment_cost(&self.points,y,weight)
     }
 
     /// The first network that fits the selected interval is the one installed.
@@ -409,6 +431,18 @@ pub(super) fn internal(g: &Graph, offsets: &[P]) -> Vec<Link> {
         .collect::<Vec<_>>()
 }
 
+/// A fluid inlet only has to reach one member of a connected pipe tree.
+/// Two sweeps evaluate the distance to the closest mouth at every row.
+fn branch_distance(points:&[P],height:usize) -> Vec<i32> {
+    let mut cost=vec![i32::MAX/2;height];
+    for &P(x,y) in points {
+        if let Some(at)=cost.get_mut(y as usize) {*at=(*at).min(x);}
+    }
+    for i in 1..height {cost[i]=cost[i].min(cost[i-1]+1);}
+    for i in (1..height).rev(){cost[i-1]=cost[i-1].min(cost[i]+1);}
+    cost
+}
+
 pub(super) fn connect(
     g: &Graph,
     plan: &Plan,
@@ -416,21 +450,42 @@ pub(super) fn connect(
     size: P,
     offsets: &[P],
     policy: InletPolicy<'_>,
-    inlet_run:Option<usize>,
+    settings:Option<&crate::plan::Job>,
 ) -> Answer<Vec<Link>> {
-    let InletPolicy {
-        inlets,
-        balanced,
-        weight,
-        ..
-    } = policy;
-    let mut links = internal(g, offsets);
+    let inlet_run=settings.and_then(|job|job.allocation.get("inlet_run")?.as_u64()).map(|n|n as usize);
+    let group=settings.is_none_or(|job|!job.allocation.get("group_inputs").is_some_and(|v|v==false));
+    let flexible=settings.is_some_and(|job|job.allocation.get("movable_inputs").is_some_and(|v|v==true));
+    let InletPolicy {inlets,balanced,weight,..}=policy;
+    let mut links=internal(g,offsets);
     let mut items = BTreeMap::<String, Vec<Endpoint>>::new();
-    for &p in &g.external {
-        items.entry(g.sink(p).name.clone()).or_default().push(p);
+    let mut paired=super::lanes::Pair::find(g,plan,offsets);
+    // A local pair can share an external belt only when it fits the inlet
+    // budget of both materials. Otherwise join the lanes at the consumer.
+    if !inlets.is_empty() && !paired.is_empty() {
+        let mut roots = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for &p in &g.external {
+            let item=g.sink(p).name.as_str();
+            let root=paired.get(&p).map_or(item, |pair| pair.item.as_str());
+            roots.entry(item).or_default().insert(root);
+        }
+        let split = roots.into_iter().filter_map(|(k, names)|
+            inlets.get(k).filter(|&&limit| names.len()>limit).map(|_| k.to_owned())
+        ).collect::<BTreeSet<_>>();
+        paired.retain(|_,pair| ![pair.left,pair.right].iter().any(|&p|split.contains(&g.sink(p).name)));
     }
-    let pin = |z: Endpoint| g.sink(z).pin.shift(offsets[z.owner]);
+    for &p in &g.external {
+        if let Some(pair)=paired.get(&p){
+            if p==pair.left{items.entry(pair.item.clone()).or_default().push(p)}
+        }else{
+            items.entry(g.sink(p).name.clone()).or_default().push(p);
+        }
+    }
+    let pin=|z:Endpoint|{
+        paired.get(&z).map_or_else(||g.sink(z).pin.shift(offsets[z.owner]),|pair|pair.pin)
+    };
+    let load=|p:Endpoint|paired.get(&p).map_or_else(||g.sink(p).rate,|pair|pair.rate);
     let mut banks = Vec::new();
+    let mut matching=BTreeMap::new();
     let height = size.1 as usize;
     let blocked=|y:usize| b.reserved.contains(&P(0,y as i32));
     for (item, targets) in items {
@@ -439,24 +494,70 @@ pub(super) fn connect(
             return Err(format!("{item} 的入口超过工厂宽度"));
         }
         let cap = data().belt_rate(&item);
-        let count = inlets.get(&item).copied().unwrap_or(width);
+        let count = inlets.get(&item).copied().or_else(|| {
+            let (a,z)=item.split_once('|')?;
+            if !inlets.contains_key(a) || !inlets.contains_key(z){return None}
+            let limit=plan.belts.input.rate(data(),a).min(plan.belts.input.rate(data(),z));
+            Some(((targets.iter().map(|&p|load(p)).sum::<f64>()/limit-EPS).ceil()as usize).max(1))
+        }).unwrap_or(width);
         let taps = targets
             .iter()
-            .map(|&p| (pin(p).p, g.sink(p).rate * 240. / cap))
+            .map(|&p| (pin(p).p,load(p)*240./cap))
             .collect::<Vec<_>>();
         let supply = Supply::prepare(&taps, count, balanced.contains(&item), policy)
             .map_err(|s| format!("{item} {s}"))?;
+        if !group && policy.optimize && supply.plans.is_empty() && width>1 {
+            // With no shared splitter, distant groups have independent
+            // boundary intervals. Keep adjacent taps in their physical order.
+            let mut lo=0;
+            for hi in 1..=width {
+                if hi<width && supply.points[hi].1-supply.points[hi-1].1<=width as i32 {continue}
+                let points=&supply.points[lo..hi];
+                let len=hi-lo;
+                let costs=(0..=height-len).map(|y|{
+                    if (y..y+len).any(blocked){return f64::INFINITY}
+                    alignment_cost(points,y as i32,weight)
+                }).collect();
+                banks.push(Bank{item:item.clone(),liquid:false,width:len,center:median(points),costs,
+                    targets:supply.order[lo..hi].iter().map(|&i|targets[i]).collect(),
+                    rates:supply.rates[lo..hi].to_vec(),networks:Vec::new()});
+                lo=hi;
+            }
+            continue
+        }
         let costs = (0..=height - width)
             .map(|y| {
-                if supply.plans.is_empty() && (y..y+width).any(blocked) {
+                if (y..y+width).any(blocked) {
                     return f64::INFINITY;
                 }
                 if !supply.plans.is_empty() && !supply.plans.iter().any(|v| v.fits(b, y as i32)) {
                     return f64::INFINITY;
                 }
-                supply.vertical(y as i32, weight)
+                let mut cost=supply.vertical(y as i32,weight);
+                if group && policy.optimize && supply.plans.is_empty() && width>1
+                    && flexible {
+                    let order=fanout(&supply.points,y as i32);
+                    let taps=order.iter().map(|&i|supply.points[i]).collect::<Vec<_>>();
+                    cost=alignment_cost(&taps,y as i32,weight);
+                }
+                if group && width>1 && supply.plans.is_empty(){
+                    // Among equal total lengths, keep the longest crossing
+                    // short enough to fan out near the boundary.
+                    let longest=supply.points.iter().enumerate()
+                        .map(|(i,p)|p.1.abs_diff((y+i)as i32)).max().unwrap_or(0);
+                    cost+=weight*f64::from(longest);
+                }
+                if policy.optimize && !supply.plans.is_empty(){
+                    let closest=supply.points.iter().enumerate()
+                        .map(|(i,p)|p.1.abs_diff((y+i)as i32)).min().unwrap_or(0);
+                    cost+=weight*f64::from(closest);
+                }
+                cost
             })
             .collect();
+        if group && policy.optimize && flexible && supply.plans.is_empty() && width>1 {
+            matching.insert(item.clone(),supply.points.clone());
+        }
         banks.push(Bank {
             item,
             liquid: false,
@@ -476,7 +577,7 @@ pub(super) fn connect(
             b.terminals
                 .entry(k.clone())
                 .or_default()
-                .extend(pts.iter().map(|&p| p + offsets[i]));
+                .extend(pts.iter().map(|&p| p+offsets[i]));
         }
     }
     for (item, pts) in &b.terminals {
@@ -484,9 +585,21 @@ pub(super) fn connect(
             continue;
         }
         let center = median(pts);
-        let costs = (0..height)
-            .map(|i| if blocked(i){f64::INFINITY}else{0.7 * (i as f64 - center).abs()})
-            .collect();
+        let costs=if flexible {
+            let direct=branch_distance(pts,height);
+            let contested=g.external.iter().map(|&ep|pin(ep).before()).chain(
+                links.iter().flat_map(|l|[l.to.before(),l.from.next()])).collect::<BTreeSet<_>>();
+            (0..height).map(|i|{
+                if blocked(i){return f64::INFINITY}
+                let front=P(1,i as i32);
+                let occupied=contested.contains(&front) || b.reserved.contains(&front)
+                    || b.get(front).is_some() && !pts.contains(&front);
+                let share=if occupied{f64::from(size.0+size.1)}else{0.};
+                share+f64::from(direct[i])+0.5*(i as f64-center).abs()/height as f64
+            }).collect()
+        }else{
+            (0..height).map(|i|if blocked(i){f64::INFINITY}else{0.7*(i as f64-center).abs()}).collect()
+        };
         banks.push(Bank {
             item: item.clone(),
             liquid: true,
@@ -505,6 +618,13 @@ pub(super) fn connect(
         let starts = arrange(&banks, height)?;
         launches::resolve(&mut banks,b,height,starts,pin)
     };
+    for (bank,&y) in banks.iter_mut().zip(&starts) {
+        let Some(points)=matching.get(&bank.item)else{continue};
+        if inlet_run.is_some() || points.iter().any(|p|p.0<=1){continue}
+        let order=fanout(points,y);
+        bank.targets=order.iter().map(|&i|bank.targets[i]).collect();
+        bank.rates=order.iter().map(|&i|bank.rates[i]).collect();
+    }
     let mut ordered = banks.iter().zip(starts).collect::<Vec<_>>();
     ordered.sort_by_key(|(bank, _)| (!bank.liquid, &bank.item));
     for (bank, y) in ordered {
@@ -555,11 +675,11 @@ pub(super) fn connect(
                 from,
                 to: pin(p),
                 item: k.clone(),
-                rate: g.sink(p).rate,
+                rate: load(p),
             });
         }
     }
-    reserve_edges(b, size);
+    reserve_edges(b,size);
     Ok(links)
 }
 

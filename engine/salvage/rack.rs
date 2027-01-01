@@ -12,9 +12,21 @@ use crate::{
     plan::Answer,
 };
 
+/// The source of a drain is relative to the rack. Its receiver is
+/// relative to the freely placed processor.
+#[derive(Clone)]
+pub(super) struct Drain {
+    pub board:Board,
+    pub transfer:crate::fabric::Link,
+}
+
 #[derive(Clone,Default)]
 pub(super) struct Rack {
+    pub drains:Vec<Drain>,
     pub board: Board,
+    pub transfers: Vec<crate::fabric::Link>,
+    pub shared: bool,
+    pub vacancy: Option<(P,P)>,
     pub ports: Map<Vec<P>>,
     pub slots: Vec<i32>,
     pub width: i32,

@@ -122,9 +122,11 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
         pickups.entry(from).or_default().push((e, to));
     }
     let mut machines = Vec::new();
+    let mut inventories=BTreeMap::<P,Vec<usize>>::new();
     let mut meters = BTreeSet::new();
     let mut direct_receivers = BTreeMap::new();
     let mut return_graph = BTreeMap::new();
+    let mut junctions=BTreeMap::<P,Vec<(P,usize)>>::new();
     for e in b.entities.iter().filter(|e| e.name == "recycler") {
         let p = e.pos;
         let drop = e.recycler_drop();
@@ -162,6 +164,32 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
             && crate::contacts::recycling::covers_chute(target)
         {
             json!({"center":e.center(),"recipe":fixed_recipe})
+        } else if target.shared_inventory() {
+            let keys=crate::contacts::recycling::inventory_recipes(b,e,target,fixed_recipe)
+                .ok_or_else(||format!("共用库存缺少接收槽位或取料路径 · {p:?}"))?;
+            inventories.entry(target.pos).or_default().push(machines.len());
+            let contents=keys.iter().flat_map(|key|db.recipes[key].outputs.iter().map(|(k,_)|(k,0))).collect::<BTreeMap<_,_>>();
+            let mut routes=Vec::new();
+            let mut incoming=Vec::new();
+            let mut stop_mass=None;
+            for arm in &b.entities {
+                let Some(stroke)=arm.stroke() else {continue;};
+                if b.get(stroke.drop.tile).is_some_and(|m|m.pos==p) {
+                    let gate=&arm.attrs["control_behavior"]["circuit_condition"];
+                    if gate["first_signal"]["name"]=="signal-W" && gate["comparator"]=="<" {
+                        stop_mass=gate["constant"].as_u64();
+                    }
+                }
+                if b.get(stroke.pickup.tile).is_some_and(|m|m.pos==target.pos){
+                    routes.push(json!({"center":arm.center(),"inserter":arm.name}));
+                }
+                if b.get(stroke.drop.tile).is_some_and(|m|m.pos==target.pos){
+                    incoming.push(json!({"center":arm.center(),"inserter":arm.name}));
+                }
+            }
+            json!({"center":e.center(),"recipe":fixed_recipe,"accepted":keys,"inventory":{"shared":true,"center":target.center(),
+                "name":target.name,"quality":target.attrs["recipe_quality"],"items":target.attrs["inventory"],
+                "inputs":contents,"inbound":incoming,"outbound":routes,"stop_mass":stop_mass}})
         } else if let Some((arm, receiver)) = crate::recovery::pickup_receiver(b, e) {
             if fixed_recipe.is_some()
                 || fixed.contains_key(&receiver.pos)
@@ -198,10 +226,10 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
             if fixed_recipe.is_some()
                 || fixed.contains_key(&target.pos)
                 || p == target.pos
-                || direct_receivers.insert(target.pos, p).is_some()
             {
                 return Err(format!("混合回收机直送测点不唯一或连接固定配方 · {p:?}"));
             }
+            junctions.entry(target.pos).or_default().push((p,machines.len()));
             return_graph.insert(p, target.pos);
             let arms = inbound
                 .get(&target.pos)
@@ -275,8 +303,19 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
         }
         machines.push(record);
     }
+    for group in inventories.values() {
+        shared_products(&mut machines,group)?;
+    }
     if consumers.len() != receiving.len() {
         return Err("回收接收设备没有对应的出料口".into());
+    }
+    for (dest,group) in junctions {
+        if direct_receivers.contains_key(&dest)||!group.iter().any(|(p,_)|return_graph.get(&dest)==Some(p)){
+            return Err(format!("直送回收机缺少反向回流 · {dest:?}"));
+        }
+        if group.len()>1{
+            for (_,i) in group{machines[i]["junction"]=json!(true);}
+        }
     }
     for (p, source) in direct_receivers {
         if return_graph.get(&p) != Some(&source) {
@@ -297,11 +336,75 @@ pub(super) fn bind(b: &Board, recovery: &Value) -> Result<Value> {
     Ok(json!({"feed":feed,"machines":machines,"returns":returns}))
 }
 
+fn storage_report(profile:&Value,sink:&Value,n:u64,grams:f64,peak:f64)->Result<Value> {
+    let ticks=integer(&profile["ticks"])?;
+    let mut items=profile["items"].clone();
+    if let Some(rows)=items.as_object_mut() {
+        for (name,row) in rows{
+            if row.get("opening").is_none(){continue;}
+            let opening=integer(&row["opening"])?;
+            let closing=integer(&row["closing"])?;
+            let out=integer(&row["taken"])?;
+            let arrivals=closing.checked_add(out).and_then(|q|q.checked_sub(opening))
+                .ok_or_else(||format!("库存收发计数不符 · {name}"))?;
+            let accumulated=integer(&row["total"])?;
+            if accumulated as u128 > n as u128*integer(&row["max"])? as u128 {
+                return Err(format!("库存采样超过峰值 · {name}"));
+            }
+            row["received"]=json!(arrivals);
+            row["in_s"]=json!(arrivals as f64*60./ticks as f64);
+            row["out_s"]=json!(out as f64*60./ticks as f64);
+            if out>0 {
+                // Little's law estimates residence time only at steady flow.
+                row["stock_seconds"]=json!(accumulated as f64/n as f64 * ticks as f64/(60.*out as f64));
+            }
+        }
+    }
+    let mut summary=json!({"center":sink["center"],"name":sink["name"],"samples":n,
+        "mean_kg":grams/1000./n as f64,"peak_kg":peak/1000.,"items":items,
+        "enabled_samples":profile["enabled"],"return_alarm_samples":profile["returns"]});
+    if let Some(limit)=sink["stop_mass"].as_u64(){
+        let closed=integer(&profile["closed"])?;
+        let longest=integer(&profile["longest"])?;
+        if longest>closed || closed>n{return Err("进料限流采样超出范围".into());}
+        summary["gate"]=json!({"threshold_g":limit,"closed_fraction":closed as f64/n as f64,
+            "longest_s":longest as f64*ticks as f64/(60.*n as f64)});
+    }
+    Ok(summary)
+}
+
+// One transfer counter covers the inventory and every chute entering it.
+// Recipe bounds remain local to each source until all counters are summed.
+fn shared_products(machines: &mut [Value], group: &[usize])->Result<()> {
+    let mut products=serde_json::Map::new();
+    for &i in group {
+        let cols=machines[i]["inventory"]["inputs"].as_object().ok_or("共用库存缺少物料清单")?;
+        products.extend(cols.clone());
+    }
+    for &i in group {
+        machines[i]["inventory"]["inputs"]=Value::Object(products.clone());
+    }
+    Ok(())
+}
+
+// At a shared chute the receiver identifies the product but not which
+// of its upstream machines supplied it. Track ordinary and self-return
+// yields separately because native statistics omit successful survivors.
+#[derive(Default)]
+struct Junction {
+    low:u64,
+    high:u64,
+    survivors:u64,
+    received:u64,
+}
+
 #[derive(Default)]
 pub(super) struct Meter<'a> {
     feed: &'a str,
     machines: BTreeMap<P, &'a Value>,
     direct: usize,
+    inventory_samples: Vec<Value>,
+    joins:BTreeMap<(P,String),Junction>,
     delivered: BTreeMap<(P, String), (u64, u64, u64)>,
     outlets: usize,
     extracted: usize,
@@ -373,6 +476,7 @@ impl<'a> Meter<'a> {
             self.closing += integer(&record["closing"])?;
         }
         let mut permitted = Map::<(u64, u64)>::new();
+        let mut ignored=Map::<u64>::new();
         let db = data();
         for (k, &n) in completions {
             let r = db
@@ -381,6 +485,9 @@ impl<'a> Meter<'a> {
                 .ok_or_else(|| format!("回收记录配方不存在 · {k}"))?;
             if !k.ends_with("-recycling") || !db.options(r, None).contains(&"recycler") {
                 return Err(format!("回收机观测到非回收配方 · {k}"));
+            }
+            if entry["accepted"].as_array().is_some_and(|a|!a.iter().any(|v|v==k)){
+                return Err(format!("共用库存的上游配方不符 · {k}"));
             }
             let totals = if fixed.is_some() {
                 &mut self.sorted
@@ -404,6 +511,11 @@ impl<'a> Meter<'a> {
                         .is_some_and(|v| v.contains_key(item));
                 let lower = if random { 0 } else { *amount as u64 };
                 let upper = (amount + extra).ceil() as u64;
+                if entry["junction"] == true && r.ignored_by_stats.contains_key(item) {
+                    let v=ignored.entry(item.clone()).or_default();
+                    *v=v.checked_add(n).ok_or("回流次数超出范围")?;
+                    continue;
+                }
                 let (min, max) = permitted.entry(item.clone()).or_default();
                 for (bound, each) in [(min, lower), (max, upper)] {
                     *bound = each
@@ -545,10 +657,41 @@ impl<'a> Meter<'a> {
                 .ok_or("期末库存超出范围")?;
         }
         let survivors = record["returned"].as_object().ok_or("回收机返回计数缺失")?;
+        if entry["junction"]==true {
+            let target=&entry["receiver"];
+            let dest=P(num(&target[0])? as i32,num(&target[1])? as i32);
+            if !survivors.is_empty(){return Err("共用回收口的回流记录重复".into());}
+            for (item,(lo,hi)) in permitted {
+                let j=self.joins.entry((dest,item)).or_default();
+                j.low=j.low.checked_add(lo).ok_or("汇流产量下界超出范围")?;
+                j.high=j.high.checked_add(hi).ok_or("汇流产量上界超出范围")?;
+            }
+            for (item,n) in ignored {
+                let j=self.joins.entry((dest,item)).or_default();
+                j.survivors=j.survivors.checked_add(n).ok_or("汇流回流量超出范围")?;
+            }
+            for (item,v) in observed{
+                let j=self.joins.entry((dest,item.clone())).or_default();
+                j.received=j.received.checked_add(integer(v)?).ok_or("汇流交付量超出范围")?;
+            }
+            return Ok(());
+        }
         if let Some(sink) = entry.get("inventory") {
             let xy = &sink["center"];
             let dest = P(num(&xy[0])? as i32, num(&xy[1])? as i32);
             self.outlets += 1;
+            if let Some(profile)=record.get("storage"){
+                let n=integer(&profile["samples"])?;
+                if sink["shared"]!=true || n==0 || n!=integer(&profile["ticks"])?/20 {
+                    return Err(format!("库存记录与测量时长不符 · {p:?}"));
+                }
+                let grams=num(&profile["grams"])?;
+                let peak=num(&profile["peak_grams"])?;
+                if grams<peak || grams>n as f64*peak+1.{
+                    return Err(format!("库存重量超出采样范围 · {p:?}"));
+                }
+                self.inventory_samples.push(storage_report(profile,sink,n,grams,peak)?);
+            }
             if !survivors.is_empty() {
                 return Err("生产设备接收的回收物不能重复记作自回流".into());
             }
@@ -636,6 +779,39 @@ impl<'a> Meter<'a> {
         Ok(())
     }
 
+    pub fn settle(&self,flows:&Value,reported:&mut Rates,adjustments:&mut Map<Rates>)->Result<()>{
+        let mut bounds=Map::<(u128,u128,u128)>::new();
+        for ((p,k),j) in &self.joins{
+            let n=u128::from(j.received);
+            let low=n.saturating_sub(u128::from(j.high));
+            let high=n.checked_sub(u128::from(j.low)).ok_or_else(||format!("共用回收口产量低于配方下界 · {p:?} {k}"))?.min(u128::from(j.survivors));
+            if low>high{return Err(format!("共用回收口产量超出配方范围 · {p:?} {k}"));}
+            let v=bounds.entry(k.clone()).or_default();
+            v.0+=low;
+            v.1+=high;
+            v.2+=n;
+        }
+        for (k,(low,high,received))in bounds{
+            let count=reported.entry(k.clone()).or_default();
+            // Only the ambiguous portion uses the native net counter.
+            // A deterministic output or a pure self-return remains exact.
+            let omitted=if low==high{low as f64}else{
+                let difference=*count+received as f64-num(&flows[&k]["produced"])?;
+                if difference.fract()!=0. || !(low as f64..=high as f64).contains(&difference){
+                    return Err(format!("共用回收口与物料统计不符 · {k}"));
+                }
+                difference
+            };
+            *count+=received as f64-omitted;
+            if omitted>0.{
+                for key in ["produced","used"]{
+                    *adjustments.entry(k.clone()).or_default().entry(key.into()).or_default()+=omitted;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn summary(self, flows: &Value, levels: &Value, seconds: u64) -> Result<Value> {
         if !self.machines.is_empty() || self.sources == 0 {
             return Err("缺少回收机测点".into());
@@ -659,6 +835,7 @@ impl<'a> Meter<'a> {
         let mut stats = json!({"feed":self.feed,"consumed":consumed,"feed_s":consumed as f64/seconds as f64,
             "fixed":self.fixed,"mixed":self.mixed,"mixed_active":self.active,"changes":self.changes,
             "opening":self.opening,"closing":self.closing,"fixed_crafts":self.sorted,"mixed_crafts":self.recipes});
+        if !self.inventory_samples.is_empty(){stats["shared_inventories"]=json!(self.inventory_samples);}
         if self.outlets > 0 {
             let mut items = Map::<u64>::new();
             for ((pos, k), (lo, hi, n)) in self.delivered {
@@ -706,6 +883,39 @@ mod tests {
             b,
             json!({"feed":"scrap","fixed":[{"x":0,"y":0,"recipe":"scrap-recycling"}]}),
         ))
+    }
+
+    #[test]
+    fn inventory_turnover_and_longest_pause_use_the_sample_period() -> Result<()> {
+        let mut sample=json!({"ticks":120,"closed":4,"longest":3,"items":{
+            "iron-plate":{"opening":3,"closing":5,"total":18,"max":6,"taken":12},
+            "steel-plate":{"opening":9,"closing":9,"total":54,"max":9,"taken":0}
+        }});
+        let inventory=json!({"center":[6,7],"name":"rocket-silo","stop_mass":500000});
+        let row=storage_report(&sample,&inventory,6,300.,75.)?;
+        assert_eq!(row["gate"]["longest_s"],1.);
+        assert_eq!(row["items"]["iron-plate"]["in_s"],7.);
+        assert_eq!(row["items"]["iron-plate"]["out_s"],6.);
+        assert_eq!(row["items"]["iron-plate"]["stock_seconds"],0.5);
+        assert!(row["items"]["steel-plate"].get("stock_seconds").is_none());
+        sample["items"]["iron-plate"]["opening"]=json!(20);
+        assert!(storage_report(&sample,&inventory,6,300.,75.).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn shared_chutes_meter_the_union_of_products_but_retain_recipe_bounds() -> Result<()> {
+        let mut probes = [
+            json!({"accepted":["wire"],"inventory":{"inputs":{"copper-plate":0}}}),
+            json!({"accepted":["gear"],"inventory":{"inputs":{"iron-plate":0}}}),
+            json!({"accepted":["gear"],"inventory":{"inputs":{"iron-plate":0}}}),
+        ];
+        shared_products(&mut probes,&[0,1])?;
+        assert_eq!(probes[0]["inventory"]["inputs"],json!({"copper-plate":0,"iron-plate":0}));
+        assert_eq!(probes[1]["inventory"],probes[0]["inventory"]);
+        assert_eq!(probes[1]["accepted"],json!(["gear"]));
+        assert_eq!(probes[2]["inventory"]["inputs"],json!({"iron-plate":0}));
+        Ok(())
     }
 
     #[test]

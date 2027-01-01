@@ -1,0 +1,60 @@
+{
+  "surface": "vulcanus",
+  "beacons": true,
+  "machine_modules": true,
+  "raw": [
+    "calcite",
+    "sulfuric-acid",
+    "coal",
+    "tungsten-ore"
+  ],
+  "sinks": [
+    {
+      "entity": "rocket-silo",
+      "cargo_per_min": {
+        "metallurgic-science-pack": 480
+      },
+      "productivity_modules": 4
+    },
+    {
+      "entity": "lava",
+      "resource": "stone"
+    }
+  ],
+  "levels": {
+    "mining-productivity": 10,
+    "rocket-part": 6,
+    "processing-unit": 6,
+    "low-density-structure": 6,
+    "steel-plate": 6,
+    "plastic-bar": 6
+  },
+  "belt_stack_size": 1,
+  "belts": {
+    "allowed": [
+      "basic",
+      "fast",
+      "express",
+      "turbo"
+    ]
+  },
+  "sources": [
+    {
+      "entity": "offshore-pump",
+      "resource": "lava"
+    }
+  ],
+  "towers": 4,
+  "inserter_capacity_level": 7,
+  "quality": {
+    "machines": "legendary",
+    "inserters": "legendary",
+    "modules": "legendary",
+    "beacons": "legendary",
+    "heating_towers": "legendary"
+  },
+  "power": {
+    "pole": "substation",
+    "quality": "legendary"
+  }
+}

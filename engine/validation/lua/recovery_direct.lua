@@ -3,7 +3,14 @@
 local function bind_direct(r,entry,at,refs)
   local e=at("recycler",entry.receiver)
   local other=assert(refs[e.unit_number])
-  r.direct={ref=other,input=e.get_inventory(defines.inventory.crafter_input),arms={}}
+  if entry.junction and other.junction then
+    local group=other.junction
+    group.sources[#group.sources+1]=r.out
+    r.direct={joined=true}
+    return
+  end
+  r.direct={ref=other,input=e.get_inventory(defines.inventory.crafter_input),arms={},sources={},shared=entry.junction}
+  if entry.junction then other.junction=r.direct end
   for _,a in ipairs(entry.inbound) do
     local arm=at(a.inserter,a.center)
     table.insert(r.direct.arms,{arm=arm})
@@ -18,12 +25,23 @@ end
 
 local function direct_stock(r)
   local d=r.direct
-  return r.out.get_item_count()+d.input.get_item_count()+(d.ref.e.is_crafting() and 1 or 0)
+  local v=r.out.get_item_count()+d.input.get_item_count()+(d.ref.e.is_crafting() and 1 or 0)
+  for _,out in ipairs(d.sources) do v=v+out.get_item_count() end
+  return v
 end
 
 local function direct_snapshot(r,start,inventory)
   local d=r.direct
+  if d.joined then
+    if start then
+      local recipe=r.machine.get_recipe()
+      r.pending=r.machine.is_crafting() and recipe and recipe.name
+      return
+    end
+    return {produced={},returned={},opening=0,closing=0,received=0,inserted=0}
+  end
   local e=d.ref.e
+  for _,out in ipairs(d.sources) do inventory(out) end
   inventory(d.input)
   local item=pending_item(e)
   if item then r.produced[item]=(r.produced[item] or 0)+(start and -1 or 1) end
@@ -53,6 +71,7 @@ end
 
 local function direct_tick(c,r,completed,count)
   local d=r.direct
+  if d.joined or (d.shared and #d.arms==0) then return end
   for _,a in ipairs(d.arms) do
     local h=a.arm.held_stack
     local n=h.valid_for_read and h.count or 0
@@ -64,7 +83,7 @@ local function direct_tick(c,r,completed,count)
     end
     a.n,a.key=n,key
   end
-  if count>0 then
+  if count>0 and not d.shared then
     local now=direct_stock(r)+d.ref.e.products_finished-d.count-d.delivered
     local k=c.spec.recovery.returns[completed]
     if k and now>r.last then r.returned[k]=(r.returned[k] or 0)+now-r.last end

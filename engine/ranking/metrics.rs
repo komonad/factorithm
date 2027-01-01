@@ -316,11 +316,13 @@ fn physical_metrics(layout: &Value, b: &Board, job: &Job) -> Answer<Value> {
     let platform = layout["surface"] == "space-platform";
     let Some(encoded) = layout.get("body_blueprint") else {
         let mut m = report::body(b, &job.build_prices, platform);
+        report::proximity::archived(b,layout,&mut m);
         hardware(b, &mut m, platform);
         return Ok(m);
     };
     let body = factory_body(b, name(encoded)?)?;
     let mut m = report::body(&body, &job.build_prices, platform);
+    report::proximity::archived(&body,layout,&mut m);
     hardware(&body, &mut m, platform);
     let mut fixture = report::body(b, &job.build_prices, platform);
     hardware(b, &mut fixture, platform);

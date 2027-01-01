@@ -169,7 +169,7 @@ impl Limits {
             // The crossing retains a surface obstruction if a machine spans it.
             if !t
                 .inside()
-                .any(|q| b.get(q).is_some_and(|e| !e.recipe.is_empty()))
+                .any(|q| b.get(q).is_some_and(|e| e.production_site()))
             {
                 protected.extend(t.inside());
             }
@@ -177,6 +177,11 @@ impl Limits {
         for e in &b.entities {
             if let Some(point) = e.ejection() {
                 *contacts.entry(point.tile).or_default() += 1;
+                // A pickup occupying an automatic discharge tile also closes
+                // that chute. Sliding it along the same belt would reopen it.
+                if b.get(point.tile).is_some_and(|other| other.stroke().is_some()) {
+                    protected.insert(point.tile);
+                }
             }
             if e.name.ends_with("inserter") {
                 for n in [-reach(e), reach(e)] {
@@ -228,6 +233,11 @@ fn options(b: &Board, limits: &Limits, arm: &Entity) -> Vec<Pad> {
     domain(b, limits, arm, None)
 }
 
+fn same_service(a: &Entity, z: &Entity) -> bool {
+    a.name == z.name && a.recipe == z.recipe
+        && a.attrs["tags"]["factorithm_node"] == z.attrs["tags"]["factorithm_node"]
+}
+
 fn domain(b:&Board, limits:&Limits, arm:&Entity, face:Option<&BTreeSet<P>>)->Vec<Pad>{
     let p = arm.pos;
     let mut choices = vec![Pad::stay(p)];
@@ -237,7 +247,7 @@ fn domain(b:&Board, limits:&Limits, arm:&Entity, face:Option<&BTreeSet<P>>)->Vec
     let r = reach(arm);
     let pickup = b
         .get(p.step(arm.d, -r))
-        .is_some_and(|e| !e.recipe.is_empty());
+        .is_some_and(|e| e.production_site());
     let toward = if pickup { -r } else { r };
     let Some(machine) = b.get(p.step(arm.d, toward)) else {
         return choices;
@@ -258,15 +268,15 @@ fn domain(b:&Board, limits:&Limits, arm:&Entity, face:Option<&BTreeSet<P>>)->Vec
             && !b.reserved.contains(&q)
             && !limits.protected.contains(&q)
             && !limits.contacts.contains_key(&q)
-            && (limits.platform || limits.power.contains(&q))
+            && (limits.platform || !arm.electrical() || limits.power.contains(&q))
     };
-    if machine.recipe.is_empty()
+    if !machine.production_site()
         || machine.attrs.get("control_behavior").is_some()
         || belt.attrs.get("control_behavior").is_some()
     {
         return choices;
     }
-    if !belt.recipe.is_empty() {
+    if belt.production_site() {
         // The overlap of two work faces defines the complete set of direct contacts.
         for sign in [-1, 1] {
             for n in 1.. {
@@ -306,7 +316,7 @@ fn domain(b:&Board, limits:&Limits, arm:&Entity, face:Option<&BTreeSet<P>>)->Vec
                 || other.attrs["filters"] != arm.attrs["filters"]
                 || limits.protected.contains(&at) { return false; }
             b.get(q.step(arm.d, -toward.signum() * 2 * n))
-                .is_some_and(|peer| peer.recipe == machine.recipe && peer.name == machine.name)
+                .is_some_and(|peer| same_service(peer,machine))
         });
         count - usize::from(opposite)
     };
@@ -419,6 +429,21 @@ pub(crate) fn parallel(b:&Board,unrestricted:bool,size:P,job:&crate::plan::Job)-
 /// A private belt endpoint can move with its only consumer or producer.
 pub(crate) fn space(b: &mut Board, platform: bool) {
     arrange(b, platform);
+}
+
+/// A bank has straight tracks of known content and no incoming branches.
+/// Its local pins stay fixed until the last pickup on each track is known.
+pub(crate) fn bank(b:&mut Board) {
+    let mut limits=Limits::new(b,true);
+    let mut classes=BTreeMap::new();
+    for e in &b.entities {
+        if !e.cargo.is_empty() && BeltTier::by_name(&e.name).is_some(){
+            let index=classes.len();
+            let class=*classes.entry(&e.cargo).or_insert(index);
+            limits.streams.insert(e.pos,class);
+        }
+    }
+    paired::arrange(b,&limits);
 }
 
 /// Set contacts on an isolated row before its power pads are allocated.

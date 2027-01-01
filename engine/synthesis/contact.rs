@@ -616,6 +616,7 @@ impl Pattern<'_> {
         let input = c.inputs.len();
         let towers = coverage(b, self.plan)?;
         let cost = match self.policy.objective.as_str() {
+            "ups" => (crate::report::update_work(&c.board), input, area),
             "arms" => (arms, input, area),
             "inputs" => (input, area, arms),
             "cost" => (c.count, towers, arms),

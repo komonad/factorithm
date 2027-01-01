@@ -169,6 +169,7 @@ pub(super) fn reconcile(
         };
     }
     if recovery.is_object() {
+        meter.settle(&case["flows"], &mut reported,&mut adjustments)?;
         case["recovery"] = meter.summary(&case["flows"], levels, seconds)?;
     }
     let heating = &case["heating"];
@@ -201,10 +202,13 @@ pub(super) fn reconcile(
         let k = text(&outlet["name"])?.to_owned();
         let flow = &case["flows"][&k];
         if liquids.contains(&k) {
+            let supplied=case["device_observations"]["devices"].as_array().is_some_and(|devices|devices.iter().any(|m|
+                m["outlet"]==k));
+            let independently_produced=if supplied{num(&flow["produced"])?-num(&flow["used"])?}else{physical.get(&k).copied().unwrap_or_default()};
             if !near(num(&flow["used"])?, 0.)
                 || !near(num(&flow["produced"])?, num(&outlet["reported"])?)
                 || !near(
-                    physical.get(&k).copied().unwrap_or_default(),
+                    independently_produced,
                     num(&outlet["produced"])?,
                 )
             {

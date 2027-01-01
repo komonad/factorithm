@@ -17,7 +17,7 @@ fn sample(job: &Job, round: usize) -> Option<usize> {
                 | "arm_run_score"
                 | "beacon_run_score"
                 | "beacon_periodic_links"
-                | "beacon_periodic_sites"
+                | "beacon_order" | "beacon_periodic_sites"
                 | "longest_periodic_run"
                 | "balanced"
         )

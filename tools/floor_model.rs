@@ -10,6 +10,7 @@ fn replay(line: &str) -> Result<String, String> {
 fn main() -> io::Result<()> {
     let evaluate = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [] => fbg_core::floor_model,
+        [mode] if mode == "--capacities" => fbg_core::capacity_bands,
         [mode] if mode == "--space" => fbg_core::space,
         [mode] if mode == "--grid" => fbg_core::survey_grid,
         [mode] if mode == "--portfolio" => fbg_core::portfolio,
@@ -17,6 +18,7 @@ fn main() -> io::Result<()> {
         [mode] if mode == "--survey" => fbg_core::survey,
         [mode] if mode == "--recovery" => fbg_core::recovery_sweep,
         [mode] if mode == "--quote" => fbg_core::floor_quote,
+        [mode] if mode == "--direct-cells" => fbg_core::direct_cells,
         [mode] if mode == "--banks" => fbg_core::floor_banks,
         [mode] if mode == "--permute" => fbg_core::floor_permutations,
         [mode] if mode == "--probe" => fbg_core::floor_probe,
@@ -26,7 +28,7 @@ fn main() -> io::Result<()> {
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "floor-model [--quote|--banks|--permute|--probe|--screen|--compose|--outlets|--space|--grid|--survey|--portfolio|--replay|--recovery]",
+                "floor-model [--capacities|--quote|--banks|--permute|--probe|--screen|--compose|--outlets|--space|--grid|--survey|--portfolio|--replay|--recovery]",
             ))
         }
     };

@@ -5,6 +5,7 @@ use crate::plan::Job;
 use std::collections::{BTreeMap, VecDeque};
 
 mod liquid;
+mod nodes;
 
 impl Policy {
     pub(super) fn new(job: &Job, trial: usize) -> Answer<Self> {
@@ -66,6 +67,7 @@ impl Policy {
                     | "machine_occupancy"
                     | "non_routing_occupancy"
                     | "manhattan_hull" => "area",
+                    _ if job.update_priority() => "ups",
                     "cost" => "cost",
                     _ => "arms",
                 })
@@ -78,6 +80,7 @@ impl Policy {
             compose:None,
             row_limit: None,
             duplex: false,
+            banks: None,
             allow_spur: job.discharge != "straight",
             counter: job
                 .design
@@ -115,6 +118,8 @@ impl Policy {
             bulk_outlets: num("bulk_outlets", 5.).clamp(2., 6.) as usize,
             opposed: num("opposed", 1.).clamp(0., 2.) as usize,
             pair_bus: flag("pair_bus", true),
+            pooled_buses: flag("pooled_buses", !flag("individual",true) || job.design.contains_key("bus_rows")),
+            bus_rows: job.design.get("bus_rows").and_then(Value::as_u64).unwrap_or(2) as usize,
             facing_suppliers: flag("facing_suppliers", false),
             side_ports: flag("side_ports", true),
             independent_feeds: flag("independent_feeds", true),
@@ -208,6 +213,10 @@ impl Policy {
                         local.direct = choice[2].as_bool().ok_or("直插选项应为布尔值")?
                     }
                     Some("feed_mode") => local.counter = choice[2] == "counter",
+                    Some("banks") => {
+                        local.banks = Some(serde_json::from_value(choice[2].clone())
+                            .map_err(|_| format!("{item} 的直插排配置无效"))?);
+                    }
                     Some("duplex") => local.duplex = boolean()?,
                     Some("row_limit") => {
                         local.row_limit = Some(
@@ -228,6 +237,8 @@ impl Policy {
     }
 }
 
+mod banks;
+pub(crate) use banks::{bank_sets,Estimate};
 mod forward;
 mod groups;
 mod order;
@@ -386,6 +397,20 @@ impl Builder {
                 continue;
             }
             for _ in 0..belts {
+                if let Some(choice) = policy.banks {
+                    if choice.copies != belts {return Err(format!("{k} 的直插排数量与出口数不符"));}
+                    let row = plane::banks::build(plan, &policy, k, q, choice)
+                        .ok_or_else(|| format!("{k} 缺少直插排接触面"))?;
+                    let driver = self.add(row, true);
+                    let goal = self.add(junction(k, &[q * 0.5; 2], true)?, false);
+                    for port in 0..2 {
+                        self.g.edges.push((
+                            Endpoint { owner: driver, port },
+                            Endpoint { owner: goal, port },
+                        ));
+                    }
+                    continue;
+                }
                 let combined = if policy.compose.is_none() && policy.duplex && both {
                     Some(
                         duplex::build(plan, &policy, k, q)
@@ -574,6 +599,7 @@ impl Builder {
         requests: Vec<Endpoint>,
         trial: usize,
         inputs: Inputs,
+        dedicated:bool,
     ) -> Answer<Vec<(usize, Vec<Endpoint>)>> {
         let mut sources = providers(plan, item)
             .map(|i| {
@@ -594,8 +620,14 @@ impl Builder {
         }
         let capacity = data().belt_rate(item) * 0.5;
         let mut pending = Vec::new();
+        let mut consumers=std::collections::BTreeMap::new();
+        let mut loads=std::collections::BTreeMap::new();
         for request in requests {
+            let start=pending.len();
             let rate = self.g.sink(request).rate;
+            let user=&self.g.blocks[request.owner];
+            let group=(user.kind,user.cell.step);
+            *loads.entry(group).or_insert(0.)+=rate;
             let double = self.g.blocks[request.owner].full.contains(&request.port);
             self.divide(
                 request,
@@ -606,6 +638,7 @@ impl Builder {
                 },
                 &mut pending,
             )?;
+            for &pin in &pending[start..] {consumers.insert(pin,group);}
         }
         let recovered = inputs == Inputs::Recovered;
         // Assign whole draws to recovery outlets first. Local producers absorb
@@ -615,14 +648,29 @@ impl Builder {
                 .cmp(&(recovered && b.0.is_some()))
                 .then_with(|| a.1.total_cmp(&b.1))
         });
-        if trial % 2 == 1 {
+        if trial % 2 == 1 && !(dedicated && recovered) {
             sources.reverse();
         }
         let mut allocations = Vec::new();
         for (i, mut budget) in sources {
+            // Concentrate gated supply on one consumer family when it can
+            // absorb the entire draw. Other families then keep independent
+            // access to local production while the shared inventory is full.
+            let exclusive=if recovered && dedicated && i.is_none() && loads.len()>1 {
+                loads.iter().filter(|(_,q)|**q+EPS>=budget)
+                    .min_by(|x,y|x.1.total_cmp(y.1)).map(|(&key,_)|key)
+                    .filter(|&key|pending.iter().filter(|p|consumers.get(p)==Some(&key))
+                        .map(|&p|self.g.sink(p).rate).sum::<f64>()+EPS>=budget)
+            }else{None};
             let mut assigned = Vec::new();
             while budget > EPS {
-                let Some((index, &sink)) = pending.iter().enumerate().min_by(|(_, &a), (_, &b)| {
+                let Some((index, &sink)) = pending.iter().enumerate()
+                    .filter(|(_,p)|exclusive.is_none_or(|key|consumers.get(p)==Some(&key)))
+                    .min_by(|(_, &a), (_, &b)| {
+                    if exclusive.is_some(){
+                        let target=budget/((budget/capacity-EPS).ceil().max(1.));
+                        return (self.g.sink(a).rate-target).abs().total_cmp(&(self.g.sink(b).rate-target).abs());
+                    }
                     let x = budget - self.g.sink(a).rate;
                     let y = budget - self.g.sink(b).rate;
                     (x < -EPS)
@@ -644,7 +692,9 @@ impl Builder {
                     let owner = self.add(mix, false);
                     self.g.edges.push((Endpoint { owner, port: 0 }, sink));
                     assigned.push(Endpoint { owner, port: 0 });
-                    pending.push(Endpoint { owner, port: 1 });
+                    let remainder=Endpoint { owner, port: 1 };
+                    consumers.insert(remainder,consumers[&sink]);
+                    pending.push(remainder);
                     budget = 0.;
                 }
             }
@@ -710,23 +760,6 @@ impl Supply<'_> {
                     transfer_rows::select(self.plan, self.policy, self.step, self.item, q)
                 {
                     return Some(b);
-                }
-                if let Some(feed) = self.policy.contact.as_deref() {
-                    if let Some(row) =
-                        coupled::select(self.plan, self.policy, self.step, self.item, q, feed)
-                            .or_else(|| {
-                                contact::adjacent(
-                                    self.plan,
-                                    self.policy,
-                                    self.step,
-                                    self.item,
-                                    q,
-                                    feed,
-                                )
-                            })
-                    {
-                        return Some(row);
-                    }
                 }
                 if self.policy.direct
                     && self.policy.shared
@@ -885,6 +918,9 @@ impl Supply<'_> {
     }
 
     fn supply(&mut self, b: &mut Builder, requests: Vec<Endpoint>) -> Answer<()> {
+        if let Some(choice) = self.policy.banks.filter(|_| !self.plan.outputs_s.contains_key(self.item)) {
+            return self.banked(b, requests,choice);
+        }
         let mut ports = Vec::new();
         for target in requests {
             self.partition(b, target, &mut ports)?;
@@ -1066,16 +1102,42 @@ fn collapse_supply_joins(graph: &mut Graph) {
     });
 }
 
+/// One shared inventory can feed exclusive consumers and a supplemented
+/// branch. A priority merge on the latter can drain the former's allocation.
+/// Alternation admits at least half of the local line under contention.
+fn distribute_recovered_inputs(graph: &mut Graph) {
+    let mut outlets = BTreeMap::new();
+    for &pin in &graph.external {
+        *outlets.entry(graph.sink(pin).name.clone()).or_insert(0) += 1;
+    }
+    for &pin in &graph.external {
+        let block = &mut graph.blocks[pin.owner];
+        if block.kind != "join" || !block.details["provider"].is_u64() {
+            continue;
+        }
+        block.details["provider"] = json!(pin.port);
+        let feed = &block.cell.inputs[pin.port];
+        if let [a, b] = block.cell.inputs.as_slice() {
+            if outlets[&feed.name] > 1 && 2. * feed.rate <= a.rate + b.rate + EPS {
+                block.details["alternate_inputs"] = json!(true);
+            }
+        }
+    }
+}
+
 fn build(job: &Job, plan: &Plan, trial: usize, inputs: Inputs) -> Answer<Graph> {
     let policy = Policy::new(job, trial)?;
     let ops = order::processes(job, plan);
     let order = order::solids(job, plan, &ops)?;
     let probe = plane::probe(plan, trial);
     let mut b = Builder::default();
+    b.g.mixed_inlets=job.design.get("mixed_inlets").and_then(Value::as_bool)
+        .unwrap_or(!plan.nodes.is_empty());
     let programs:Vec<crate::solver::assembly::Program>=job.design.get("assembly")
         .map(|raw|serde_json::from_value(raw.clone())).transpose()
         .map_err(|e|format!("接触面选择无效 {e}"))?.unwrap_or_default();
     b.targets(job, plan, &policy, trial,&programs)?;
+    let local=nodes::place(&mut b,job,plan,trial)?;
     for pr in programs{
         let mut rates=BTreeMap::new();
         for (k,_) in &pr.rows{
@@ -1093,9 +1155,10 @@ fn build(job: &Job, plan: &Plan, trial: usize, inputs: Inputs) -> Answer<Graph> 
             b.split_to(Endpoint{owner,port},requests)?;
         }
     }
-    if inputs == Inputs::External && stone_loop(plan) {
+    let cast_in_place=b.g.blocks.iter().any(|b|b.details["infill"]==true);
+    if inputs == Inputs::External && stone_loop(plan) && !cast_in_place {
         let mut sinks = casting::stone_sinks(job, plan, trial)?;
-        if sinks.len() == 1 && policy.direct && trial % 3 != 2 {
+        if sinks.len() == 1 && policy.direct && (trial % 3 != 2 || job.design.get("shared_casting")==Some(&json!(true))) {
             if let Some(units) = casting::compact_landfill(job, plan, trial) {
                 let dest = b.add(sinks.pop().unwrap(), false);
                 let sources = units
@@ -1130,7 +1193,7 @@ fn build(job: &Job, plan: &Plan, trial: usize, inputs: Inputs) -> Answer<Graph> 
         let Some(requests) = b.pending.remove(&k) else {
             continue;
         };
-        for (step, requests) in b.allocate_sources(plan, &k, requests, trial, inputs)? {
+        for (step, requests) in b.allocate_sources(plan, &k, requests, trial, inputs,job.floor.get("dedicated_draws").is_some_and(|v|v==true))? {
             if data().machines[&plan.processes[step].machine].vector_to_place_result.is_some() {
                 return Err(format!("{k} 的自动出料口尚未绑定接收端"));
             }
@@ -1151,15 +1214,17 @@ fn build(job: &Job, plan: &Plan, trial: usize, inputs: Inputs) -> Answer<Graph> 
             supplier.supply(&mut b, requests)?;
         }
     }
+    nodes::distribute(&mut b,local,job,trial)?;
     if inputs == Inputs::External {
         if job.floor.get("spatial_inputs").is_some_and(|v| v == true) {
             b.g.external.extend(b.pending.into_values().flatten());
         } else {
-            b.external(&policy)?;
+            b.external(&policy,plan)?;
         }
     } else {
         b.g.external.extend(b.pending.into_values().flatten());
         collapse_supply_joins(&mut b.g);
+        distribute_recovered_inputs(&mut b.g);
     }
     if let Some(raw) = job.design.get("machine_counts") {
         let entries: Vec<(usize, usize)> =
@@ -1174,6 +1239,9 @@ fn build(job: &Job, plan: &Plan, trial: usize, inputs: Inputs) -> Answer<Graph> 
             b.g.blocks[i] = resized(job, plan, trial, old, count)
                 .ok_or_else(|| format!("生产组 {i} 无法用 {count} 台机器保留供料接口"))?;
         }
+    }
+    if job.design.get("contiguous_rows").is_some_and(|v|v==true){
+        continuous::combine(&mut b.g,job);
     }
     b.g.audit(plan)?;
     Ok(b.g)
@@ -1859,6 +1927,32 @@ mod tests {
     }
 
     #[test]
+    fn contested_supply_admits_the_local_share_on_either_side() -> Answer<()> {
+        for port in 0..2 {
+            for (rates, peer, alternate) in [
+                ([32., 48.], "iron-plate", true),
+                ([40., 40.], "iron-plate", true),
+                ([41., 39.], "iron-plate", false),
+                ([32., 48.], "steel-plate", false),
+            ] {
+                let mut inputs = rates;
+                inputs.swap(0, port);
+                let mut graph = Graph::default();
+                let mut merger = junction("iron-plate", &inputs, false)?;
+                merger.details["provider"] = json!(1 - port);
+                graph.blocks.push(merger);
+                graph.blocks.push(junction(peer, &[20.], false)?);
+                graph.external = vec![Endpoint { owner: 0, port }, Endpoint { owner: 1, port: 0 }];
+                distribute_recovered_inputs(&mut graph);
+                let details = &graph.blocks[0].details;
+                assert_eq!(details["provider"], port);
+                assert_eq!(details["alternate_inputs"] == true, alternate);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn recovered_stock_and_local_producers_can_exchange_the_residual_draw() -> Answer<()> {
         let job = Job::parse(
             &json!({
@@ -1886,6 +1980,7 @@ mod tests {
                 .find(|p| graph.blocks[p.owner].details["provider"].is_u64())
                 .unwrap();
             assert_eq!(mixed.port, trial);
+            assert_eq!(graph.blocks[mixed.owner].details["provider"],json!(mixed.port));
             assert!((recovered.iter().map(|&p| graph.sink(p).rate).sum::<f64>() - 97.).abs() < EPS);
         }
         Ok(())

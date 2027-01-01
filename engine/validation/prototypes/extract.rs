@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type Fuels<'a> = BTreeMap<&'a str, Vec<(&'a str, u64)>>;
 
 // Power and storage values in the dump are decimal SI literals.
-fn energy(v: &Value) -> Result<u64> {
+pub(super) fn energy(v: &Value) -> Result<u64> {
     let s = text(v)?;
     let bad = || format!("无法读取能量或功率 {s}");
     let stripped = s.strip_suffix(['J', 'W']).ok_or_else(bad)?;

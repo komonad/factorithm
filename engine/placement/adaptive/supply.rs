@@ -2,7 +2,7 @@
 //! crafting time across its inputs and outputs. Balances group producers
 //! with their reachable consumers. Contention and delay remain relaxed.
 use crate::board::{BeltTier, Board, Entity, LOAD};
-use crate::catalog::data;
+use crate::catalog::{data, Rates};
 use crate::plan::Plan;
 use std::collections::BTreeMap;
 mod priority;
@@ -19,7 +19,7 @@ struct Contacts {
 }
 
 fn carrier(e: &Entity) -> bool {
-    e.name == LOAD || e.name.ends_with("-chest") || BeltTier::component(&e.name).is_some()
+    e.name == LOAD || e.transfer_inventory() || BeltTier::component(&e.name).is_some()
 }
 
 fn contacts(b: &Board) -> Option<BTreeMap<usize, Contacts>> {
@@ -51,7 +51,7 @@ fn contacts(b: &Board) -> Option<BTreeMap<usize, Contacts>> {
                 let host=&b.entities[endpoint];
                 if carrier(host) {
                     continue;
-                } else if !host.recipe.is_empty() {
+                } else if !host.recipe.is_empty() || host.attrs["tags"]["factorithm_node"].is_string() {
                     let c = machines.entry(endpoint).or_default();
                     if sign == 1 {
                         c.drop.push(id);
@@ -103,7 +103,7 @@ impl Material {
 
 // Direct contacts must satisfy both recipes. The carrier graph determines
 // which products reach a pickup on a shared belt.
-fn eligible(b: &Board, plan: &Plan, hands: &[usize], item: &str, output: bool) -> Vec<usize> {
+fn eligible(b: &Board, plan: &Plan, paths: &Paths, hands: &[usize], item: &str, output: bool) -> Vec<usize> {
     hands
         .iter()
         .copied()
@@ -115,7 +115,7 @@ fn eligible(b: &Board, plan: &Plan, hands: &[usize], item: &str, output: bool) -
                 return data().recipes.get(&arm.recipe).zip(data().recipes.get(&dest.recipe))
                     .is_some_and(|(a,z)|crate::contacts::accepted_products(a,z).any(|k|k==item));
             }
-            if !crate::inserters::permits(arm, item) {
+            if !paths.permits(id,item) {
                 return false;
             }
             let Some(stroke)=arm.stroke() else {return false};
@@ -125,6 +125,9 @@ fn eligible(b: &Board, plan: &Plan, hands: &[usize], item: &str, output: bool) -
             };
             if carrier(peer) {
                 return true;
+            }
+            if let Some(n) = plan.nodes.iter().find(|n| peer.attrs["tags"]["factorithm_node"] == n.id) {
+                return if output { n.inputs_s.contains_key(item) } else { n.outputs_s.contains_key(item) };
             }
             plan.processes.iter().any(|op| {
                 op.recipe == peer.recipe
@@ -149,11 +152,25 @@ struct Machine {
     column: usize,
 }
 
+impl Machine {
+    // Process variables count crafts/s. Device variables are shares of the
+    // aggregate service, so one scalar ties freight to every part input.
+    fn material<'a>(&self, plan: &'a Plan) -> (&'a Rates, &'a Rates, f64) {
+        if let Some(op) = plan.processes.get(self.op) {
+            (&op.inputs, &op.outputs, op.runs_s)
+        } else {
+            let n = &plan.nodes[self.op - plan.processes.len()];
+            (&n.inputs_s, &n.outputs_s, 1.)
+        }
+    }
+}
+
 struct Model {
     machines: Vec<Machine>,
     limits: Vec<(Vec<f64>, f64)>,
     width: usize,
     first_cap: usize,
+    transfers: Vec<capacity::Transfer>,
 }
 
 /// Unknown hardware and oversized models stay unscored. Finite buffers
@@ -172,7 +189,10 @@ pub(crate) fn transport(b:&Board,plan:&Plan)->serde_json::Value {
 }
 
 fn build(b:&Board,plan:&Plan,mut diagnosis:Option<&mut Vec<capacity::Bound>>)->Option<Model>{
-    if (diagnosis.is_none() && plan.processes.len() < 2) || plan.outputs_s.keys().any(|k| data().is_fluid(k)) {
+    if (diagnosis.is_none() && plan.processes.len() < 2 && plan.nodes.is_empty())
+        || plan.outputs_s.keys().any(|k| data().is_fluid(k))
+        || plan.nodes.iter().any(|n| n.role != "sink" || !n.outputs_s.is_empty()
+            || n.inputs_s.is_empty() || n.rate_s <= 0. || n.inputs_s.keys().any(|k| data().is_fluid(k))) {
         return None;
     }
     let mut links = contacts(b)?;
@@ -180,6 +200,14 @@ fn build(b:&Board,plan:&Plan,mut diagnosis:Option<&mut Vec<capacity::Bound>>)->O
     let mut commodities = BTreeMap::<&str, Material>::new();
     for (p, name, out) in &b.ports {
         if !data().is_fluid(name) {
+            if !*out {
+                let id = *b.occ.get(p)?;
+                if let Some([a, z]) = b.entities[id].lane_items() {
+                    commodities.entry(a).or_default().raw.push(id);
+                    if a != z { commodities.entry(z).or_default().raw.push(id); }
+                    continue;
+                }
+            }
             let entry = commodities.entry(name).or_default();
             let role = if *out {
                 &mut entry.sinks
@@ -216,14 +244,14 @@ fn build(b:&Board,plan:&Plan,mut diagnosis:Option<&mut Vec<capacity::Bound>>)->O
         for name in op.inputs.keys().filter(|k| !data().is_fluid(k)) {
             commodities.entry(name).or_default().feed.push((
                 machines.len(),
-                eligible(b, plan, &contacts.feed, name, false),
+                eligible(b, plan, &lines, &contacts.feed, name, false),
             ));
             solid = true;
         }
         for name in op.outputs.keys().filter(|k| !data().is_fluid(k)) {
             commodities.entry(name).or_default().drop.push((
                 machines.len(),
-                eligible(b, plan, &contacts.drop, name, true),
+                eligible(b, plan, &lines, &contacts.drop, name, true),
             ));
             solid = true;
         }
@@ -250,6 +278,34 @@ fn build(b:&Board,plan:&Plan,mut diagnosis:Option<&mut Vec<capacity::Bound>>)->O
             });
         }
     }
+    for (index, n) in plan.nodes.iter().enumerate() {
+        let service = demand.len();
+        demand.push((1., 0.));
+        let mut installed = 0;
+        for (id, e) in b.entities.iter().enumerate().filter(|(_,e)| e.attrs["tags"]["factorithm_node"] == n.id) {
+            if e.name != n.entity { return None; }
+            let contacts = links.remove(&id).unwrap_or_default();
+            for name in n.inputs_s.keys() {
+                commodities.entry(name).or_default().feed.push((
+                    machines.len(),
+                    eligible(b, plan, &lines, &contacts.feed, name, false),
+                ));
+            }
+            let rate = if let Some(profile) = &n.profile {
+                let count = crate::towers::coverage_on(b, e.pos, e.size);
+                profile.capacity[count.min(profile.capacity.len() - 1)]
+            } else { n.capacity_s };
+            machines.push(Machine {
+                op: plan.processes.len() + index,
+                capacity: rate / n.rate_s,
+                contacts,
+                signature: vec![(service, (-1_f64).to_bits())],
+                column: 0,
+            });
+            installed += 1;
+        }
+        if installed != n.count { return None; }
+    }
     if machines.is_empty()
         || plan.outputs_s.keys().any(|k| {
             commodities
@@ -260,9 +316,11 @@ fn build(b:&Board,plan:&Plan,mut diagnosis:Option<&mut Vec<capacity::Bound>>)->O
         return None;
     }
     let mut outlet_fraction=1f64;
+    let mut transfers=Vec::new();
     for (item, ports) in commodities {
         let limit=if diagnosis.is_some(){1.25}else{1.};
-        if let Some(bound)=capacity::estimate(b,plan,&lines,item,&ports,&machines,limit){
+        if let Some((bound,transfer))=capacity::estimate(b,plan,&lines,item,&ports,&machines,limit){
+            if let Some(t)=transfer {transfers.push(t);}
             outlet_fraction=outlet_fraction.min(bound.fraction);
             if let Some(ref mut list)=diagnosis {list.push(bound);}
         }
@@ -281,12 +339,8 @@ fn build(b:&Board,plan:&Plan,mut diagnosis:Option<&mut Vec<capacity::Bound>>)->O
         for (ids, output) in [(&ports.feed, false), (&ports.drop, true)] {
             for (i, hands) in ids {
                 let m = &mut machines[*i];
-                let op = &plan.processes[m.op];
-                let amount = if output {
-                    -op.outputs[item]
-                } else {
-                    op.inputs[item]
-                };
+                let (inputs, outputs, _) = m.material(plan);
+                let amount = if output { -outputs[item] } else { inputs[item] };
                 // A missing role has an isolated balance with no supply.
                 let net = hands
                     .first()
@@ -308,14 +362,14 @@ fn build(b:&Board,plan:&Plan,mut diagnosis:Option<&mut Vec<capacity::Bound>>)->O
             demand[eq].0 += plan.outputs_s.get(item)? / ports.sinks.len() as f64;
         }
     }
-    compress(machines, demand,outlet_fraction)
+    compress(machines, demand,outlet_fraction,transfers)
 }
 
-fn compress(mut machines: Vec<Machine>, demand: Vec<(f64, f64)>,outlet_fraction:f64) -> Option<Model> {
+fn compress(mut machines: Vec<Machine>, demand: Vec<(f64, f64)>,outlet_fraction:f64, transfers:Vec<capacity::Transfer>) -> Option<Model> {
     let mut groups = BTreeMap::new();
     for (id, machine) in machines.iter().enumerate() {
         groups
-            .entry((machine.op, machine.signature.clone()))
+            .entry((machine.op, machine.signature.clone(), (!transfers.is_empty()).then_some(id)))
             .or_insert_with(Vec::new)
             .push(id);
     }
@@ -335,7 +389,7 @@ fn compress(mut machines: Vec<Machine>, demand: Vec<(f64, f64)>,outlet_fraction:
         row
     };
     limits.push((unit(0), outlet_fraction));
-    for (i, ((_, signature), ids)) in groups.into_iter().enumerate() {
+    for (i, ((_, signature, _), ids)) in groups.into_iter().enumerate() {
         let column = i + 1;
         for (eq, amount) in signature {
             limits[eq].0[column] += f64::from_bits(amount);
@@ -352,6 +406,7 @@ fn compress(mut machines: Vec<Machine>, demand: Vec<(f64, f64)>,outlet_fraction:
         limits,
         width,
         first_cap,
+        transfers,
     })
 }
 
@@ -359,9 +414,22 @@ impl Model {
     fn fraction(&self) -> Option<f64> {
         let mut objective = vec![0.; self.width];
         objective[0] = -1.;
-        crate::linear::minimum(&objective, self.limits.clone())
-            .ok()
-            .map(|x| x[0].clamp(0., 1.))
+        let mut limits=self.limits.clone();
+        for _ in 0..=self.width {
+            let x=crate::linear::minimum(&objective, limits.clone()).ok()?;
+            let previous=limits.len();
+            for route in &self.transfers {
+                if let Some(inequality)=route.separate(&self.machines,&x) {
+                    #[cfg(not(target_arch="wasm32"))]
+                    if std::env::var_os("FBG_TRACE_SUPPLY").is_some() {
+                        eprintln!("{} cut at {:.6}, limit {:.6}",route.item,x[0],inequality.1);
+                    }
+                    limits.push(inequality);
+                }
+            }
+            if limits.len()==previous {return Some(x[0].clamp(0.,1.))}
+        }
+        None
     }
 }
 
@@ -377,7 +445,7 @@ pub(crate) fn assess(
     let mut balance = model(b, plan)?;
     let fraction = balance.fraction()?;
     let mut changes = Vec::new();
-    if fraction >= 1. - crate::plan::EPS {
+    if plan.nodes.is_empty() && fraction >= 1. - crate::plan::EPS {
         changes = priority::reserve(b, plan, &mut balance, loads);
     }
     Some((fraction, changes))

@@ -14,6 +14,7 @@ mod side;
 #[cfg(test)]
 mod tests;
 mod wet;
+mod opposed;
 
 fn long_transfers(policy: &Policy, item: &str, per_machine: f64) -> usize {
     let capacity = inserters::hand_capacity(LONG);
@@ -392,6 +393,39 @@ impl Pair<'_> {
 }
 
 pub(super) fn select(
+    plan: &Plan,
+    policy: &Policy,
+    step: usize,
+    name: &str,
+    qty: f64,
+) -> Option<Block> {
+    let ordinary = standard(plan, policy, step, name, qty).or_else(|| {
+        let feed = policy.contact.as_deref()?;
+        coupled::select(plan, policy, step, name, qty, feed)
+            .or_else(|| contact::adjacent(plan, policy, step, name, qty, feed))
+    });
+    if !(policy.facing_suppliers || policy.contact.is_some()) {
+        return ordinary;
+    }
+    let Some(pair) = opposed::select(plan, policy, step, name, qty) else {
+        return ordinary;
+    };
+    let Some(mut parent) = ordinary else {
+        return Some(pair);
+    };
+    // Equal incident flows let the joint placer compare the two contact
+    // arrangements without reconnecting the supply graph. With different
+    // port budgets the graph must be rebuilt for the other alternative.
+    if parent.full == pair.full {
+        let slot = (forms::ASSEMBLY..forms::TERMINALS).find(|id| !parent.forms.contains_key(id));
+        if slot.is_some_and(|id| parent.offer(id, pair.cell.clone())) {
+            return Some(parent);
+        }
+    }
+    Some(if policy.variant.is_multiple_of(2) { parent } else { pair })
+}
+
+fn standard(
     plan: &Plan,
     policy: &Policy,
     step: usize,

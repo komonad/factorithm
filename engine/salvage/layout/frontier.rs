@@ -60,6 +60,7 @@ fn measure(
         trial,
         false,
         Some(&mut limit),
+        None,
     )?;
     let probe = crate::towers::project(job, &plant.net.factory, trial, &g, &p)?;
     let length = probe.routes.belts.iter().map(|r| r[0]).sum::<usize>() + probe.routes.pipe_tiles;

@@ -54,6 +54,13 @@ export function searchSession(config, coordinator, requested) {
   let recentGain = null;
   let windowSize = 0;
   const active = new Map();
+  let previews = 0;
+  let previewSize = null;
+  let lastUpdate = -Infinity;
+  let routes = 0;
+  let routed = 0;
+  let lastConflict = "";
+  const tasks = new Map();
   const state = () => ({
     step,
     completed,
@@ -77,17 +84,54 @@ export function searchSession(config, coordinator, requested) {
     stagnant,
     recent_gain: recentGain,
     window: windowSize,
+    previewed: previews > 0 && trial == null,
+    previews,
+    previewSize: trial == null ? previewSize : null,
+    tasks: [...tasks.values()],
+    routes,
+    routed,
+    lastConflict,
     active: active.size,
     active_refining: parallel ? [...active.values()].filter(Boolean).length : null,
   });
 
   // Track work actually in flight. Queued replies and idle workers are not computing trials.
-  async function compute(worker, signal, task) {
+  async function compute(worker, signal, report, task) {
     active.set(worker, task?.refinement);
+    const thread = worker === coordinator ? 1 : clients().indexOf(worker) + 1;
+    const round = (task?.trial ?? step) + 1;
+    const work = { thread, round, label: task?.refinement ? "局部优化" : "排布生产单元" };
+    tasks.set(worker, work);
+    const notify = (update) => {
+      if (signal.aborted || !active.has(worker)) return;
+      if (update.preview) {
+        if (trial != null) return;
+        previews++;
+        const { depth, interface_width: width } = update.preview.metrics ?? {};
+        previewSize = depth && width ? [depth, width] : null;
+      } else if (update.batch) {
+        work.batch = update.batch;
+        tasks.set(worker, { ...work, label: "" });
+      } else if (update.route) {
+        routes++;
+        if (update.failure) lastConflict = update.failure;
+        else routed++;
+      } else if (update.label) {
+        tasks.set(worker, { ...work, label: update.label, index: update.index, count: update.count });
+      }
+      // Report a stable foreground task. The detail view includes the other
+      // active threads without switching the headline at each worker event.
+      const now = performance.now();
+      if (!update.preview && !update.batch && now - lastUpdate < 100) return;
+      lastUpdate = now;
+      const first = tasks.values().next().value;
+      report({ label: first?.label, preview: update.preview });
+    };
     try {
-      return await call(worker, task ? 13 : 4, task ?? null, signal);
+      return await call(worker, task ? 13 : 4, task ?? null, signal, notify);
     } finally {
       active.delete(worker);
+      tasks.delete(worker);
     }
   }
 
@@ -203,7 +247,7 @@ export function searchSession(config, coordinator, requested) {
         await extend(signal);
         if (paused) break;
       }
-      const summary = await compute(coordinator, signal);
+      const summary = await compute(coordinator, signal, report);
       completed = ++step;
       await publish(summary, signal, report);
       if (step === limit && trial === null) await call(coordinator, 10, null, signal);
@@ -226,7 +270,7 @@ export function searchSession(config, coordinator, requested) {
         ready.push({ worker, ...event });
         wake?.();
       };
-      compute(worker, signal, task).then(
+      compute(worker, signal, report, task).then(
         (answer) => finish({ answer }),
         () => finish({ task }),
       );
@@ -273,7 +317,7 @@ export function searchSession(config, coordinator, requested) {
       if (limit === null && !paused && status.completed) await throttle(started, threads);
       if (status.done && !pending.size) continue;
       if (!workers.size && status.tasks.length) {
-        answers.push(await compute(coordinator, signal, status.tasks[0]));
+        answers.push(await compute(coordinator, signal, report, status.tasks[0]));
       } else if (pending.size) {
         if (!ready.length)
           await new Promise((resolve) => {
@@ -286,7 +330,7 @@ export function searchSession(config, coordinator, requested) {
         if (task) {
           // Evaluations are pure. Recompute only the lost ticket, then commit its ID once.
           retire(worker);
-          answers.push(await compute(coordinator, signal, task));
+          answers.push(await compute(coordinator, signal, report, task));
         } else {
           if (answer.cached) workers.set(worker, answer.id);
           answers.push(answer);
@@ -299,6 +343,7 @@ export function searchSession(config, coordinator, requested) {
 
   function close() {
     active.clear();
+    tasks.clear();
     coordinator.close?.();
     for (const worker of workers.keys()) worker.close?.();
     workers.clear();

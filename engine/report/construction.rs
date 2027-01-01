@@ -1,5 +1,5 @@
 //! Construction uses ordinary belts and pipes on the same boundary cells
-//! as the measured supplies. Only the simulator provides electrical energy.
+//! as the measured supplies. The test power interface stays outside the blueprint.
 use super::*;
 
 fn physical_name(e: &Entity, plan: &Plan) -> Option<&'static str> {
@@ -42,6 +42,13 @@ fn prime(doc: &mut Value, b: &Board, plan: &Plan) -> Option<()> {
     Some(())
 }
 
+pub(super) fn rolling_stock(doc: &mut Value) {
+    let connections=doc["blueprint"]["entities"].as_array().into_iter().flatten()
+        .filter(|e|e["name"]=="cargo-wagon")
+        .map(|e|json!({"stock":e["entity_number"]})).collect::<Vec<_>>();
+    if !connections.is_empty(){doc["blueprint"]["stock_connections"]=json!(connections);}
+}
+
 fn adapters(doc: &mut Value, b: &Board, plan: &Plan) -> Option<()> {
     let entities = doc["blueprint"]["entities"].as_array_mut()?;
     if entities.len() != b.entities.len() {
@@ -82,13 +89,49 @@ fn adapters(doc: &mut Value, b: &Board, plan: &Plan) -> Option<()> {
         wires.push([x, a, y, z]);
     }
     doc["blueprint"]["wires"] = json!(wires);
+    rolling_stock(doc);
     Some(())
 }
 
 pub(super) fn encode(mut doc: Value, b: &Board, plan: &Plan) -> Option<String> {
     plan.quality.build(plan.modules, || prime(&mut doc, b, plan))?;
     adapters(&mut doc, b, plan)?;
-    let mut lines = vec!["接入外部电网，入口与出口按从上到下排列。".to_owned()];
+    let mut lines=vec![if let Some(grid)=&plan.power {
+        format!("稳定净供电 {} MW，内用预留 {:.3} MW。",grid.target_mw,grid.internal_mw)
+    }else{"接入外部电网，入口与出口按从上到下排列。".to_owned()}];
+    if b.entities.iter().any(|e|e.storage_silo()) {
+        lines.push("分拣井使用优质火箭部件配方，普通物品存入货舱。".to_owned());
+    }
+    for node in &plan.nodes{
+        if let Some(resource)=node.details["deposit"].as_str(){
+            lines.push(format!("{} × {}  置于 {} 矿床。",label(&node.entity),node.count,label(resource)));
+        }else if let Some(tile)=node.details["tile"].as_str(){
+            lines.push(format!("{} × {}  取液或投放位置需为 [tile={tile}]。",label(&node.entity),node.count));
+        }else if let Some(tech)=node.details["technology"].as_str(){
+            lines.push(format!("[technology={tech}]  {:.3} 研究单位/分。",node.rate_s*60.));
+        }else if node.entity=="rocket-silo"{
+            if let Some(manifest)=node.details["cargo"].as_object().filter(|v|!v.is_empty()){
+                let load=manifest.iter().map(|(item,q)|format!("[item={item}] × {q}")).collect::<Vec<_>>().join("、");
+                lines.push(format!("在轨道平台设置从 [planet={}] 进口，单次最小请求量 {load}。地面发射井由机械臂装货，关闭自动物流请求。",plan.surface));
+            }else{
+                lines.push(format!("发射上限 {:.3} 次/分，需外部平台请求或手动发射。",node.rate_s*60.));
+            }
+        }else if node.role=="storage"{
+            lines.push(format!("蓄电器 × {}，白天并网充电。",node.count));
+        }
+    }
+    let mut ignition=std::collections::BTreeMap::new();
+    for e in b.entities.iter().filter(|e|e.attrs["tags"]["factorithm_node"].is_string()){
+        for item in e.attrs["items"].as_array().into_iter().flatten(){
+            if item["items"]["in_inventory"][0]["inventory"]==1{
+                let fuel=item["id"]["name"].as_str()?;
+                *ignition.entry(fuel).or_insert(0)+=item["items"]["in_inventory"][0]["count"].as_u64()?;
+            }
+        }
+    }
+    for (fuel,count) in ignition{
+        lines.push(format!("冷启动燃料  [item={fuel}] × {count}，由建造机器人预装。"));
+    }
     for (role, title) in [(false, "左侧进料"), (true, "右侧出货")] {
         let mut ports = b
             .ports
@@ -98,7 +141,12 @@ pub(super) fn encode(mut doc: Value, b: &Board, plan: &Plan) -> Option<String> {
         ports.sort_by_key(|(p, _, _)| (p.1, p.0));
         let items = ports
             .iter()
-            .map(|(_, k, _)| {
+            .map(|(p, k, _)| {
+                if let Some(e)=b.get(*p).filter(|e|e.name==LOAD && !role){
+                    if let Some(right)=e.attrs["filters"][1]["name"].as_str().filter(|&name|name!=k){
+                        return format!("（左 [item={k}] · 右 [item={right}]）");
+                    }
+                }
                 let kind = if data().is_fluid(k) { "fluid" } else { "item" };
                 format!("[{kind}={k}]")
             })

@@ -175,7 +175,7 @@ impl Space {
         // Underground pipes pair along one axis. A perpendicular crossing
         // is independent, but a parallel mouth could intercept either end.
         if t.inside().chain([t.a, t.b]).any(|p| {
-            self.axis
+            b.tunnel_barriers.get(&p).is_some_and(|mask|mask&(1<<3)!=0) || self.axis
                 .get(&(p, t.d % 2))
                 .is_some_and(|owner| !edit.path.contains(owner))
         }) {
@@ -209,13 +209,31 @@ impl Space {
 }
 
 fn trim(b: &mut Board, map: &Space, pins: &BTreeMap<P, u8>, budget: usize) -> bool {
-    let leaves = graph::unused_branches(b, map, pins, budget);
+    let leaves = graph::unused_branches(b, map, pins, budget, false);
     if leaves.is_empty() {
         return false;
     }
     b.tunnels.retain(|t| t.layer != 3 || !leaves.contains(&t.a));
     refresh(b, &BTreeMap::new(), &leaves);
     true
+}
+
+/// Final routing owns both the surface and the bores. Removing a pipe
+/// can expose several underground spans. Reopen them in the same draft,
+/// leaving lane selectors and occupied crossings intact.
+pub(crate) fn resolved(b: &Board) -> Option<(Board, usize)> {
+    let map = Space::read(b)?;
+    let leaves = graph::unused_branches(b, &map, &graph::outlets(b), usize::MAX, true);
+    if leaves.is_empty() {
+        return None;
+    }
+    let mut draft = b.clone();
+    draft.tunnels.retain(|t| t.layer != 3 || !leaves.contains(&t.a));
+    refresh(&mut draft, &BTreeMap::new(), &leaves);
+    draft.finish_spans().ok()?;
+    draft.check_belt_spans().ok()?;
+    crate::pipeline::check(&draft, crate::pipeline::LIMIT).ok()?;
+    Some((draft, leaves.len()))
 }
 
 /// Moving a junction during service placement may detach its previous lead.

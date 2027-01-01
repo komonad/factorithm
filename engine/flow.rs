@@ -13,6 +13,24 @@ mod lanes;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod origin;
 mod sources;
+mod transport;
+
+pub(crate) fn shipment_pairs(
+    k: &str,
+    sources: &[Flow],
+    sinks: &[Flow],
+) -> Answer<Vec<(usize, usize)>> {
+    let exact = sources::independent(sources, sinks);
+    let ships = if let Some(v) = (!exact)
+        .then(|| transport::spatial(sources, sinks))
+        .flatten()
+    {
+        v
+    } else {
+        allocate(k, sources, sinks, None)?
+    };
+    Ok(ships.into_iter().map(|s| (s.a, s.z)).collect())
+}
 
 #[derive(Clone, Default)]
 pub struct Bus {
@@ -21,6 +39,9 @@ pub struct Bus {
     pub margin: Option<f64>,
     pub draw_limits: Map<std::ops::RangeInclusive<f64>>,
     pub separate_draws: bool,
+    pub spatial_inputs: bool,
+    /// A separate producer supplies the other input of this merge.
+    pub(crate) supplemented: BTreeSet<P>,
 }
 
 pub(crate) struct Feeder {
@@ -64,6 +85,16 @@ impl Bus {
             &mut self.sinks
         };
         group.entry(t.name.clone()).or_default().push(t);
+    }
+    pub(crate) fn add_consumers(&mut self, graph: &crate::synthesis::Graph, offsets: &[P]) {
+        for &z in &graph.external {
+            let sink = graph.sink(z);
+            let block = &graph.blocks[z.owner];
+            if block.kind == "join" && block.details["provider"].is_u64() {
+                self.supplemented.insert(sink.pin.p + offsets[z.owner]);
+            }
+            self.add(sink.clone(), offsets[z.owner], false);
+        }
     }
     pub fn median(&self, k: &str, source: bool, h: i32) -> i32 {
         let group = if source { &self.sources } else { &self.sinks };
@@ -487,7 +518,7 @@ fn wire(
                         && (a.pin.d + 2) % 4 != v.pin.d
                         && joined.insert(p)
                 }) else {
-                    return Err(format!("{} 端口接近路径重叠", label(&v.name)));
+                    return Err(format!("{} 端口接近路径重叠 {p:?}", label(&v.name)));
                 };
                 direct.push(Link {
                     from: source.pin,
@@ -547,6 +578,12 @@ fn wire(
                     continue;
                 }
                 let bounds = bus.draw_limits.get(k);
+                if bus.spatial_inputs && bounds.is_none() {
+                    if let Some(ships) = transport::spatial(sources, sinks) {
+                        assignments.insert(k.clone(), ships);
+                        continue;
+                    }
+                }
                 let pool = if !bus.separate_draws
                     && bounds.is_none_or(|limit| {
                         sources
@@ -577,7 +614,7 @@ fn wire(
         let balanced = if let Some(ships) = assignments.remove(k) {
             Some(ships)
         } else if distributed && !sources::independent(sources, sinks) {
-            hubs.exchange(k, sources, sinks)?
+            hubs.exchange(k, sources, sinks, &bus.supplemented, fixed)?
         } else {
             None
         };

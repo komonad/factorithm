@@ -166,6 +166,7 @@ fn quote(
     let coverage = crate::towers::estimated_coverage(job, demand, trial, graph, p);
     json!({
         "wire":wire, "internal":internal, "length":wire+internal,
+        "equipment":crate::synthesis::Estimate::from_graph(graph),
         "size":xy(p.size), "links":p.links.len(),"blocked":blocked,
         "coverage":coverage, "by_item":by_item,
         "reserve": super::contention::reserve(graph), "intake":intake(p)
@@ -174,6 +175,19 @@ fn quote(
 
 pub fn floor_model(input: &str) -> Answer<String> {
     inspect(input, Detail::Snapshot)
+}
+
+pub fn direct_cells(input:&str)->Answer<String>{
+    let job=Job::parse(input)?;
+    let plan=plan::for_layout(&job)?;
+    let job=&*job.for_surface(&plan.surface);
+    let trial=job.floor.get("variant").and_then(Value::as_u64).unwrap_or_default() as usize;
+    let demand=search::design_plan(job,&plan);
+    job.inserters.scope(||job.quality.build(job.modules,||crate::inserters::supply(&plan,||{
+        let graph=synthesis::lower(job,&demand,trial)?;
+        let candidates=synthesis::bank_sets(job,&demand,trial)?;
+        Ok(json!({"baseline":synthesis::Estimate::from_graph(&graph),"candidates":candidates}).to_string())
+    })))
 }
 
 pub fn floor_banks(input:&str)->Answer<String>{
@@ -214,7 +228,7 @@ fn inspect(input: &str, detail: Detail) -> Answer<String> {
     let plan = plan::for_layout(&job)?;
     let variant = job.floor.get("variant").and_then(Value::as_u64);
     let job = &*job.for_surface(&plan.surface);
-    let demand = search::design_plan(job, &plan);
+    let demand = if plan.nodes.is_empty() {search::design_plan(job,&plan)} else {plan.clone()};
     let evaluate =
         |settings: &Job, demand:&Plan, trial: usize, g: &Graph, p: &super::Placement| -> Answer<Value> {
             let mut value = quote(settings, demand, trial, g, p);

@@ -15,6 +15,7 @@ type Feed = Vec<(String, u64)>;
 /// Size alternatives within a single job and build only selected return circuits.
 #[derive(Default)]
 pub(super) struct Sinks {
+    savings:Rates,
     pitch: i32,
     sizes: std::collections::BTreeMap<Feed, Answer<P>>,
     programs: std::collections::BTreeMap<(Feed, Feed), Answer<overflow::Schedule>>,
@@ -27,6 +28,12 @@ impl Sinks {
             pitch,
             ..Default::default()
         }
+    }
+    pub fn guide(&mut self, solver:&serde_json::Value) {
+        self.savings=solver["recovery"]["manufacturing"].as_array().into_iter().flatten().filter_map(|v|{
+            let gain=v["saved_per_run"].as_f64()?;
+            (gain>crate::plan::EPS).then_some((v["recipe"].as_str()?.to_string(),gain))
+        }).collect();
     }
     pub fn height(&self) -> i32 {
         self.modules.values().map(|(_, v)| v.1).max().unwrap_or(0)
@@ -55,7 +62,7 @@ impl Sinks {
     ) -> Answer<&overflow::Schedule> {
         self.programs
             .entry((Self::key(rates), Self::key(available)))
-            .or_insert_with(|| overflow::Schedule::plan(rates, available, job, self.pitch))
+            .or_insert_with(|| overflow::Schedule::guided(rates, available, job, self.pitch, &self.savings))
             .as_ref()
             .map_err(Clone::clone)
     }

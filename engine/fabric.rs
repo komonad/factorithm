@@ -364,11 +364,28 @@ pub(crate) fn negotiated(
 ) -> Answer<usize> {
     let mut opts = Rules::new(Some(job), false);
     let mut draft = b.clone();
-    let mut result=solve(&mut draft,size,links,seed,prices,Some(&opts));
-    if result.is_err() && reopen_departures(b,size,links,job) {
+    let mut conflict=Conflict::default();
+    let mut result=solve_report(&mut draft,size,links,seed,prices,Some(&opts),&mut conflict);
+    let congested=match &conflict{
+        Conflict::Access{..}|Conflict::Path(_)=>true,
+        Conflict::Capacity(positions)=>positions.len()<=6,
+        _=>false,
+    };
+    let stock=congested && job.floor.get("recovery_pack").is_some_and(|v|v==true)
+        && !job.allocation.contains_key("source_turns")
+        && lanes::headings(b,size,links).iter().any(|&mask|mask!=0);
+    if result.is_err() && (stock || reopen_departures(b,size,links,job)) {
         draft.clone_from(b);
         opts.source_turns=true;
         result=solve(&mut draft,size,links,seed,prices,Some(&opts));
+    }
+    if result.is_err() && congested && opts.cohesive && !links.is_empty() {
+        let mut mixed = b.clone();
+        opts.bury_belts = true;
+        if let Ok(run) = solve(&mut mixed, size, links, seed, prices, Some(&opts)) {
+            result = Ok(run);
+            draft = mixed;
+        }
     }
     if result.is_err() && links.is_empty() && !b.terminals.is_empty()
         && b.tails.is_empty() && b.hands.is_empty()
@@ -543,7 +560,7 @@ fn solve_once(
     check_grid(size)?;
     let cells = size.area() as usize;
     let flex=terminals::Terminals::collect(b,size,links,rules.is_some_and(|r|r.movable_inputs),
-        rules.is_some_and(|r|r.inventory_contacts));
+        rules.is_some_and(|r|r.inventory_contacts),rules.is_none_or(|r|r.group_inputs));
     let pools = if rules.is_some() {
         hand_pools(b).into_iter().filter(|(used,_)|used.iter().all(|p|!flex.free.contains(p))).collect()
     } else {
@@ -556,8 +573,12 @@ fn solve_once(
     let mut blocked = router::Obstacles::default();
     // A fixed belt can yield a temporary surface socket. Price that choice
     // and commit all resulting tunnel intervals in the same transaction.
-    let yielding = (links.is_empty() && mobile.is_empty() && rules.is_some_and(|r|r.bury_belts))
-        .then(||crate::heat::Crossings::new(b,&access::protected(b)));
+    let yielding = rules.is_some_and(|r| r.bury_belts).then(|| {
+        let mut pins = access::protected(b);
+        pins.extend(links.iter().flat_map(|link| [link.from.p, link.to.p]));
+        pins.extend(flex.free.iter().copied());
+        crate::heat::Crossings::new(b, &pins)
+    });
     let mut movable = BTreeSet::new();
     for &p in b.occ.keys().chain(&b.reserved) {
         if !p.inside(size) {
@@ -568,6 +589,17 @@ fn solve_once(
             movable.insert(p);
         } else if !mobile.contains_key(&p) && !flex.free.contains(&p) {
             blocked.insert(p.index(w));
+        }
+    }
+    if yielding.is_some() && !links.is_empty() && movable.is_empty() {
+        return Err("没有可让出的输送带段".into());
+    }
+    for (&p,&mask) in &b.tunnel_barriers {
+        if !p.inside(size){return Err(format!("地下通行限制超出网格 {p:?}"))}
+        for layer in [1,3,7] {
+            if mask & (1<<layer)!=0 {
+                for axis in 0..2{blocked.insert((layer+axis)*cells+p.index(w));}
+            }
         }
     }
     for t in &b.tails {
@@ -599,6 +631,8 @@ fn solve_once(
     let mut spec=router::Request {
         w:w as usize, h:h as usize, rounds, seed,
         compact:rules.is_none_or(|r|r.compact), blocked,
+        cohesive:rules.is_some_and(|r|r.cohesive),
+        patience:rules.map_or(if large {18}else{0},|v|v.patience),
         costs:rules.map_or_else(router::Costs::default, |opts|opts.costs),
         ..Default::default()
     };
@@ -699,8 +733,6 @@ fn solve_once(
             .collect::<Vec<_>>();
         // An empty reservation cannot keep a tunnel underground. Crossing
         // an open belt end there may feed the expanded surface span.
-        let patience = if rules.is_none() && large { 18 } else { 0 };
-        spec.patience=patience;
         for &p in reserved {
             let end = [N, E, S, W].into_iter().any(|d| {
                 b.feeds_belt(p.step(d, -1), d)
@@ -730,6 +762,11 @@ fn solve_once(
         crate::report::hull::marginal(b,size).into_iter()
             .map(|tiles| tiles.saturating_mul(rate).min(128) as u8).collect::<Vec<_>>()
     } else { vec![] };
+    if let Some(price)=rules.map(|r|r.outline_price).filter(|&v|v>0){
+        if let Some((P(x,y),P(u,v)))=b.production_bounds(){
+            spec.outline=Some(([x,y,u,v],price));
+        }
+    }
     let sockets=spec.sockets.clone();
     let point = |i: usize| P(i as i32 % w, i as i32 / w);
     spec.merges.retain(|m|m.inputs.iter().all(|&n|!flex.active(n-fluid_count)));
@@ -788,6 +825,7 @@ fn solve_once(
     }
     };
     let Surface::Write(b)=surface else {return Err("预布线返回了完整路径".into());};
+    let displaced = yielding.is_some();
     if let Some(relief)=yielding {
         let pads=paths.iter().flatten().flat_map(|e|[point(e.from),point(e.to)])
             .filter(|p|movable.contains(p)).collect::<BTreeSet<_>>();
@@ -800,9 +838,13 @@ fn solve_once(
     let links=if choices.is_empty(){links}else{
         selected=links.to_vec();
         released=flex.install(b,&mut selected,&choices,fluid_count,w)?;
-        for (point,id) in &mut mobile{*id=b.occ[point];}
         &selected
     };
+    if displaced || !choices.is_empty() {
+        for (point, id) in &mut mobile {
+            *id = *b.occ.get(point).ok_or("调整走线后缺少接料机械臂")?;
+        }
+    }
     for link in links {
         b.tag(link.from.p,&link.item);
         b.tag(link.to.p,&link.item);
@@ -873,12 +915,48 @@ fn solve_once(
         }
     }
     flexible::relocate(b, &pools, mobile)?;
+    if displaced && !links.is_empty() {
+        // The routed paths and the displaced belts share underground layers.
+        b.check_belt_pairs()?;
+    }
     Ok(Run::Routed(n,released))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mandatory_arrival_can_displace_a_crossing_run() -> Answer<()> {
+        let mut b = Board::default();
+        for x in 1..=7 {
+            b.belt(P(x, 5), E)?;
+            b.tag(P(x, 5), "copper-plate");
+        }
+        let link = Link {
+            from: Pin::new(P(4, 1), S),
+            to: Pin::new(P(4, 6), S),
+            item: "iron-plate".into(),
+            rate: 1.,
+        };
+        for pin in [link.from, link.to] {
+            b.belt(pin.p, pin.d)?;
+            b.tag(pin.p, &link.item);
+        }
+        let mut job = crate::plan::Job::parse("{}")?;
+        job.allocation.insert("turns".into(), serde_json::json!(false));
+        job.floor.insert("recovery_pack".into(), serde_json::json!(true));
+        let run = |b: &mut Board| negotiated(b, P(9, 9), std::slice::from_ref(&link), 0, &BTreeMap::new(), &job);
+        let mut pinned = b.clone();
+        pinned.reserved.insert(P(4, 5));
+        let saved = pinned.clone();
+        assert!(run(&mut pinned).is_err());
+        assert!(pinned == saved);
+        run(&mut b)?;
+        assert!(b.tunnels.iter().any(|t| t.d == E && t.inside().any(|p| p == P(4, 5))));
+        assert!(b.feeds_belt(P(4, 5), S));
+        b.check_belt_pairs()
+    }
 
     #[test]
     fn underground_mouth_only_touches_the_machine_on_its_exposed_side() -> Answer<()> {

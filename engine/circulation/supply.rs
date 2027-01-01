@@ -368,15 +368,16 @@ fn panel(
             }
         }
     }
+    for s in [-1, 1] {
+        header(b, c, f, s)?;
+    }
+    rows::place(b, c, f, trial)?;
+    // Recycler orientations depend on the occupied inner edge of each bank.
     fuel(b, c, f, trial)?;
     start::bridge(b, f.mid)?;
     let size = f.size();
     b.reserved
         .extend(rect(P(f.first - 4, 0), P(size.0, size.1)));
-    for s in [-1, 1] {
-        header(b, c, f, s)?;
-    }
-    rows::place(b, c, f, trial)?;
     Ok(taps)
 }
 

@@ -152,6 +152,7 @@ impl Layout {
                "power_links":self.wires.len(),"axial_links":straight,
                "beacons":self.beacons.len(),"interior":centers,"in_run":row.len(),
                "periodic_centers":periodic.centers,"breaks":periodic.breaks(self.beacons.len()),
+               "supported_beacons":periodic.supported,
                "periodic_links":periodic.links,"periodic_sites":periodic.sites,"longest_periodic_run":periodic.longest,
                "run_score":score,"longest_run":longest,
                "machine_run_score":machines.score,"longest_machine_run":machines.longest,

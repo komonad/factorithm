@@ -473,7 +473,9 @@ fn route(job:&Job,plan:&Plan,offers:Vec<Offer>,budget:usize,keep_estimate:bool,t
     let offers=if keep_estimate && offers.first().is_some_and(|o|o.job.design.contains_key("assembly")){
         portfolio::prioritize(offers,budget)
     }else{order(job,offers,keep_estimate)};
-    for offer in offers.into_iter().take(budget){
+    let total = offers.len().min(budget);
+    for (i, offer) in offers.into_iter().take(budget).enumerate(){
+        crate::progress::step("验证新排布", i + 1, total);
         let assignment=&offer.job.floor["assignment"];
         let substitutions=assignment["sites"].as_array().into_iter().flatten().filter_map(|site|{
             let id=site[1].as_u64()?/u64::from(synthesis::forms::STRIDE);
@@ -598,6 +600,7 @@ pub(super) fn solve(
     if !enabled(job, plan) {
         return None;
     }
+    crate::progress::stage("搜索联合排布");
     let mut survey = Survey::default();
     survey.stats.relax = domain == Domain::Relaxed;
     let mut trace = json!({});

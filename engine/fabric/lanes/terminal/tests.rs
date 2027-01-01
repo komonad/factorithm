@@ -31,6 +31,21 @@ fn turnback() -> Answer<Draft> {
 }
 
 #[test]
+fn the_router_receives_the_nearest_collection_endpoint() -> Answer<()> {
+    let mut base=turnback()?;
+    let to=base.links[0].to;
+    assert_eq!(orient_outputs(&mut base,false),1);
+    assert_eq!(base.links[0].from,Pin::new(P(4,9),W));
+    assert_eq!(base.links[0].to,to);
+    assert!((4..=9).all(|x| base.b.get(P(x,9)).unwrap().d==W));
+    assert_eq!(orient_outputs(&mut base,false),0);
+    let mut shared=turnback()?;
+    shared.b.tag(P(6,9),"steel-plate");
+    assert_eq!(orient_outputs(&mut shared,true),0);
+    Ok(())
+}
+
+#[test]
 fn a_backtracking_output_can_leave_from_the_first_drop() -> Answer<()> {
     let draft = turnback()?;
     let mut options = choices(&draft);

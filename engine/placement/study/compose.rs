@@ -164,6 +164,7 @@ fn render(spec: Design, job: &Job, plan: &Plan) -> Answer<String> {
         heating,
         replay: Value::Null,
         compaction_sites: None,
+        dispatch: None,
     };
     result.check(job, plan)?;
     result.metrics["planned_capacity"] = json!(rates);

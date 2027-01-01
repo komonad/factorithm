@@ -569,7 +569,12 @@ impl Program {
         let mut pending = vec![Vec::<(usize, bool, f64)>::new()];
         let objective = |x: &[f64]| cost.iter().zip(x).map(|(k, x)| k * x).sum::<f64>();
         let mut last_error = None;
+        let mut explored = 0;
         while let Some(branch) = pending.pop() {
+            explored += 1;
+            if explored % 64 == 0 {
+                crate::progress::step("整数规划分支", explored, 0);
+            }
             let relaxation = if self.integers.is_empty() {
                 let mut model = rows.clone();
                 for &(i, upper, v) in &branch {

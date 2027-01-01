@@ -16,6 +16,7 @@ mod anneal;
 mod banks;
 pub(crate) mod contention;
 mod contour;
+pub(crate) mod dock;
 mod crossings;
 pub(crate) mod density;
 mod estimate;
@@ -26,6 +27,7 @@ mod fluids;
 mod jitter;
 pub(crate) mod joint;
 mod junction;
+pub(crate) mod lanes;
 mod manifold;
 pub(crate) mod orientation;
 mod pair;
@@ -88,6 +90,7 @@ struct Settings {
     compact_sinks: bool,
     pivot: bool,
     escape: f64,
+    inlet_phase: Option<usize>,
 }
 
 fn setting<T: DeserializeOwned>(job: &Job, key: &str, default: T) -> Answer<T> {
@@ -96,6 +99,10 @@ fn setting<T: DeserializeOwned>(job: &Job, key: &str, default: T) -> Answer<T> {
     } else {
         Ok(default)
     }
+}
+
+pub(crate) fn default_aisle(trial: usize) -> i32 {
+    if trial % 5 >= 3 { 5 } else { 4 }
 }
 
 impl Settings {
@@ -117,7 +124,7 @@ impl Settings {
             supplies: Sources::default(),
             rows: setting(job, "rows", 0)?,
             gap: setting(job, "gap", gap)?,
-            aisle: setting(job, "aisle", if crowded { 5 } else { 4 })?,
+            aisle: setting(job, "aisle", default_aisle(trial))?,
             border: setting(job, "border", if cold { 5 } else { 3 })?,
             aspect: setting(job, "aspect", [2.2, 1.8, 2.8, 2.4][trial % 4])?,
             seed: setting(job, "seed", job.seed.wrapping_add(trial as u32))?,
@@ -168,6 +175,8 @@ impl Settings {
             compact_sinks: setting(job, "compact_sinks", true)?,
             pivot: setting(job, "pivot", true)?,
             escape: setting(job, "escape", if crowded { 1.5 } else { 1. })?,
+            inlet_phase: job.allocation.get("movable_inputs").is_some_and(|v|v==true)
+                .then_some(trial),
         };
         if !floor.aspect.is_finite()
             || floor.aspect <= 0.
@@ -358,6 +367,11 @@ impl Outline {
         let f = Settings::new(job, plan, g, trial)?;
         if let Some(value) = job.floor.get("sequence") {
             return adaptive::sequence::frame(g, &f, value);
+        }
+        if !plan.nodes.is_empty() && job.design.get("shared_casting").is_some_and(|v|v==true) {
+            if let Some(order)=adaptive::sequence::stack(g,&f,trial,false){
+                return adaptive::sequence::frame(g,&f,&order)
+            }
         }
         Self::frame(job, plan, g, &f)
     }
@@ -565,6 +579,9 @@ fn mount_cells(
         }
         joint::apply(g, &mut size, &mut offsets, value)?;
     }
+    if setting(job,"feed_ends", !edge_inputs && !plan.nodes.is_empty())? {
+        orientation::rails::assign(g,&offsets,size,&f.supplies)?;
+    }
     let mut t = Topology::new(g)?;
     if let Some(frame) = frame {
         t.shelves.clone_from(&frame.order);
@@ -687,7 +704,7 @@ fn mount_cells(
     }
     let inlet_run=job.allocation.get("inlet_run").and_then(|n|n.as_u64()).map(|n|n as usize);
     let mut links = if edge_inputs {
-        banks::connect(g, plan, &mut b, size, &offsets, inlet_policy,inlet_run)?
+        banks::connect(g, plan, &mut b, size, &offsets, inlet_policy,Some(job))?
     } else {
         banks::internal(g, &offsets)
     };
@@ -732,7 +749,7 @@ fn clip_stops(b: &mut Board, size: P) {
         || b.tails.iter().any(|t| t.channel().chain([t.drop.step(t.forward,-2).step(t.toward,1)]).any(|q|q==*p)));
 }
 
-fn append(b: &mut Board, cell: &Board, by: P) -> Answer<()> {
+pub(crate) fn append(b: &mut Board, cell: &Board, by: P) -> Answer<()> {
     let base = b.hands.len();
     b.append(cell, by)?;
     // Moving a hand is legal only along the original face and tier. Inspect

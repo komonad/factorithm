@@ -119,3 +119,109 @@ fn pattern_is_maximized_in_both_ranking_modes(){
         assert_eq!(crate::search::select_metrics(&order,&[&values[0],&values[1]]).unwrap(),Some(1));
     }
 }
+
+fn workshops(offset: i32) -> Board {
+    let mut b=Board::default();
+    for i in 0..4 {
+        machine(&mut b,P(8*i,0));
+        b.add("assembling-machine-3",P((8+offset)*i,7),N,json!({})).unwrap();
+        b.add("inserter",P(8*i,2),N,json!({})).unwrap();
+        b.pipe(P(8*i,4),"water").unwrap();
+    }
+    b
+}
+
+#[test]
+fn two_regular_processes_need_a_common_translation() {
+    let mut b=workshops(0);
+    let aligned=metrics(&b);
+    assert_eq!(aligned["repeat_pitch"],json!([8,0]));
+    assert_eq!(aligned["repeat_score"],100.);
+    assert_eq!(aligned["repeat_layers"]["sites"]["matched"],8);
+    assert_eq!(aligned["repeat_layers"]["pipes"]["total"],4);
+    b.rotate_cw();
+    let rotated=metrics(&b);
+    assert_eq!(rotated["repeat_score"],aligned["repeat_score"]);
+    assert_eq!(rotated["repeat_pitch"],json!([0,8]));
+    let drift=metrics(&workshops(1));
+    assert!(drift["repeat_pitch"].is_null());
+    assert_eq!(drift["repeat_score"],0.);
+    assert_eq!(drift["repeat_loss"],72.);
+}
+
+#[test]
+fn a_transport_run_cannot_vote_for_a_different_pitch() {
+    let mut b=workshops(0);
+    for x in -30..=30 {
+        b.belt(P(x,13),E).unwrap();
+    }
+    for x in [0,8,16,24] {
+        b.add("inserter",P(x,-2),if x==8 { E }else{N},json!({})).unwrap();
+    }
+    let result=metrics(&b);
+    assert_eq!(result["repeat_pitch"],json!([8,0]));
+    assert_eq!(result["repeat_layers"]["arms"]["matched"],6);
+    assert_eq!(result["repeat_layers"]["belts"]["matched"],61);
+    assert!(result["repeat_score"].as_f64().unwrap()<100.);
+    assert!(metrics(&grid(0))["repeat_score"].is_null());
+}
+
+#[test]
+fn mirrored_halves_preserve_recipes_and_reverse_horizontal_hands() {
+    let mut b=Board::default();
+    for x in [-6,4] {
+        machine(&mut b,P(x,0));
+        b.add("assembling-machine-3",P(x,8),N,json!({})).unwrap();
+        b.add("inserter",P(x,3),if x<0{E}else{crate::board::W},json!({})).unwrap();
+    }
+    b.pipe(P(-1,10),"water").unwrap();
+    let result=metrics(&b);
+    assert_eq!(result["mirror_axis"],json!(["x",6.5]));
+    assert_eq!(result["mirror_layers"]["arms"]["matched"],2);
+    assert_eq!(result["mirror_layers"]["pipes"]["matched"],1);
+    assert_eq!(result["mirror_score"],100.);
+    let sites=[P(-4,-4),P(-1,-4),P(2,-4),P(12,-4)];
+    assert_eq!(pad_pairs(&b,sites.into_iter()),[(P(-4,-4),P(2,-4))]);
+    b.rotate_cw();
+    assert_eq!(metrics(&b)["mirror_score"],result["mirror_score"]);
+    assert_eq!(metrics(&b)["mirror_axis"],json!(["y",6.5]));
+}
+
+#[test]
+fn a_smaller_axis_can_explain_more_of_the_service_layers() {
+    let mut b=Board::default();
+    for x in [0,7,14,21]{
+        for y in [0,12]{
+            machine(&mut b,P(x,y));
+            b.add("assembling-machine-3",P(x,y+4),N,json!({})).unwrap();
+            b.add("inserter",P(x,x/7+y+6),N,json!({})).unwrap();
+        }
+    }
+    let result=metrics(&b);
+    assert_eq!(result["repeat_pitch"],json!([0,12]));
+    assert_eq!(result["repeat_score"],100.);
+}
+
+#[test]
+fn local_mismatches_cost_their_footprint_even_beside_a_longer_row() {
+    let mut b = Board::default();
+    for i in 0..6 {
+        machine(&mut b, P(i * 8, 0));
+        b.beacon(P(i * 8, 4)).unwrap();
+        b.pipe(P(i * 8, -2), "water").unwrap();
+        b.belt(P(i * 8, -3), E).unwrap();
+    }
+    assert_eq!(metrics(&b)["row_mismatch_tiles"], 0);
+    b.beacon(P(12, 3)).unwrap();
+    b.pipe(P(10, -2), "water").unwrap();
+    b.belt(P(9, -4), E).unwrap();
+    let misses = metrics(&b)["row_mismatch_tiles"].as_i64().unwrap();
+    assert_eq!(misses, 11);
+    for x in 0..18 {
+        machine(&mut b, P(5 * x, 16));
+    }
+    for _ in 0..4 {
+        b.rotate_cw();
+        assert_eq!(metrics(&b)["row_mismatch_tiles"], misses);
+    }
+}

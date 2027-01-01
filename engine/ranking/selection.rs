@@ -162,7 +162,7 @@ pub(super) fn priorities(
                 | "beacon_joins"
                 | "beacon_run_score"
                 | "beacon_periodic_links"
-                | "beacon_periodic_sites"
+                | "beacon_order" | "beacon_periodic_sites"
                 | "longest_periodic_run"
                 | "machine_run_score"
                 | "arm_run_score"
@@ -260,6 +260,7 @@ pub(super) fn meets(row: &Value, job: &Job, p: &Plan) -> Answer<bool> {
     }
     let candidate = Candidate {
         compaction_sites: None,
+        dispatch: None,
         b: Board::default(),
         metrics: m.clone(),
         loads: Value::Null,

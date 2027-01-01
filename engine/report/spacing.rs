@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 fn pattern(b:&Board) -> (usize,BTreeSet<usize>) {
     let mut families=BTreeMap::new();
     for (i,e) in b.entities.iter().enumerate() {
-        if e.external() || e.name!=BEACON && !data().machines.contains_key(&e.name) {
+        if e.external() || e.name!=BEACON && !e.production_site() {
             continue;
         }
         families.entry((&e.name,&e.recipe,e.size)).or_insert_with(Vec::new).push((e.pos,i));
@@ -51,9 +51,53 @@ fn largest(rows:&[[i32;3]],lo:P,hi:P) -> (P,P) {
     })
 }
 
+/// Adjacent consumers of the same kind leave a break when the interval
+/// is narrower than another consumer and contains no work site. Moving
+/// a line from the surface into a tunnel leaves the interval unchanged.
+fn receiver_gaps(b:&Board)->usize {
+    let mut lines=BTreeMap::new();
+    let devices=&crate::plan::nodes::data().devices;
+    for e in &b.entities {
+        if !devices.get(&e.name).is_some_and(|m|matches!(m.kind.as_str(),"rocket-silo"|"lab")){continue}
+        for vertical in [false,true] {
+            let P(x,y)=if vertical{P(e.pos.1,e.pos.0)}else{e.pos};
+            let size=if vertical{P(e.size.1,e.size.0)}else{e.size};
+            lines.entry((&e.name,vertical,size,y)).or_insert_with(Vec::new).push(x);
+        }
+    }
+    let mut cells=BTreeSet::new();
+    for ((_,vertical,P(w,h),axis),mut xs) in lines {
+        xs.sort_unstable();
+        for limits in xs.windows(2) {
+            let gap=limits[1]-limits[0]-w;
+            if !(1..w).contains(&gap){continue}
+            let start=P(limits[0]+(w+1)/2,axis-h/2);
+            let span=||rect(start,start+P(gap,h)).map(|P(x,y)|if vertical{P(y,x)}else{P(x,y)});
+            if span().any(|p|b.get(p).is_some_and(|e|e.production_site() || e.name==BEACON)){continue}
+            cells.extend(span());
+        }
+    }
+    cells.len()
+}
+
 pub(super) fn measure(b:&Board,lo:P,hi:P,m:&mut Value) {
+    m["receiver_gap_tiles"]=json!(receiver_gaps(b));
+    let (gap,run,sides)=edge::measure(b,lo,hi);
+    m["route_gap_tiles"]=json!(gap);
+    m["longest_route_gap"]=json!(run);
+    m["route_gap_by_side"]=json!(sides);
     let rows=hull::open_rows(b,lo,hi,&[]);
-    let gaps=rows.iter().map(|&[_,a,z]|i64::from(z-a)).sum::<i64>();
+    let (gaps,depth,side)=hull::gap_profile(&rows,lo,hi);
+    m["equipment_gap_depth"]=json!(depth);
+    m["largest_clear_square"]=json!(side);
+    // In the ranking pass, filling a void with unconnected infrastructure
+    // must not count as moving the two production sites closer together.
+    let (sites, placements) = hull::site_rows(b, lo, hi);
+    m["production_clearance_3"] = json!(placements);
+    let (tiles,nested,_)=hull::gap_profile(&sites,lo,hi);
+    m["site_gap_tiles"]=json!(tiles);
+    m["site_gap_depth"]=json!(nested);
+    m["largest_site_gap"]=json!(largest(&sites,lo,hi).1.area());
     let rectangle=i64::from(largest(&rows,lo,hi).1.area());
     let (eligible,off)=pattern(b);
     let irregular=off.iter().map(|&i|i64::from(b.entities[i].size.area())).sum::<i64>();
@@ -65,7 +109,10 @@ pub(super) fn measure(b:&Board,lo:P,hi:P,m:&mut Value) {
     // A continuous gap incurs its area in addition to the cost of dispersed
     // gaps. All contributions use tiles, including the unfolded routes.
     if let Some(compact)=m["compact"].as_i64(){
-        m["cohesion_cost"]=json!(compact + gaps + rectangle + irregular);
+        let disorder = ["edge_recess_tiles", "detached_site_tiles", "row_mismatch_tiles",
+            "beacon_disorder_area", "receiver_gap_tiles"].into_iter()
+            .map(|key| m[key].as_i64().unwrap_or(0)).sum::<i64>();
+        m["cohesion_cost"]=json!(compact + gaps + depth + rectangle + irregular + disorder);
     }
 }
 
@@ -77,7 +124,9 @@ pub(super) fn annotate(b:&Board,lo:P,hi:P,layout:&mut Value) {
         row[1]-=lo.0;
         row[2]-=lo.0;
     }
-    layout["spacing"]=json!({"gaps":rows,
+    let body = b.body_bounds().unwrap_or((lo, hi));
+    let recess = crate::report::proximity::edge_rows(b, body.0, body.1);
+    layout["spacing"]=json!({"gaps":rows, "edge_recess":recess, "edge_origin":[body.0.0-lo.0,body.0.1-lo.1],
         "largest":[corner.0-lo.0,corner.1-lo.1,size.0,size.1],
         "irregular":pattern(b).1});
 }
@@ -85,6 +134,22 @@ pub(super) fn annotate(b:&Board,lo:P,hi:P,layout:&mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_receiver_seam_survives_a_tunnel_but_excludes_usable_work_sites() {
+        let mut b=Board::default();
+        for p in [P(0,0), P(12,0)] {
+            b.add("rocket-silo",p,N,json!({})).unwrap();
+        }
+        b.underground(P(6,-5),P(6,5),S,3).unwrap();
+        assert_eq!(receiver_gaps(&b),27);
+        b.rotate_cw();
+        assert_eq!(receiver_gaps(&b),27);
+        let p=b.entities[0].pos;
+        let q=b.entities[1].pos;
+        b.beacon(P(p.0,(p.1+q.1)/2)).unwrap();
+        assert_eq!(receiver_gaps(&b),0);
+    }
 
     #[test]
     fn independent_bands_share_pitch_without_requiring_a_grid() {

@@ -28,13 +28,12 @@ fn elbow(b: &Board, p: P) -> bool {
 
 pub(crate) fn transport(b: &Board, m: &mut Value) {
     let (mut belts, mut pipes) = (0, 0);
-    let (mut handling, mut buffers, mut surface) = (0, 0, 0);
+    let (mut handling, mut buffers) = (0, 0);
     let (mut turns, mut bends, mut short, mut shallow) = (0, 0, 0, 0);
     let (mut inline, mut opposing, mut filters) = (0, 0, 0);
     for e in &b.entities {
         let name = e.name.as_str();
         if name.ends_with("belt") {
-            surface += e.size.area();
             belts += 1;
             let sides = [1, 3]
                 .into_iter()
@@ -51,10 +50,8 @@ pub(crate) fn transport(b: &Board, m: &mut Value) {
                 filters += sides;
             }
         } else if name.ends_with("splitter") {
-            surface += e.size.area();
             belts += 2;
         } else if matches!(name, "pipe" | "pipe-to-ground" | "overflow-valve" | "pump") {
-            surface += e.size.area();
             pipes += e.size.area();
             bends += i32::from(name == "pipe" && elbow(b, e.pos));
         } else if name.ends_with("inserter") || name == HEAT {
@@ -63,6 +60,9 @@ pub(crate) fn transport(b: &Board, m: &mut Value) {
             buffers += e.size.area();
         }
     }
+    let surface = belts + pipes;
+    m["surface_belt_tiles"] = json!(belts);
+    m["surface_pipe_tiles"] = json!(pipes);
     for t in &b.tunnels {
         let length = t.a.distance(t.b);
         let hidden = (length - 1).max(0);
@@ -105,46 +105,53 @@ pub(crate) fn transport(b: &Board, m: &mut Value) {
 
 // A clear n x n pad at (x,y) covers all n rows of its footprint. Mark
 // horizontal intervals with a difference array so overlapping pads count once.
-fn pads(b: &Board, lo: P, hi: P, side: i32) -> (usize, usize) {
-    let P(w, h) = hi - lo;
-    if w < side || h < side {
-        return (0, 0);
-    }
-    let mut heights = vec![0; w as usize];
-    let mut delta = vec![0i32; ((w + 1) * h) as usize];
+/// Each open square contributes a horizontal interval to each covered
+/// row. Overlapping intervals form a union, so a large opening is counted
+/// once per tile regardless of how many anchors it admits.
+fn pad_areas(b:&Board,lo:P,hi:P)->[(usize,usize);3] {
+    free_squares(hi-lo,|p|b.get(lo+p).is_some_and(|e|!e.external() && e.name!=POWER))
+}
+
+pub(crate) fn free_squares(P(w,h):P,occupied:impl Fn(P)->bool)->[(usize,usize);3] {
+    let mut areas=[(0,0);3];
+    if w<2 || h<2 {return areas}
+    let mut heights=vec![0;w as usize];
+    let mut delta=vec![[0i32;3];((w+1)*h)as usize];
     for y in 0..h {
-        let mut run = 0;
+        let mut runs=[0;3];
         for x in 0..w {
-            let height = &mut heights[x as usize];
-            *height = if b
-                .get(lo + P(x, y))
-                .is_some_and(|e| !e.external() && e.name != POWER)
-            {
-                0
-            } else {
-                *height + 1
-            };
-            run = if *height >= side { run + 1 } else { 0 };
-            if run >= side {
-                for row in y + 1 - side..=y {
-                    delta[P(x + 1 - side, row).index(w + 1)] += 1;
-                    delta[P(x + 1, row).index(w + 1)] -= 1;
+            let height=&mut heights[x as usize];
+            if occupied(P(x,y)) {
+                *height=0;
+                runs=[0;3];
+                continue
+            }
+            *height+=1;
+            for (i,run) in runs.iter_mut().enumerate(){
+                let side=i as i32+2;
+                *run=if *height>=side{*run+1}else{0};
+                if *run>=side {
+                    for row in y+1-side..=y {
+                        delta[P(x+1-side,row).index(w+1)][i]+=1;
+                        delta[P(x+1,row).index(w+1)][i]-=1;
+                    }
                 }
             }
         }
     }
-    let (mut total, mut inlet) = (0, 0);
-    for line in delta.chunks_exact((w + 1) as usize) {
-        let mut n = 0;
-        for (x, &d) in line.iter().enumerate() {
-            n += d;
-            if n > 0 {
-                total += 1;
-                inlet += usize::from(x < ((w + 2) / 3) as usize);
+    for line in delta.chunks_exact((w+1)as usize) {
+        let mut active=[0i32;3];
+        for (x,d) in line.iter().enumerate() {
+            for (i,count) in active.iter_mut().enumerate() {
+                *count+=d[i];
+                if *count>0 {
+                    areas[i].0+=1;
+                    areas[i].1+=usize::from(x<((w+2)/3)as usize);
+                }
             }
         }
     }
-    (total, inlet)
+    areas
 }
 
 // A row occupies the horizontal interval from the first beacon's left
@@ -173,6 +180,43 @@ pub(crate) fn parallel(sites: &BTreeSet<P>) -> i32 {
         }
     }
     overlap
+}
+
+// Each site can participate in a regular interval or a registered pair.
+// Each pair of overlapping faces less than one beacon apart is a second,
+// independent opportunity for alignment. Count each opportunity once.
+pub(crate) fn beacon_order(sites: &BTreeSet<P>, m: &mut Value) {
+    let (mut joins, mut stagger, mut touching, mut skew) = (0, 0, 0, 0);
+    for &p in sites {
+        for distance in 3..=5 {
+            for offset in -2..=2 {
+                for q in [p + P(distance, offset), p + P(offset, distance)] {
+                    if sites.contains(&q) {
+                        if offset == 0 {
+                            joins += 1;
+                            touching += i32::from(distance == 3);
+                        } else {
+                            stagger += 1;
+                            skew += offset.abs();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    m["beacon_joins"] = json!(joins);
+    m["beacon_touching"] = json!(touching);
+    m["beacon_stagger"] = json!(stagger);
+    let supported = m["regularity"]["supported_beacons"].as_u64().unwrap() as usize;
+    let n = if sites.len() < 2 {0} else {sites.len()};
+    let opportunities = n + joins as usize + stagger as usize;
+    let misses = n - supported + stagger as usize;
+    m["beacon_supported"] = json!(supported);
+    m["beacon_disorder"] = json!(misses);
+    m["beacon_disorder_area"] = json!(9*(n-supported)+3*skew as usize);
+    m["beacon_order"] = json!((opportunities>0).then(|| {
+        (10000. * (opportunities - misses) as f64 / opportunities as f64).round()/100.
+    }));
 }
 
 fn beacons(b: &Board, m: &mut Value) {
@@ -207,23 +251,7 @@ fn beacons(b: &Board, m: &mut Value) {
             }
         }
     }
-    let (mut joins, mut stagger, mut touching) = (0, 0, 0);
-    for &p in &sites {
-        for distance in 3..=5 {
-            for offset in -2..=2 {
-                for q in [p + P(distance, offset), p + P(offset, distance)] {
-                    if sites.contains(&q) {
-                        if offset == 0 {
-                            joins += 1;
-                            touching += i32::from(distance == 3);
-                        } else {
-                            stagger += 1;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    beacon_order(&sites, m);
     let bands = crate::towers::sharing::bands(&contacts);
     m["double_beacon_span"] = json!(bands.iter().map(|r| r.span()).sum::<i32>());
     m["double_beacon_score"] = json!(
@@ -235,12 +263,9 @@ fn beacons(b: &Board, m: &mut Value) {
     );
     m["reflected_beacons"] = json!(reflected.len());
     m["beacon_irregularity"] = m["regularity"]["breaks"].clone();
-    m["beacon_joins"] = json!(joins);
     m["beacons_in_rows"] = m["regularity"]["in_run"].clone();
     m["beacon_run_score"] = m["regularity"]["run_score"].clone();
     m["longest_beacon_run"] = m["regularity"]["longest_run"].clone();
-    m["beacon_touching"] = json!(touching);
-    m["beacon_stagger"] = json!(stagger);
     m["beacon_periodic_links"]=m["regularity"]["periodic_links"].clone();
     m["beacon_periodic_sites"]=m["regularity"]["periodic_sites"].clone();
     m["longest_periodic_run"]=m["regularity"]["longest_periodic_run"].clone();
@@ -281,14 +306,16 @@ fn power(b: &Board, m: &mut Value, platform: bool) {
             })
             .count()
     };
-    m["construction_missing"] = json!(if platform { 0 } else { uncovered(55) });
-    m["logistics_missing"] = json!(uncovered(25));
+    m["construction_missing"] = json!(if platform { 0 } else { uncovered(crate::power::ports::BUILD) });
+    m["logistics_missing"] = json!(uncovered(crate::power::ports::LOGISTICS));
 }
 
 pub(super) fn extend(b: &Board, lo: P, hi: P, m: &mut Value, platform: bool) {
     transport(b, m);
     m["manhattan_hull"] = json!(super::hull::area(b, lo, hi));
-    let (clear, inlet) = pads(b, lo, hi, 4);
+    let [(small,_),(workshop,_),(clear,inlet)]=pad_areas(b,lo,hi);
+    m["open_area_2"]=json!(small);
+    m["open_area_3"]=json!(workshop);
     m["open_area"] = json!(clear);
     m["inlet_open_area"] = json!(inlet);
     let (detours, longest) = detour::measure(b);
@@ -316,6 +343,9 @@ mod tests {
         assert_eq!(before["compact"], 42 + 8);
         assert_eq!(before["compact"], buried["compact"]);
         assert_eq!(buried["non_routing_tiles"], 0);
+        assert_eq!(before["surface_belt_tiles"], 8);
+        assert_eq!(buried["surface_belt_tiles"], 3);
+        assert_eq!(buried["surface_pipe_tiles"], 0);
         let mut filled = tunnel.clone();
         filled.add(BEACON, P(3, 3), N, json!({})).unwrap();
         let after = metrics(&filled);
@@ -330,6 +360,25 @@ mod tests {
         assert_eq!(buffered["logistics_tiles"], 19);
         assert_eq!(buffered["compact"], 61);
     }
+    #[test]
+    fn a_repeated_stagger_is_distinct_from_straight_tower_faces() {
+        let compare = |offset| {
+            let mut b=Board::default();
+            for x in [0,10,20] {
+                for p in [P(x,0),P(x+3,offset)] { b.beacon(p).unwrap(); }
+            }
+            let m=metrics(&b);
+            assert_eq!(m["beacon_supported"],6);
+            (m["beacon_order"].as_f64().unwrap(),m["beacon_disorder"].as_u64().unwrap())
+        };
+        assert_eq!(compare(0),(100.,0));
+        assert_eq!(compare(1),(66.67,3));
+        let mut b=Board::default();
+        b.beacon(P(0,0)).unwrap();
+        assert!(metrics(&b)["beacon_order"].is_null());
+        assert_eq!(metrics(&b)["beacon_disorder"],0);
+    }
+
     #[test]
     fn crossings_on_separate_layers_contribute_to_length() {
         let mut b = Board::default();
@@ -373,11 +422,22 @@ mod tests {
     #[test]
     fn pads_count_the_union_of_buildable_tiles() {
         let mut b = Board::default();
-        assert_eq!(pads(&b, P(0, 0), P(6, 5), 4), (30, 10));
+        assert_eq!(pad_areas(&b, P(0, 0), P(6, 5))[2], (30, 10));
         b.belt(P(0, 0), E).unwrap();
-        assert_eq!(pads(&b, P(0, 0), P(6, 5), 4), (29, 9));
+        assert_eq!(pad_areas(&b, P(0, 0), P(6, 5))[2], (29, 9));
         b.belt(P(3, 2), E).unwrap();
-        assert_eq!(pads(&b, P(0, 0), P(6, 5), 4), (0, 0));
+        assert_eq!(pad_areas(&b, P(0, 0), P(6, 5))[2], (0, 0));
+    }
+    #[test]
+    fn open_strips_smaller_than_a_depot_still_fit_workshops(){
+        let mut b=Board::default();
+        let extent=P(3,9);
+        let result=pad_areas(&b,P::default(),extent);
+        assert_eq!(result,[(27,9),(27,9),(0,0)]);
+        b.belt(P(1,4),E).unwrap();
+        let result=pad_areas(&b,P::default(),extent);
+        assert_eq!(result[1],(24,8));
+        assert_eq!(result[2].0,0);
     }
     #[test]
     fn overlapping_rows_can_be_staggered() {

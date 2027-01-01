@@ -319,6 +319,7 @@ pub(crate) fn build(job: &Job, plan: &Plan, trial: usize) -> Answer<report::Cand
         heating: Value::Null,
         replay,
         compaction_sites: None,
+        dispatch: None,
     })
 }
 

@@ -20,7 +20,7 @@ pub fn sweep(request:&str)->Answer<String>{
                 let mut params=req["job"].clone();
                 if params["floor"].is_null(){params["floor"]=json!({});}
                 for (key,value) in delta.as_object().ok_or("无效的排布参数")? {
-                    if matches!(key.as_str(),"recovery_supply"|"recovery_contacts"|"recovery_sort"|"recovery_faces"|"recovery_links"|"recovery_capacity"|"recovery_rows"|"recovery_columns"|"variant"){
+                    if matches!(key.as_str(),"recovery_supply"|"recovery_contacts"|"recovery_storage"|"recovery_sort"|"recovery_faces"|"recovery_links"|"recovery_capacity"|"recovery_rows"|"recovery_columns"|"variant"){
                         return Err("回收支路和生产任务应在批次开始时确定".into())
                     }
                     params["floor"][key]=value.clone();
@@ -33,8 +33,35 @@ pub fn sweep(request:&str)->Answer<String>{
                 plant.reset_feed(&origin);
                 plant.choose_band(&candidate)?;
                 if req["probe"]==true{
-                    let lateral=candidate.floor.get("assignment").and_then(|a|a["lateral"].as_bool()).unwrap_or(false);
+                    let lateral=candidate.floor.get("recovery_lateral").and_then(Value::as_bool)
+                        .or_else(||candidate.floor.get("assignment").and_then(|a|a["lateral"].as_bool())).unwrap_or(false);
                     let (g,p,_)=mount(&local,&mut plant,graph.clone(),trial,lateral)?;
+                    if req["contacts"] == true {
+                        let xy=|p:P|[p.0,p.1];
+                        let mut blocked=Vec::new();
+                        for link in &p.links {
+                            if link.from.next()==link.to.p {continue}
+                            for x in [link.from.next(),link.to.before()] {
+                                if let Some(e)=p.b.get(x){
+                                    blocked.push(json!({"from":xy(link.from.p),"to":xy(link.to.p),
+                                        "item":link.item,"rate":link.rate,"at":xy(x),"type":e.name,"cargo":e.cargo}));
+                                }
+                            }
+                        }
+                        return Ok(json!({"size":xy(p.size),"blocked":blocked,
+                            "links":p.links.iter().map(|v|json!({"from":xy(v.from.p),"to":xy(v.to.p),
+                                "dirs":[v.from.d,v.to.d],"rate":v.rate,"item":v.item})).collect::<Vec<_>>(),
+                            "blocks":g.blocks.iter().zip(&p.offsets).map(|(block,&pos)|json!({
+                                "kind":block.kind,"origin":xy(pos+block.cell.origin),
+                                "size":xy(block.cell.size),"details":block.details,
+                                "contacts":if req["shapes"]==true {
+                                    let c=&block.cell;
+                                    json!({"entities":c.board.entities.iter().map(|e|(e.name.as_str(),xy(e.pos-c.origin),xy(e.size))).collect::<Vec<_>>(),
+                                        "pins":c.inputs.iter().map(|f|(f.name.as_str(),xy(f.pin.before()-c.origin))).chain(c.outputs.iter().map(|f|(f.name.as_str(),xy(f.pin.next()-c.origin)))).collect::<Vec<_>>(),
+                                        "faces":c.board.faces.iter().map(|(q,v,k)|(k,xy(*q-c.origin),*v)).collect::<Vec<_>>(),
+                                        "reserved":c.board.reserved.iter().map(|q|xy(*q-c.origin)).collect::<Vec<_>>()})
+                                }else{Value::Null}})).collect::<Vec<_>>() }));
+                    }
                     let probe=crate::towers::project(&local,&plant.net.factory,trial,&g,&p)?;
                     let hull=crate::report::hull::projected(&p.b,p.size,&probe.routes.occupied,&probe.cover.pads);
                     let mut base=json!({});

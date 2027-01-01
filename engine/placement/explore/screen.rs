@@ -379,6 +379,9 @@ pub(super) fn assess(
             rank = area;
         }
     }
+    if job.update_priority() {
+        rank = 100. * crate::report::update_work(&p.b) as f64 + rank * 0.1;
+    }
     Ok((
         rank + 4. * loss + cost + 18. * preview.hot.len() as f64,
         pressure,

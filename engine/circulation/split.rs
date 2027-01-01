@@ -2,6 +2,9 @@
 //! takes the solid directly. Excess fluid becomes fuel for the local heat grid.
 use super::*;
 
+mod paired;
+mod relief;
+
 pub(super) struct Line<'a> {
     source: &'a Process,
     consumer: &'a Process,
@@ -50,6 +53,7 @@ impl<'a> Line<'a> {
         let reader = b.entities.iter().enumerate()
             .filter(|(_, e)| e.name == "pipe" && e.cargo.iter().any(|k| k == self.vapour))
             .filter(|(_, e)| e.pos.distance(at) <= 9)
+            .filter(|(id,_)| !b.wires.iter().any(|w|w[0]==id+1 || w[2]==id+1))
             .min_by_key(|(_, e)| (e.pos.distance(at), e.pos))
             .map(|(id, _)| id).ok_or("缺少邻近的气体测量管段")?;
         let (cmp, limit) = if high { (">", 75) } else { ("<", 20) };
@@ -60,20 +64,49 @@ impl<'a> Line<'a> {
         Ok(())
     }
 
-    pub(super) fn build(&self, job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
+    fn rows(&self, job: &Job, plan: &Plan, trial: usize) -> Answer<(i32, i32)> {
         let db = data();
         let pairs = (self.source.runs_s / self.source.capacity(0))
             .max(self.consumer.runs_s / (2. * self.consumer.capacity(0)));
-        let n = (pairs / job.utilization - EPS).ceil().max(1.) as i32;
+        let units = (pairs / job.utilization - EPS).ceil().max(1.);
         let heat = db.thermal.fuels[self.combustible] * db.thermal.effectivity;
-        let fuel_rate = plan.recycle_s[self.combustible];
-        let starter = n > 1;
-        let heaters = if starter {2.} else {1.};
-        if self.fuel.runs_s > self.fuel.capacity(0) + EPS
-            || fuel_rate * heat > heaters*crate::heat::tower_watts() + EPS
-            || n > 128 {
-            return Err("单区燃料产能或余料处理能力不足".into());
+        let burn = plan.recycle_s[self.combustible] * heat;
+        let minimum = (self.fuel.runs_s / self.fuel.capacity(0))
+            .max(burn / (2. * crate::heat::tower_watts()))
+            .max(units / 128.);
+        let lane = plan.belts.output.rate(db, self.product) / 2.;
+        if plan.outputs_s[self.product] > lane + EPS {
+            return Err(format!("{} 超出汇流单车道能力", self.product));
         }
+        if units.max(minimum) > crate::fabric::GRID_TILES as f64 {
+            return Err("分离单元超出布线网格".into());
+        }
+        let units = units as i32;
+        let mut rows = (minimum - EPS).ceil().max(1.) as i32;
+        if let Some(depth) = job.max_depth {
+            let pitch = 12 + (trial % 2) as i32;
+            let usable = ((depth - 16) / pitch).max(1);
+            rows = rows.max((units + usable - 1) / usable);
+        }
+        if trial / 16 % 2 == 1 {
+            if let Some(divisor) = (rows+1..=units).find(|n| units % n == 0) {
+                rows = divisor;
+            }
+        }
+        Ok((rows, (units + rows - 1) / rows))
+    }
+
+    pub(super) fn build(&self, job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
+        if let Some(level) = job.fluid_overflow.get(self.vapour).copied().filter(|&v|v>0) {
+            if self.consumer.runs_s > 2.*self.consumer.capacity(0)+EPS {
+                return self.paired(job, plan, trial, level);
+            }
+        }
+        let (rows, n) = self.rows(job, plan, trial)?;
+        let db = data();
+        let heat = db.thermal.fuels[self.combustible] * db.thermal.effectivity;
+        let starter = n > 1 || plan.recycle_s[self.combustible] * heat >
+            rows as f64 * crate::heat::tower_watts() + EPS;
         let mut b = Board::default();
         let y = 5 + ((trial / 2) % 2) as i32;
         let reach = i32::from(n>1);
@@ -82,12 +115,14 @@ impl<'a> Line<'a> {
         let last = first + pitch * (n - 1);
         let width = last + 8;
         let spill=job.fluid_overflow.get(self.vapour).copied().filter(|&level|level>0);
-        let size = P(width, y + 9 + spill.is_some() as i32 + ((trial / 8) % 2) as i32);
+        let turn = spill.is_some() && n > 1 && trial % 4 < 2;
         let fuel_center = P(3,y);
         supply::attach(&mut b, self.fuel, fuel_center, S, None, None)?;
         let oil_y = y + 3;
-        b.port(P(0, oil_y), self.oil, false)?;
-        b.port(P(0, y - 2), self.raw, false)?;
+        if rows == 1 {
+            b.port(P(0, oil_y), self.oil, false)?;
+            b.port(P(0, y - 2), self.raw, false)?;
+        }
         crate::heat::self_fueled::install(&mut b, P(7,y), W, 0, self.combustible, 0)?;
         if starter {
             // Both ignition loads can feed directly from the fuel plant.
@@ -97,7 +132,15 @@ impl<'a> Line<'a> {
         let dump = P(5,y-1);
         let mut controls = Vec::new();
         if let Some(level)=spill {
-            crate::synthesis::overflow::install(&mut b,job,&plan.surface,self.vapour,level,P(4,y+7),-1)?;
+            let mut drain = Board::default();
+            crate::synthesis::overflow::install(&mut drain,job,&plan.surface,self.vapour,level,P(0,0),-1)?;
+            if turn {
+                drain.rotate_cw();
+                let (lo, _) = drain.bounds();
+                b.append(&drain, P(2, y+3) - lo)?;
+            } else {
+                b.append(&drain, P(4, y+7))?;
+            }
         } else {
             controls.push((dump,true));
             b.add("fast-inserter", dump, W, json!({}))?;
@@ -108,7 +151,9 @@ impl<'a> Line<'a> {
             b.belt(P(x,lane), E)?;
             b.tag(P(x,lane), self.product);
         }
-        b.port(P(width-1,lane), self.product,true)?;
+        if rows == 1 {
+            b.port(P(width-1,lane), self.product,true)?;
+        }
         for i in 0..n {
             let x = first + i*pitch;
             supply::attach(&mut b, self.source,P(x,y), N,None,None)?;
@@ -146,7 +191,6 @@ impl<'a> Line<'a> {
         }
         if n > 1 {
             let supply=y-2;
-            b.add(HEAT,P(1,y-3),N,json!({}))?;
             b.pipe(P(1,supply),self.raw)?;
             let join=7+(trial%2) as i32;
             tube(&mut b,P(2,supply),P(join-1,supply),E,self.raw)?;
@@ -170,6 +214,39 @@ impl<'a> Line<'a> {
                 .retain(|&p|p.0<=head.0);
             b.faces.retain(|(p,_,k)|k!=self.vapour || p.0<head.0);
         }
+        let height = b.bounds().1.1 + 1 + ((trial / 8) % 2) as i32;
+        let size = if rows == 1 {
+            P(width, height)
+        } else {
+            // Each row keeps its ignition circuit. The fluid router joins the
+            // raw intakes and a single vertical belt collects all products.
+            let margin = 2 + ((trial / 4) % 2) as i32;
+            let collector = margin + width - 1;
+            let size = P(collector + 2, height * rows);
+            crate::fabric::check_grid(size)?;
+            if n > 1 {
+                b.pipe(P(0, y-2), self.raw)?;
+            }
+            let row = std::mem::take(&mut b);
+            let local = std::mem::take(&mut controls);
+            let mid = ((rows - 1) / 2) * height;
+            b.port(P(0, mid+y-2), self.raw, false)?;
+            b.port(P(0, mid+oil_y), self.oil, false)?;
+            for i in 0..rows {
+                let delta = P(margin, i * height);
+                b.append(&row, delta)?;
+                controls.extend(local.iter().map(|&(p, high)| (p+delta,high)));
+            }
+            let last = lane + (rows - 1) * height;
+            let (end, dir) = if trial % 2 == 0 { (lane, N) } else { (last, S) };
+            for row in lane..=last {
+                let p = P(collector,row);
+                b.belt(p, if row == end { E } else { dir })?;
+                b.tag(p, self.product);
+            }
+            b.port(P(collector+1, end), self.product, true)?;
+            size
+        };
         let rounds=crate::heat::negotiate_headers(&mut b,size,&[],job,trial)?;
         for (p,high) in controls { let id=b.occ[&p]; self.sensor(&mut b,id,high)?; }
         crate::power::construction(&mut b,size,job)?;
@@ -177,7 +254,7 @@ impl<'a> Line<'a> {
         let heating=crate::heat::self_fueled::commission(&mut b,self.combustible,job)?;
         let loads=loads(&b,plan)?;
         let metrics=report::estimate(&b,job,plan,&heating);
-        let candidate=Candidate{compaction_sites:None,b,metrics,loads,trial,rounds,heating,replay:Value::Null};
+        let candidate=Candidate{compaction_sites:None,dispatch:None,b,metrics,loads,trial,rounds,heating,replay:Value::Null};
         candidate.check(job,plan)?;
         Ok(candidate)
     }

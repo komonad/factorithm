@@ -26,7 +26,9 @@ function summarize(path) {
   const build = layout.construction_blueprint;
   const construction = build ? createHash("sha256").update(build).digest("hex") : undefined;
   assert.ok(sample.passed && !sample.errors.length);
-  const mode = sample.delivery ? "demand" : run.strict ? "strict" : "mean";
+  const cargo = Object.entries(layout.orbital_exports_s ?? {});
+  const mode = !Object.keys(layout.outputs_s).length && cargo.length ? "orbit"
+    : sample.delivery ? "demand" : run.strict ? "strict" : "mean";
   const products = [];
   for (const [product, target] of Object.entries(layout.outputs_s)) {
     const ports = sample.outputs.filter((p) => p.name === product);
@@ -59,6 +61,18 @@ function summarize(path) {
     }
     products.push(measured);
   }
+  for (const [product, target] of cargo) {
+    const transfer = sample.services.filter((v) => v.id === "orbit" && v.item === product);
+    assert.equal(transfer.length, 1, product);
+    const [{ target_s, received, loaded, net_produced, receiver, arrivals }] = transfer;
+    assert.ok(Math.abs(target_s - target) < 1e-6);
+    assert.equal(receiver.observed_ticks, run.seconds * 60);
+    assert.equal(receiver.blocked_ticks, 0);
+    assert.equal(receiver.full_ticks, 0);
+    assert.ok(Number.isSafeInteger(arrivals) && arrivals > 0);
+    assert.ok([received, loaded, net_produced].every((v) => Number.isFinite(v) && v >= target * run.seconds - 1e-6));
+    products.push({ product, target, channel: "orbit", total: received, loaded, net_produced, arrivals });
+  }
   assert.ok(products.length);
   let recovery;
   if (sample.recovery) {
@@ -78,7 +92,7 @@ function summarize(path) {
     mode,
     warmup_s: run.warmup,
     window_s: run.seconds,
-    ...(mode === "demand" ? { period_s: run.period } : {}),
+    ...(mode === "demand" || mode === "orbit" ? { period_s: run.period } : {}),
     ...(recovery ? { recovery } : {}),
     products,
   };

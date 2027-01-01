@@ -13,7 +13,10 @@ mod balance;
 mod compact;
 pub(crate) use balance::{balance, reflections};
 mod feeds;
+mod delivery;
 mod lines;
+mod outlook;
+pub(crate) use outlook::outlook;
 pub(crate) use lines::align as straighten;
 mod replay;
 mod routing;
@@ -130,6 +133,7 @@ fn possible(
 }
 
 struct Group {
+    node: Option<(usize,f64)>,
     positions: Vec<P>,
     rates: Vec<(usize, f64)>,
 }
@@ -151,6 +155,7 @@ fn groups(cells: &[Cell], offsets: &[P]) -> Vec<Group> {
                 g.rates.push((spec.step, spec.required));
             } else {
                 out.push(Group {
+                    node:None,
                     positions: spec.centers,
                     rates: vec![(spec.step, spec.required)],
                 });
@@ -161,6 +166,12 @@ fn groups(cells: &[Cell], offsets: &[P]) -> Vec<Group> {
 }
 
 impl Group {
+    fn name<'a>(&self,plan:&'a Plan)->&'a str{
+        match self.node {
+            Some((i,_))=>&plan.nodes[i].entity,
+            None=>&plan.processes[self.rates[0].0].recipe,
+        }
+    }
     fn limit(&self, b: &Board, plan: &Plan, pos: P) -> f64 {
         match self.rates.as_slice() {
             &[(step, _)] => transfer::limit(b, pos, &plan.processes[step], false),
@@ -171,6 +182,7 @@ impl Group {
     // All time shares use the same machine and modules. Beacon speed changes
     // their capacities proportionally, leaving the recipe time ratio fixed.
     fn required(&self, plan: &Plan) -> f64 {
+        if let Some((_,q))=self.node{return q}
         let speed = plan.processes[self.rates[0].0].capacity(0);
         self.rates
             .iter()
@@ -327,6 +339,7 @@ struct Model {
     demand: Vec<f64>,
     fixed: Vec<usize>,
     sites: Vec<Site>,
+    pad_pairs: Vec<(P, P)>,
 }
 
 impl Model {
@@ -345,10 +358,10 @@ impl Model {
         size: P,
         links: &[Link],
         plan: &Plan,
-        groups: Vec<Group>,
+        mut groups: Vec<Group>,
     ) -> Self {
-        let clients = targets(b, &groups, plan);
-        let speeds = groups
+        let mut clients = targets(b, &groups, plan);
+        let mut speeds = groups
             .iter()
             .map(|c| {
                 let op = &plan.processes[c.rates[0].0];
@@ -360,7 +373,22 @@ impl Model {
                 Speeds((0..=max).map(|k| op.capacity(k)).collect())
             })
             .collect::<Vec<_>>();
-        let demand = groups.iter().map(|c| c.required(plan)).collect::<Vec<_>>();
+        let mut demand = groups.iter().map(|c| c.required(plan)).collect::<Vec<_>>();
+        // An isolated outlet cannot borrow spare throughput from another
+        // branch. A single physical pad may serve many independent loads.
+        for (i,n) in plan.nodes.iter().enumerate() {
+            let Some(profile)=n.profile.as_ref() else{continue};
+            if !n.coverage_required(){continue}
+            for e in b.entities.iter().filter(|e|e.attrs["tags"]["factorithm_node"]==n.id){
+                let required=n.required_at(e);
+                if required<=profile.capacity[0]+EPS {continue}
+                let group=groups.len();
+                groups.push(Group{node:Some((i,required)),positions:vec![e.pos],rates:vec![]});
+                clients.push(Consumer{group,pos:e.pos,size:e.size,limit:f64::INFINITY});
+                speeds.push(Speeds(profile.capacity.clone()));
+                demand.push(required);
+            }
+        }
         let anchors: BTreeSet<_> = b
             .entities
             .iter()
@@ -385,6 +413,7 @@ impl Model {
             demand,
             fixed,
             sites,
+            pad_pairs: Vec::new(),
         }
     }
 

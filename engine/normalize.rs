@@ -6,6 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod pipes;
 pub(crate) mod patterns;
+#[cfg(not(target_arch = "wasm32"))]
+mod alternatives;
+#[cfg(not(target_arch = "wasm32"))]
+pub use alternatives::beacon_choices;
 pub(crate) mod periods;
 
 pub(crate) fn board(doc: &Value) -> Answer<Board> {
@@ -63,7 +67,8 @@ pub(crate) fn fields(b: &Board) -> BTreeMap<P, Effects> {
     let mut fields = BTreeMap::<P, Effects>::new();
     for (id, e) in b.entities.iter().enumerate() {
         let lo = e.pos - P(e.size.0 / 2, e.size.1 / 2);
-        if data().machines.contains_key(&e.name) || !e.recipe.is_empty() {
+        if data().machines.contains_key(&e.name) || !e.recipe.is_empty()
+            || e.production_site() && crate::plan::nodes::data().devices.get(&e.name).is_some_and(|d|d.slots>0) {
             // Three tiles of effect radius beyond each 3×3 beacon footprint.
             for p in rect(lo - P(4, 4), lo + e.size + P(4, 4)) {
                 fields.entry(p).or_default().machines.push(id);
@@ -582,6 +587,9 @@ pub fn regularize(input: &Value, radius: usize) -> Answer<Value> {
             "cost_breakdown",
             "input_index",
             "input_belt_minimum",
+            "input_lane_bound",
+            "reserve_cost",
+            "coverage_step",
             "saturated_feeds",
         ] {
             if !layout["metrics"][k].is_null() {
@@ -589,6 +597,7 @@ pub fn regularize(input: &Value, radius: usize) -> Answer<Value> {
             }
         }
     }
+    report::archived_terms(&b,&layout,&mut metrics);
     layout["normalization"] =
         json!({"radius":radius,"moved":moved,"before":shape(&before),"after":shape(&metrics)});
     layout["layout"] = report::preview(&b);

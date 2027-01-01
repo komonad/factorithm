@@ -17,6 +17,7 @@ mod junction;
 mod layout;
 mod ordering;
 mod overflow;
+pub(crate) use overflow::account as account_residue;
 mod packing;
 mod production;
 mod rack;
@@ -28,7 +29,7 @@ mod sorting;
 mod stacks;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod study;
-pub(crate) use layout::{decision_floor, decision_probe, estimate, independent, synthesize};
+pub(crate) use layout::{candidates,decision_floor, decision_probe, estimate, independent, synthesize};
 #[cfg(not(target_arch = "wasm32"))]
 pub use layout::sweep;
 pub(crate) use production::{sorting_conflict, validate};

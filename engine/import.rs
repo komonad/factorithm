@@ -3,6 +3,14 @@ use crate::{board::*, catalog::data, plan::Answer, report};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+fn stock_orientation(raw:&Value)->Answer<u8>{
+    let turns=raw["orientation"].as_f64().unwrap_or_default()*4.;
+    if !(0.0..4.).contains(&turns)||turns.fract()!=0. {
+        return Err("货车需要水平或竖直的直线轨道".into());
+    }
+    Ok(turns as u8)
+}
+
 pub(crate) fn read_board(doc: &Value, site: Option<&str>) -> Answer<Board> {
     let mut b = Board::default();
     let mut numbers = BTreeMap::new();
@@ -10,6 +18,15 @@ pub(crate) fn read_board(doc: &Value, site: Option<&str>) -> Answer<Board> {
         .as_array()
         .filter(|e| !e.is_empty())
         .ok_or("蓝图中没有设备")?;
+    let mut underlays=std::collections::BTreeSet::new();
+    for car in entries.iter().filter(|r|r["name"]=="cargo-wagon") {
+        let axis=stock_orientation(car)?;
+        let pos=&car["position"];
+        if let (Some(x),Some(y))=(pos["x"].as_f64(),pos["y"].as_f64()) {
+            let center=P(x as i32,y as i32);
+            for side in [-1,1] {underlays.insert((center.step(axis,side),axis%2));}
+        }
+    }
     for raw in entries {
         let number = raw["entity_number"]
             .as_u64()
@@ -30,7 +47,7 @@ pub(crate) fn read_board(doc: &Value, site: Option<&str>) -> Answer<Board> {
                 return Err("检测到调试热源".into());
             }
         }
-        let direction = match raw.get("direction") {
+        let direction = if name=="cargo-wagon" {stock_orientation(raw)?} else {match raw.get("direction") {
             Some(d) => {
                 d.as_u64()
                     .filter(|n| n % 4 == 0 && *n < 16)
@@ -38,7 +55,7 @@ pub(crate) fn read_board(doc: &Value, site: Option<&str>) -> Answer<Board> {
                     / 4
             }
             None => N,
-        };
+        }};
         let p = &raw["position"];
         let x = p["x"].as_f64().ok_or("缺少横坐标")?;
         let y = p["y"].as_f64().ok_or("缺少纵坐标")?;
@@ -46,8 +63,11 @@ pub(crate) fn read_board(doc: &Value, site: Option<&str>) -> Answer<Board> {
             return Err("蓝图坐标超出范围".into());
         }
         let pos = P(x.floor() as i32, y.floor() as i32);
-        let size = dimensions(name, direction);
-        let e = Entity {
+        let size = if name=="straight-rail" && underlays.remove(&(pos,direction%2)) {
+            // The stationary wagon owns the complete solid footprint.
+            P(0,0)
+        } else {dimensions(name, direction)};
+        let mut e = Entity {
             pos,
             size,
             d: direction,
@@ -57,10 +77,15 @@ pub(crate) fn read_board(doc: &Value, site: Option<&str>) -> Answer<Board> {
             cargo: vec![],
             recovery: None,
         };
+        if e.storage_silo() {e.recipe.clear();}
         if e.center() != (x, y) {
             return Err(format!("设备网格错位 {name} {pos:?}"));
         }
         b.insert(e)?;
+    }
+    if site.is_some() && !underlays.is_empty(){return Err("静止货车的直轨不完整".into());}
+    if site.is_some() && crate::contacts::warehouse::rail_phase(&b)?!=P::default() {
+        return Err("直轨落点与货车位置不在同一建造网格".into());
     }
     if let Some(wires) = doc.get("wires") {
         let lines: Vec<[u64; 4]> =
@@ -77,9 +102,12 @@ pub(crate) fn read_board(doc: &Value, site: Option<&str>) -> Answer<Board> {
 
 pub(crate) fn check_edges(b: &Board) -> Answer<()> {
     let (lo, hi) = b.bounds();
+    let nodes=b.entities.iter().any(|e|e.attrs["tags"]["factorithm_node"].is_string());
+    let left=!nodes || b.entities.iter().any(|e|e.external()&&!is_output(e));
+    let right=!nodes || b.entities.iter().any(is_output);
     for (&p, &i) in &b.occ {
         let e = &b.entities[i];
-        if p.0 == lo.0 || p.0 == hi.0 - 1 {
+        if (left && p.0 == lo.0) || (right && p.0 == hi.0 - 1) {
             if !e.external() || is_output(e) != (p.0 == hi.0 - 1) {
                 return Err(format!("接口列被占用 {p:?}"));
             }
@@ -93,7 +121,7 @@ pub(crate) fn check_edges(b: &Board) -> Answer<()> {
             {
                 return Err(format!("接口堆叠高度无效 {p:?}"));
             }
-            if e.d != E {
+            if e.d!=E {
                 return Err(format!("接口朝向错误 {p:?}"));
             }
             if is_output(e) {
@@ -200,12 +228,77 @@ pub(crate) fn preview_board(bp: &Value) -> Answer<Board> {
 pub fn inspect_geometry(blueprint: &Value) -> Answer<Value> {
     let mut geometry = crate::regularity::measure(blueprint)?;
     match preview_board(blueprint) {
-        Ok(b) => {
+        Ok(mut b) => {
+            annotate(&mut b);
+            geometry["belt_spans"] = report::density::belt_spans(&b);
             let metrics = report::metrics(&b);
             report::pattern::annotate(&b, &mut geometry);
+            let (lo, hi) = b.body_bounds().unwrap_or_else(|| b.bounds());
+            geometry["edge_recess_rows"] = json!(report::proximity::edge_rows(&b, lo, hi));
             for k in [
+                "width",
+                "height",
                 "depth",
+                "belt_tiles",
+                "pipe_tiles",
+                "surface_belts",
+                "surface_belt_tiles",
+                "surface_pipe_tiles",
+                "input_breaks",
+                "input_gaps",
+                "input_gather_length",
+                "empty_tiles",
+                "open_area",
+                "receiver_gap_tiles",
+                "open_area_2",
+                "open_area_3",
+                "pipe_entities",
+                "direct",
+                "arms",
+                "splitters",
+                "beacon_supported",
+                "beacon_stagger",
+                "beacon_joins",
+                "beacon_periodic_sites",
+                "beacons_in_rows",
+                "beacon_disorder",
+                "beacon_disorder_area",
+                "production_gap",
+                "edge_recess_tiles",
+                "edge_recess_by_side",
+                "detached_site_tiles",
+                "row_mismatch_tiles",
+                "row_detail_tiles",
+                "cohesion_cost",
+                "ups",
+                "ups_entities",
+                "belt_hand_contacts",
+                "largest_equipment_gap",
+                "equipment_gaps",
+                "beacon_order",
                 "pattern_score",
+                "repeat_score",
+                "repeat_pitch",
+                "repeat_layers",
+                "repeat_loss",
+                "mirror_axis",
+                "mirror_score",
+                "mirror_layers",
+                "mirror_loss",
+                "axis_coverage",
+                "pattern_opportunity",
+                "pattern_loss",
+                "remote_tiles",
+                "remote_depth",
+                "largest_remote_area",
+                "remote_rectangle",
+                "process_span",
+                "mean_process_gap",
+                "max_process_gap",
+                "distant_processes",
+                "balanced_terms",
+                "logistics_tiles",
+                "cost_index",
                 "mirrored_arms",
                 "adjacent_arms",
                 "arm_symmetry",

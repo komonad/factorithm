@@ -334,15 +334,22 @@ mod tests {
                 .into_iter()
                 .collect()
         );
-        for id in [
-            "science-compact",
-            "science-narrow",
-            "science-61",
-            "iron-smelting-depth",
-            "rocket-supplies",
-            "planet-vulcanus",
-        ] {
-            assert!(examples.iter().any(|item| item.id == id));
+        let ids=examples.iter().map(|e|e.id.as_str()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(ids.len(),examples.len());
+        for file in ["README.md","docs/web.md","docs/production.md","examples/README.md"] {
+            let text=fs::read_to_string(file).unwrap();
+            for link in text.split("?example=").skip(1) {
+                if link.starts_with('`') { continue; }
+                let id=link.split(|ch:char|!ch.is_ascii_alphanumeric() && ch!='-').next().unwrap();
+                assert!(id=="compact" || ids.contains(id),"{file} links to {id}");
+            }
+        }
+        let runs:Value=serde_json::from_slice(&fs::read("web/sample-runs.json").unwrap()).unwrap();
+        let mut blueprints=std::collections::BTreeSet::new();
+        for e in &examples {
+            let digest=runs[&e.id]["construction_sha256"].as_str().expect("gallery construction proof");
+            assert!(blueprints.insert(digest),"duplicate construction for {}",e.id);
+            assert!(e.stage.is_some() && e.focus.is_some());
         }
         for item in gallery().unwrap() {
             let id = &item.id;

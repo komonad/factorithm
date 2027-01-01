@@ -1,6 +1,7 @@
 //! Physical transport paths on a placed board. Each belt has two lane nodes.
 //! A transfer through an inventory or arm loses its incoming lane identity.
 //! Cargo annotations describe intent, so only physical filters constrain edges.
+pub(super) mod circuits;
 use super::{Lane, Point};
 use crate::board::{Board, BeltTier, Entity, P, LOAD};
 use crate::catalog::data;
@@ -36,6 +37,7 @@ fn splitter_gate(e: &Entity, p: P) -> Option<(&str, bool)> {
 
 pub(crate) struct Paths<'a> {
     b: &'a Board,
+    filters:circuits::Filters<'a>,
     next: Vec<Vec<Edge<'a>>>,
     seen: Vec<u32>,
     generation: u32,
@@ -46,6 +48,7 @@ impl<'a> Paths<'a> {
     pub(crate) fn new(b: &'a Board) -> Self {
         let mut result = Self {
             b,
+            filters:circuits::Filters::new(b),
             next: vec![vec![]; 2*b.entities.len()],
             seen: vec![0; 2*b.entities.len()],
             generation: 0,
@@ -74,7 +77,7 @@ impl<'a> Paths<'a> {
                     let source=&b.entities[src];
                     if belt(source) {
                         for side in SIDES { result.link(line(src,side),2*id,None); }
-                    } else if source.name.ends_with("-chest") {
+                    } else if source.transfer_inventory() {
                         result.link(2*src,2*id,None);
                     }
                 }
@@ -86,6 +89,10 @@ impl<'a> Paths<'a> {
         result
     }
 
+    pub(crate) fn permits(&self,id:usize,item:&str)->bool {
+        self.filters.permits(id,&self.b.entities[id],item)
+    }
+
     fn link(&mut self, src:usize, target:usize, gate:Option<(&'a str,bool)>) {
         self.next[src].push(Edge{target,gate});
     }
@@ -93,7 +100,7 @@ impl<'a> Paths<'a> {
     fn drop(&mut self, id: usize, point: Point) {
         let Some(&dst) = self.b.occ.get(&point.tile) else {return};
         let target=&self.b.entities[dst];
-        if target.name.ends_with("-chest") {
+        if target.transfer_inventory() {
             self.link(2*id,2*dst,None);
         } else if let Some(lane) = point.landing(self.b,target) {
             self.link(2*id,line(dst,lane),None);
@@ -126,7 +133,8 @@ impl<'a> Paths<'a> {
             if self.seen[state]==self.generation {continue;}
             self.seen[state]=self.generation;
             let host=&self.b.entities[state/2];
-            if host.name.ends_with("inserter") && !inserters::permits(host,item) {continue;}
+            if host.shared_inventory() && !host.stores(item) {continue;}
+            if host.name.ends_with("inserter") && !self.permits(state/2,item) {continue;}
             visit(state/2,SIDES[state%2]);
             for edge in &self.next[state] {
                 if edge.gate.is_none_or(|(k,allow)| (item==k)==allow) {
@@ -144,14 +152,20 @@ impl<'a> Paths<'a> {
         let mut pending=Vec::new();
         let maximum=inserters::stack_height().min(data().stack(item)) as u8;
         for &id in inputs {
-            for lane in SIDES {pending.push((line(id,lane),input_layers as u8));}
+            let items=self.b.entities[id].lane_items();
+            for lane in SIDES {
+                if items.is_none_or(|pair|pair[lane as usize]==item) {
+                    pending.push((line(id,lane),input_layers as u8));
+                }
+            }
         }
         // Unknown automatic discharge heights retain the technology bound.
         for id in drops {pending.push((2*id,maximum));}
         while let Some((state,mut height))=pending.pop(){
             let host=&self.b.entities[state/2];
+            if host.shared_inventory() && !host.stores(item) {continue;}
             if host.name.ends_with("inserter") {
-                if !inserters::permits(host,item){continue;}
+                if !self.permits(state/2,item){continue;}
                 height=if host.name==crate::board::STACK {
                     ["belt_stack_size_override","override_stack_size"].iter()
                         .filter_map(|&key|host.attrs[key].as_u64().filter(|&v|v>0))
@@ -176,7 +190,9 @@ impl<'a> Paths<'a> {
         for (p,item,out) in &b.ports {
             if !*out {
                 if let Some(&id)=b.occ.get(p) {
-                    starts.entry(item).or_default().push(id);
+                    if let Some(pair)=b.entities[id].lane_items(){
+                        for k in std::collections::BTreeSet::from(pair){starts.entry(k).or_default().push(id);}
+                    }else{starts.entry(item).or_default().push(id);}
                 }
             }
         }
@@ -187,6 +203,9 @@ impl<'a> Paths<'a> {
             } else if e.ejection().is_some() {
                 Some(e)
             } else {None};
+            if let Some(item)=machine.and_then(|e|e.attrs["tags"]["product"].as_str()){
+                if !db.is_fluid(item){starts.entry(item).or_default().push(id);}
+            }
             if let Some(recipe)=machine.and_then(|m|db.recipes.get(&m.recipe)) {
                 for (item,_) in &recipe.outputs {
                     if !db.is_fluid(item) {

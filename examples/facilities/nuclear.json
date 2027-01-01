@@ -1,0 +1,11 @@
+{
+  "power_mw": 40,
+  "sources": [
+    {
+      "entity": "nuclear-reactor"
+    }
+  ],
+  "raw": [
+    "uranium-fuel-cell"
+  ]
+}

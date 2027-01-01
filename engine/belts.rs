@@ -33,7 +33,7 @@ impl Serialize for Tiers {
 }
 
 impl Tiers {
-    fn from_tiers(tiers: impl IntoIterator<Item = BeltTier>) -> Self {
+    pub(crate) fn from_tiers(tiers: impl IntoIterator<Item = BeltTier>) -> Self {
         Self(tiers.into_iter().fold(0, |bits, t| bits | 1 << t.layer))
     }
 
@@ -380,16 +380,19 @@ impl Belts {
                 let capacity = b
                     .ports
                     .iter()
-                    .filter(|(_, k, role)| *role == out && k == item)
-                    .map(|(p, _, _)| {
+                    .filter(|(_, _, role)| *role == out)
+                    .map(|(p, k, _)| {
                         let e = &b.entities[b.occ[p]];
+                        let lanes=e.lane_items().map_or_else(
+                            ||if k==item{2}else{0},
+                            |pair|pair.iter().filter(|&&v|v==item).count());
                         let mut layers = side.layers(db, item);
                         if !out {
                             if let Some(n) = e.attrs["belt_stack_size_override"].as_u64() {
                                 layers = layers.min(n as usize);
                             }
                         }
-                        side.speed(db) * layers as f64
+                        side.speed(db) * layers as f64 * lanes as f64 / 2.
                     })
                     .sum::<f64>();
                 if *rate > capacity + EPS {

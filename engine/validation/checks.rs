@@ -346,6 +346,8 @@ pub(super) fn inspect(
     environment(spec, c)?;
     super::observations::storage(spec, c, w, &cfg.stall)?;
     super::observations::positions(s, c, cfg.arm_activity)?;
+    super::lane_gaps::check(c, cfg.lane_gaps, w)?;
+    super::transport::check(c, cfg.transport_load, w)?;
     let mut errors = std::mem::take(&mut c["errors"]);
     let faults = array(&mut errors)?;
     if c["no_target"] != 0
@@ -419,7 +421,7 @@ pub(super) fn inspect(
     for (o, sink) in outputs.iter_mut().zip(targets) {
         passed &= outlet(o, sink, w)?;
     }
-    if !cfg.period.is_null() {
+    if !cfg.period.is_null() && !outputs.is_empty() {
         let (summary, ports) =
             super::delivery::evaluate_at(outputs, &cfg.period, w.seconds, cfg.load.unwrap_or(1.))?;
         for (o, port) in outputs.iter_mut().zip(ports) {
@@ -437,6 +439,10 @@ pub(super) fn inspect(
             .map_err(|e| format!("设备品质无效 · {e}"))?;
     let modules = crate::quality::Modules::parse(spec.get("module_settings"), quality.modules)?;
     counters::reconcile(c, levels, quality, modules, w.seconds, &spec["recovery"])?;
+    super::nodes::review(spec,c,w,faults)?;
+    if let Some(area) = spec["body_area"].as_u64() {
+        c["measured_density"] = crate::report::density::measured(area, c);
+    }
     if c["counter_residual"] != json!({}) {
         faults.push(json!(format!("生产统计残差 · {}", c["counter_residual"])));
     }

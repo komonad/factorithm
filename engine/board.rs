@@ -221,6 +221,8 @@ pub fn dimensions(name: &str, d: u8) -> P {
         return if d % 2 == 1 { P(1, 2) } else { P(2, 1) };
     }
     let side = match name {
+        "cargo-wagon" => return if d.is_multiple_of(2) { P(2,6) } else { P(6,2) },
+        "straight-rail" => 2,
         POWER | POLE | "big-electric-pole" => 2,
         BEACON | TOWER | "storage-tank" => 3,
         "roboport" => 4,
@@ -229,7 +231,14 @@ pub fn dimensions(name: &str, d: u8) -> P {
             if let Some(m) = db.machines.get(name) {
                 return m.size_at(d);
             }
-            return db.drills.get(name).map_or(P(1, 1), |m| m.size_at(d));
+            if let Some(m)=db.drills.get(name) {
+                return m.size_at(d);
+            }
+            let catalog = crate::plan::nodes::data();
+            let [w, h] = catalog.footprints.get(name).copied()
+                .or_else(|| catalog.devices.get(name).map(|m| [m.width, m.height]))
+                .unwrap_or([1, 1]);
+            return if d.is_multiple_of(2) { P(w, h) } else { P(h, w) };
         },
     };
     P(side, side)
@@ -274,6 +283,21 @@ impl Entity {
     pub fn contact(&self) -> impl Iterator<Item = P> {
         tiles(self.pos, self.size + P(2, 2))
     }
+    pub(crate) fn lane_items(&self)->Option<[&str;2]>{
+        if self.name!=LOAD || self.attrs["type"]!="output"{return None}
+        let filters=&self.attrs["filters"];
+        Some([filters[0]["name"].as_str()?,filters[1]["name"].as_str()?])
+    }
+    pub(crate) fn production_site(&self) -> bool {
+        if self.shared_inventory() {return false;}
+        !self.recipe.is_empty()
+            || data().machines.contains_key(&self.name)
+            || crate::plan::nodes::data().devices.get(&self.name).is_some_and(|device| {
+                matches!(device.kind.as_str(), "mining-drill" | "offshore-pump" | "lab" |
+                    "rocket-silo" | "generator" | "boiler" | "reactor" | "solar-panel" |
+                    "accumulator" | "fusion-generator" | "fusion-reactor")
+            })
+    }
     pub fn external(&self) -> bool {
         matches!(self.name.as_str(), LOAD | FLUID)
     }
@@ -286,6 +310,8 @@ impl Entity {
             BEACON
                 | POWER
                 | "pump"
+                | "lab" | "biolab" | "rocket-silo" | "pumpjack"
+                | "steam-engine" | "steam-turbine" | "solar-panel" | "accumulator"
                 | "lightning-rod"
                 | "roboport"
                 | "decider-combinator"
@@ -334,7 +360,9 @@ impl Entity {
         v["entity_number"] = json!(index + 1);
         v["name"] = json!(self.name);
         v["position"] = json!({"x":x,"y":y});
-        if self.d != 0 {
+        if self.name=="cargo-wagon" {
+            v["orientation"]=json!(f64::from(self.d)/4.);
+        } else if self.d != 0 {
             v["direction"] = json!(self.d * 4);
         }
         // Furnaces and recyclers select their recipes from the incoming item.
@@ -395,6 +423,8 @@ pub struct Board {
     pub wires: Vec<[usize; 4]>,
     pub reserved: BTreeSet<P>,
     pub power_reserve: Vec<P>,
+    /// Terrain masks may prohibit belt tunnels while allowing buried pipes.
+    pub tunnel_barriers: BTreeMap<P,u16>,
     /// Occupied inserter anchors and the interchangeable contacts on their working face.
     pub hands: Vec<(Vec<P>, Vec<P>)>,
     /// Attaching more pipes at these tiles would change a commissioned cold start.
@@ -412,6 +442,9 @@ pub struct Board {
 }
 
 impl Board {
+    pub(crate) fn generates_power(&self)->bool{
+        self.entities.iter().any(|e|matches!(e.name.as_str(),"solar-panel"|"steam-engine"|"steam-turbine"|"fusion-generator"))
+    }
     /// Rotate every entity, reservation, fluid port, tunnel, hand pool, and discharge tail 90 degrees clockwise around the origin.
     pub fn rotate_cw(&mut self) {
         self.occ.clear();
@@ -425,6 +458,7 @@ impl Board {
             }
         }
         self.reserved = self.reserved.iter().map(|p| p.rotate_cw()).collect();
+        self.tunnel_barriers=self.tunnel_barriers.iter().map(|(&p,&mask)|(p.rotate_cw(),mask)).collect();
         for p in &mut self.power_reserve {
             *p = p.rotate_cw();
         }
@@ -585,6 +619,10 @@ impl Board {
                 "地下线路 {a:?} 到 {b:?} 必须同向且端点间距不超过 {reach} 格"
             ));
         }
+        if !self.tunnel_barriers.is_empty() && (1..span).any(|step|
+            self.tunnel_barriers.get(&a.step(d,step)).is_some_and(|bits|bits & (1<<layer)!=0)) {
+            return Err(format!("地下线路 {a:?} 到 {b:?} 被地形阻断"));
+        }
         if (!on_port && self.get(a).is_some()) || self.get(b).is_some() {
             return Err(format!("地下线路端点已占用 {a:?} 到 {b:?}"));
         }
@@ -619,6 +657,18 @@ impl Board {
         Ok(())
     }
     pub fn port(&mut self, p: P, k: &str, out: bool) -> Answer<usize> {
+        if !out {
+            if let Some((left,right))=k.split_once('|'){
+                if left.is_empty() || right.is_empty() || right.contains('|') ||
+                    data().is_fluid(left) || data().is_fluid(right){
+                    return Err(format!("无效的分道物料 {k}"))
+                }
+                let index=self.port(p,left,false)?;
+                self.entities[index].attrs["filters"][1]["name"]=json!(right);
+                self.tag(p,right);
+                return Ok(index)
+            }
+        }
         let id = if let Some(&temperature) = data().fluids.get(k) {
             let amount = if out { 0. } else { 1. };
             let mode = if out { "at-most" } else { "at-least" };
@@ -651,9 +701,16 @@ impl Board {
     }
     /// Independent of test fixtures and of the order in which poles are installed.
     pub(crate) fn production_bounds(&self) -> Option<(P, P)> {
+        self.equipment_bounds(false)
+    }
+    /// Body dimensions include permanent grid infrastructure and exclude test ports.
+    pub(crate) fn body_bounds(&self) -> Option<(P, P)> {
+        self.equipment_bounds(true)
+    }
+    fn equipment_bounds(&self, include_poles: bool) -> Option<(P, P)> {
         self.entities
             .iter()
-            .filter(|e| !e.external() && e.name != POWER && !e.is_pole())
+            .filter(|e| !e.external() && e.name != POWER && (include_poles || !e.is_pole()))
             .map(|e| {
                 let lo = e.pos - P(e.size.0 / 2, e.size.1 / 2);
                 (lo, lo + e.size)
@@ -674,6 +731,7 @@ impl Board {
             .into_iter()
             .map(|(p, i)| (tile(p), i))
             .collect();
+        self.tunnel_barriers=std::mem::take(&mut self.tunnel_barriers).into_iter().map(|(p,mask)|(tile(p),mask)).collect();
         for set in [&mut self.reserved, &mut self.heat_clearance] {
             *set = std::mem::take(set).into_iter().map(tile).collect();
         }
@@ -734,6 +792,8 @@ impl Board {
         );
         self.reserved
             .extend(other.reserved.iter().map(|&p| p + offset));
+        self.power_reserve.extend(other.power_reserve.iter().map(|&p|p+offset));
+        self.tunnel_barriers.extend(other.tunnel_barriers.iter().map(|(&p,&mask)|(p+offset,mask)));
         let shift_face = |face: &[P]| face.iter().map(|&p| p + offset).collect::<Vec<_>>();
         self.hands.extend(
             other

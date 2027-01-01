@@ -65,7 +65,8 @@ pub(super) fn solids(job: &Job, plan: &Plan, operations: &[usize]) -> Answer<Vec
         result: &mut Vec<String>,
     ) -> Answer<()> {
         if data().is_fluid(k)
-            || (plan.inputs_s.contains_key(k) && providers(plan, k).next().is_none())
+            || ((plan.inputs_s.contains_key(k) || plan.nodes.iter().any(|n|n.outputs_s.contains_key(k)))
+                && providers(plan, k).next().is_none())
         {
             return Ok(());
         }

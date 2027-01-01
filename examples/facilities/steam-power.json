@@ -1,0 +1,29 @@
+{
+  "power_mw": 35.5,
+  "sources": [
+    {
+      "entity": "steam-engine"
+    }
+  ],
+  "raw": [
+    "coal"
+  ],
+  "beacons": false,
+  "machine_modules": false,
+  "belts": {
+    "allowed": [
+      "basic"
+    ]
+  },
+  "belt_stack_size": 1,
+  "power": {
+    "pole": "small-electric-pole",
+    "quality": "normal"
+  },
+  "levels": {},
+  "inserters": [
+    "inserter",
+    "burner-inserter"
+  ],
+  "inserter_capacity_level": 0
+}

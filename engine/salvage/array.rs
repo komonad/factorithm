@@ -18,6 +18,7 @@ use serde_json::json;
 
 mod columns;
 mod contacts;
+mod warehouse;
 pub(crate) use columns::{proposals, validate_columns};
 pub(super) use columns::balance;
 
@@ -41,6 +42,8 @@ pub(super) struct Plant<'a> {
     pub faces: usize,
     returns: Vec<super::distribution::Blend>,
     take: Vec<Option<String>>,
+    pickup: Vec<bool>,
+    extract_primary: bool,
     pub branches: Vec<Branch>,
     blocks: Vec<Block>,
     column_groups: Vec<Vec<usize>>,
@@ -89,6 +92,9 @@ impl<'a> Plant<'a> {
         trial: usize,
         detached: bool,
     ) -> Answer<Self> {
+        if job.floor.get("recovery_storage").is_some_and(|v|v=="silo") {
+            return Self::shared(job,net,trial,detached);
+        }
         if let Some(raw) = job.floor.get("recovery_columns") {
             let shape = columns::shape(raw, job, &net, trial, detached)?;
             return Self::build(job, net, shape);
@@ -126,6 +132,7 @@ impl<'a> Plant<'a> {
         let branch = crate::search::branch_index(trial);
         let mut failure = None;
         for step in 0..choices.len() {
+            crate::progress::step("排布回收阵列", step + 1, choices.len());
             let (banks, rows) = choices[(branch + step) % choices.len()];
             let shape = Shape {
                 banks,
@@ -162,8 +169,11 @@ impl<'a> Plant<'a> {
             shape_height,
         } = shape;
         let columns = job.floor.contains_key("recovery_columns");
+        let shared = job.floor.get("recovery_storage").is_some_and(|v|v=="silo");
         let faces = if columns { 1 } else { net.faces(beacons, job) };
-        let take = if columns {
+        let take = if shared {
+            super::production::pickups(net.root,beacons,3).rate
+        } else if columns {
             columns::pair_rate(&net, beacons, rows)
         } else {
             net.machine_rate(beacons) * faces as f64
@@ -183,9 +193,10 @@ impl<'a> Plant<'a> {
             && first.values().sum::<f64>() <= super::production::lane_rate() + crate::plan::EPS;
         let collectors = if merged { 1 } else { rows };
         let streaming = mode != Mode::Arms && collectors == 1;
-        let sorted_hands = (columns || detached) && streaming && super::production::unstacked()
-            && job.floor.get("recovery_contacts").is_some_and(|v|v=="hybrid" || v=="pickup");
+        let sorted_hands = job.floor.get("recovery_contacts").is_some_and(|v|v=="hybrid" || v=="pickup");
+        let sparse_faces=shared && job.floor.get("recovery_contacts").is_some_and(|v|v=="hybrid");
         let mut withdrawals=Vec::new();
+        let mut pickup=Vec::new();
         let mut secondary = Vec::new();
         let mut taps = Vec::new();
         let inlets = if job.floor.get("recovery_columns").is_some_and(|s| s["independent"] == true) {
@@ -208,11 +219,24 @@ impl<'a> Plant<'a> {
             let (k, amount) = op.outputs.first_key_value().unwrap();
             let supply = net.root.outputs[feed] * per_bank;
             let cap = (rates[k] / amount).min(supply);
-            let n = (op.runs_s / (cap * headroom)).ceil().max(1.) as usize;
+            let draw = net.branch_draw(feed, op);
+            let n = (op.runs_s / (cap * headroom)).max(draw / (supply * headroom)).ceil().max(1.) as usize;
             if n > active.len() {
                 return Err(format!("回收支路的取料上限不足 · {feed}"));
             }
-            let n = if super::production::unstacked() {
+            let n = if sparse_faces {
+                // Independent outlets need both enough feed and enough discharge capacity.
+                if op.outputs.len()==1 {
+                    n.max((op.runs_s * amount / contacts::single_capacity(k)).ceil() as usize).min(active.len())
+                } else {
+                    (n..=active.len()).min_by_key(|&count| {
+                        let each=Branch::size(op,op.runs_s/(count as f64*headroom));
+                        (count*each.sides,count)
+                    }).unwrap_or(n)
+                }
+            } else if shared {
+                active.len()
+            } else if super::production::unstacked() {
                 net.collectors(
                     feed,
                     op,
@@ -228,28 +252,39 @@ impl<'a> Plant<'a> {
             let nominal = op.runs_s / n as f64;
             // A shared belt can lose part of a batch to the terminal sink.
             // Retain dedicated separation for branches needing nearly every item.
-            mixed_headroom &= nominal <= supply * super::distribution::MIN_DRAW;
+            mixed_headroom &= draw / n as f64 <= supply * super::distribution::MIN_DRAW;
             let branch = Branch::size(op, nominal / headroom);
             let cap = branch.rate.min(supply);
             branches.push(branch);
             let mut outlet = Sorter::default();
             let mut steady = Rates::new();
             let incoming = net.root.outputs[feed] * net.root.runs_s / f64::from(banks);
-            let take = sorted_hands.then(||contacts::take_product(op,&net.factory.inputs_s,n,branch)).flatten();
+            let detached_branch = detached || columns || net.factory.inputs_s.contains_key(feed);
+            let take = (sorted_hands && detached_branch)
+                .then(||contacts::take_product(op,&net.factory.inputs_s,n,branch)).flatten();
+            let isolated = sorted_hands && op.outputs.len()==1 && !super::production::unstacked()
+                && nominal * amount <= branch.sides as f64 * contacts::single_capacity(k) * headroom;
+            pickup.push(isolated);
             withdrawals.push(take.cloned());
             // A receiver may block even when the recycler has spare crafting
             // capacity. Only an independently drained branch may own the
             // entire incoming stream at a filtered splitter.
-            let full = take.is_none() && streaming
+            let full = !net.factory.inputs_s.contains_key(feed) && take.is_none() && streaming
                 && mode.mixed()
                 && op.outputs.len() > 1
                 && branch.rate * headroom >= first[feed] * f64::from(rows);
             let processed = if full { incoming.min(cap) } else { nominal };
+            let supply_limited = sparse_faces && take.is_none()
+                && job.floor.get("recovery_sort").is_some_and(|v|v=="mixed")
+                && net.root.outputs[feed] * net.root.runs_s > draw + crate::plan::EPS;
+            let limiting = supply_limited.then(||sorting::limiting_product(
+                &op.outputs, op.runs_s, &net.factory.inputs_s)).flatten();
             for (item, q) in rates.iter_mut() {
                 let available = cap * op.outputs[item];
                 let demand = net.factory.inputs_s.get(item).copied().unwrap_or_default() / n as f64;
                 if demand > 0. {
-                    outlet.add(mode, item, available, demand, false);
+                    outlet.add(if limiting.is_some(){Mode::Filters}else{mode},
+                        item,available,demand,limiting==Some(item));
                 }
                 *q = available - 0.9 * demand.min(available);
                 steady.insert(
@@ -257,18 +292,18 @@ impl<'a> Plant<'a> {
                     (processed * op.outputs[item] - demand).max(0.),
                 );
             }
-            let steady: &Rates = if super::production::unstacked() {
+            let steady: &Rates = if super::production::unstacked() || shared {
                 &steady
             } else {
                 rates
             };
             let mut residue=super::distribution::Blend::new(rates, steady);
-            if let Some(selected)=take {
+            if let Some(selected)=take.or(limiting) {
                 residue.peak.remove(selected);
                 residue.available.remove(selected);
             }
             secondary.push(residue);
-            taps.push((mode != Mode::Arms && op.outputs.len() > 1).then_some(outlet));
+            taps.push((limiting.is_some() || mode != Mode::Arms && op.outputs.len() > 1).then_some(outlet));
             if op.outputs.len() == 1 {
                 let low = nominal * super::distribution::MIN_DRAW;
                 let high = cap * headroom;
@@ -280,8 +315,8 @@ impl<'a> Plant<'a> {
                 active[id].push(i);
                 target[id].insert(
                     feed.into(),
-                    if take.is_some() || op.outputs.len() == 1 {
-                        op.runs_s / n as f64
+                    if take.is_some() || op.outputs.len() == 1 || net.factory.inputs_s.contains_key(feed) {
+                        draw / n as f64
                     } else {
                         cap
                     },
@@ -290,6 +325,7 @@ impl<'a> Plant<'a> {
         }
         // Allocate collector faces before sizing any sink. Reducing the number of
         // origins shifts a material to the local waste stream at the other origins.
+        let restart=net.restart_inputs();
         let mut needed = net
             .direct
             .iter()
@@ -299,7 +335,15 @@ impl<'a> Plant<'a> {
                 let n = (need / (supply * job.utilization.min(0.9)))
                     .ceil()
                     .clamp(1., banks as f64) as usize;
-                (n, k, need)
+                let count = if sparse_faces {
+                    // Every independently gated inventory must be able to
+                    // supply the co-inputs that release its limiting output.
+                    let independent=if restart.contains(k) && job.floor.get("redundant_feeds").is_some_and(|v|v==true) {
+                        banks as usize
+                    } else {1};
+                    n.max(independent).max((need / contacts::single_capacity(k)).ceil() as usize).min(banks as usize)
+                } else if shared {banks as usize} else {n};
+                (count,k,need)
             })
             .collect::<Vec<_>>();
         needed.sort_by_key(|&(n, k, _)| (std::cmp::Reverse(n), k));
@@ -314,6 +358,9 @@ impl<'a> Plant<'a> {
                 let flow = |id: usize| target[id].keys().map(|key| first[key]).sum::<f64>();
                 flow(i).total_cmp(&flow(j)).then(i.cmp(&j))
             });
+            if sparse_faces && n<target.len() {
+                choices.sort_by_key(|&i|(i==0,std::cmp::Reverse(i)));
+            }
             for i in choices.into_iter().take(n) {
                 target[i].insert(k.clone(), q / n as f64);
             }
@@ -352,8 +399,11 @@ impl<'a> Plant<'a> {
         }
         let pitch = super::overflow::pitch_for_branch(body.max(banks), pass);
         let mut sinks = Sinks::with_pitch(pitch);
+        if super::joint(job) && !super::production::unstacked() {
+            sinks.guide(&net.factory.solver);
+        }
         let fresh = products(net.root, net.root.runs_s / f64::from(banks * rows));
-        let selection = if super::joint(job) && !compact {
+        let selection = if !shared && super::joint(job) && !compact {
             super::distribution::allocate(job, &net, &target, &first, rows, utilization, &mut sinks)
         } else {
             None
@@ -383,7 +433,7 @@ impl<'a> Plant<'a> {
             Some(line)
         } else { None };
         let mut sorters = std::collections::BTreeMap::new();
-        if selection.is_none() {
+        if selection.is_none() && !shared {
             for ((group, split), sum) in active.iter().zip(&mut splits).zip(&target) {
                 if let Some(c) = split.as_mut().filter(|_| !compact) {
                     let taps = c.direct.iter().filter(|k| c.protect.contains(*k)).count();
@@ -393,7 +443,7 @@ impl<'a> Plant<'a> {
                     for &i in group {
                         let (item, op) = net.branches[i];
                         let n = active.iter().filter(|g| g.contains(&i)).count();
-                        draw.insert(item.into(), op.runs_s / n as f64);
+                        draw.insert(item.into(), net.branch_draw(item, op) / n as f64);
                     }
                     c.provision(
                         &mut sinks,
@@ -425,12 +475,12 @@ impl<'a> Plant<'a> {
                             let (k, op) = net.branches[i];
                             if pooled.iter().any(|item|item==k) {continue;}
                             let n = active.iter().filter(|g| g.contains(&i)).count();
-                            let drain = withdrawals[i].is_none() && op.outputs.len() > 1
+                            let drain = !net.factory.inputs_s.contains_key(k) && withdrawals[i].is_none() && op.outputs.len() > 1
                                 && branches[i].rate * headroom >= first[k] * f64::from(rows);
                             outlet.divert(
                                 mode,
                                 k,
-                                op.runs_s / (n as f64 * f64::from(collectors)),
+                                net.branch_draw(k, op) / (n as f64 * f64::from(collectors)),
                                 drain,
                             );
                         }
@@ -456,6 +506,8 @@ impl<'a> Plant<'a> {
             faces,
             returns: secondary,
             take:withdrawals,
+            pickup,
+            extract_primary: !super::production::unstacked() && job.floor.get("recovery_contacts").is_some_and(|v|v=="pickup"),
             branches,
             sinks,
             compact,
@@ -471,6 +523,10 @@ impl<'a> Plant<'a> {
             retry_bands: Vec::new(),
             draw_limits,
         };
+        if shared {
+            plant.stock_rack(job, &target,trial)?;
+            return Ok(plant);
+        }
         if columns {
             plant.stack_columns(job, &active)?;
             return Ok(plant);
@@ -541,7 +597,9 @@ impl<'a> Plant<'a> {
         Err(err)
     }
     pub(super) fn feed_capacity(&self, machines: usize) -> f64 {
-        let pair = if self.column_groups.is_empty() {
+        let pair = if self.rack.shared {
+            super::production::pickups(self.net.root,self.beacons,3).rate
+        } else if self.column_groups.is_empty() {
             self.net.machine_rate(self.beacons)
         } else {
             columns::pair_rate(&self.net, self.beacons, self.rows)
@@ -551,6 +609,7 @@ impl<'a> Plant<'a> {
     }
 
     pub fn arrange(&mut self, graph: &crate::synthesis::Graph, offsets: &[P], edge: i32) {
+        if self.rack.shared {return;}
         use super::ordering::{self, Origin};
         let origins = self
             .blocks
@@ -586,12 +645,10 @@ impl<'a> Plant<'a> {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn feed_state(&self)->(Rack,Vec<i32>){
         (self.rack.clone(),self.retry_bands.clone())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn reset_feed(&mut self,initial:&(Rack,Vec<i32>)){
         self.rack.clone_from(&initial.0);
         self.retry_bands.clone_from(&initial.1);
@@ -625,7 +682,10 @@ impl<'a> Plant<'a> {
                 item.clone(),
                 points
                     .iter()
-                    .map(|p| Pin::new(P(p.0 - self.rack.width - 1, p.1 - lo.1 + 1), N))
+                    .map(|p| {
+                        let d=if self.rack.shared{self.rack.board.get(*p).map_or(N,|e|e.d)}else{N};
+                        Pin::new(P(p.0 - self.rack.width - 1, p.1 - lo.1 + 1), d)
+                    })
                     .collect(),
             );
         }
@@ -638,6 +698,7 @@ impl<'a> Plant<'a> {
         let net = &self.net;
         let sign = if d == N { 1 } else { -1 };
         let mut output = Map::<P>::new();
+        let discharge_pair = if self.extract_primary { super::stacks::extract } else { super::stacks::discharge };
         if let Some(c) = split.filter(|_| !self.compact) {
             let mut last: Option<P> = None;
             let mut crossings = Vec::new();
@@ -646,7 +707,7 @@ impl<'a> Plant<'a> {
                 let base = start.step(d ^ 2, row * self.pitch);
                 let q = base + P(11, 0);
                 let outlet = q.step(d, 3);
-                let discharge = super::stacks::discharge(
+                let discharge = discharge_pair(
                     b,
                     base,
                     net.root,
@@ -739,7 +800,7 @@ impl<'a> Plant<'a> {
                 let mut pos = if self.faces == 2 {
                     super::stacks::paired(b, base, net.root, net.feed, self.beacons)?.end
                 } else {
-                    super::stacks::discharge(b, base, net.root, net.feed, self.beacons, None)?.end
+                    discharge_pair(b, base, net.root, net.feed, self.beacons, None)?.end
                 };
                 let keys = net
                     .direct
@@ -791,6 +852,9 @@ impl<'a> Plant<'a> {
             return Ok(unit);
         }
         for &i in group {
+            // A shared ingredient remains a rack outlet. Its secondary recycler
+            // is mounted on the consumer side of the distribution graph.
+            if net.factory.inputs_s.contains_key(net.branches[i].0) {continue;}
             let mut choices = Vec::new();
             for side in self.branches[i].orientations() {
                 let forward = self.branch(i, d, side)?;
@@ -810,6 +874,15 @@ impl<'a> Plant<'a> {
         domains:Option<(&Job,bool)>,
     ) -> Answer<()> {
         use crate::synthesis::{forms,Block as ProcessBlock, Endpoint};
+        let mut included=Vec::new();
+        if let Some((block,ids))=domains.filter(|(job,_)|self.rack.shared &&
+            job.floor.get("recovery_share").is_some_and(|v|v==true)).and_then(|(job,_)|warehouse::wagon::shared(job,&self.net)){
+            let owner=graph.blocks.len();
+            graph.supply.extend((0..block.cell.outputs.len()).map(|port|Endpoint{owner,port}));
+            graph.external.extend((0..block.cell.inputs.len()).map(|port|Endpoint{owner,port}));
+            graph.blocks.push(block);
+            included=ids;
+        }
         for (i, &(k, op)) in self.net.branches.iter().enumerate() {
             let n = self
                 .blocks
@@ -819,14 +892,25 @@ impl<'a> Plant<'a> {
             if n == 0 {
                 continue;
             }
-            inputs.insert(k.into(), op.runs_s);
+            *inputs.entry(k.into()).or_default() += op.runs_s;
             for item in op.outputs.keys() {
                 inputs.remove(item);
             }
+            if included.contains(&i){continue;}
             let policy = domains.and_then(|(j,_)| j.floor.get("recovery_contacts"))
                 .and_then(|s|s.as_str()).unwrap_or("belt");
-            if policy!="belt" && n == 1 && domains.is_some_and(|(job,_)|
+            if policy!="belt" && domains.is_some_and(|(job,_)|
                 self.fit_consumer(graph,i,job,policy)) {
+                continue;
+            }
+            let stock=domains.map(|(job,_)|job).filter(|job|
+                job.floor.get("recovery_storage").is_some_and(|v|v=="wagon" ||
+                    v=="silo" && job.floor.get("recovery_links").is_some_and(|k|k=="cascade")));
+            if let Some(block)=stock.and_then(|job|warehouse::wagon::combine(job,n,k,op,&self.net.factory.inputs_s)){
+                let owner=graph.blocks.len();
+                graph.supply.extend((0..block.cell.outputs.len()).map(|port|Endpoint{owner,port}));
+                graph.blocks.push(block);
+                graph.external.push(Endpoint{owner,port:0});
                 continue;
             }
             let separated = self.take[i].as_deref().map(|item| self.separate(i,item)
@@ -928,7 +1012,7 @@ impl<'a> Plant<'a> {
         let (k, op) = self.net.branches[i];
         let mut unit = Block::default();
         let b = &mut unit.board;
-        let mut to = process(b, P(0, 0), op, k, self.branches[i], side)?;
+        let mut to = process(b, P(0, 0), op, k, self.branches[i], side, self.pickup[i])?;
         let products = op
             .outputs
             .keys()
@@ -981,6 +1065,7 @@ pub(super) fn process(
     k: &str,
     branch: Branch,
     first: i32,
+    pickup: bool,
 ) -> Answer<P> {
     let contacts = branch.contacts;
     if super::production::unstacked() {
@@ -995,6 +1080,23 @@ pub(super) fn process(
                 .all(|q| b.get(q).is_none() && !b.reserved.contains(&q))
         })?;
         let chute = pose.process(b, op)?;
+        if pickup {
+            let product = op.outputs.keys().next().ok_or("回收支路缺少产物")?;
+            for x in 1..=contacts {
+                let at = base + P(x, side);
+                b.add(BULK, at, d, json!({}))?;
+                b.tag(at, k);
+            }
+            b.add(crate::inserters::output(product),chute,W,json!({}))?;
+            b.tag(chute,product);
+            if branch.sides == 1 { return Ok(chute.step(E,1)); }
+            for i in 1..=(chute.1 - base.1).abs() {
+                let at = base + P(6,side*i);
+                b.belt(at,d)?;
+                b.tag(at,product);
+            }
+            continue;
+        }
         let bin = super::stacks::buffered_intake(b, op, k, chute, base + P(1, side), d, contacts)?;
         let tip = chute + P(1, 0);
         if op.outputs.len() == 1 {
@@ -1030,6 +1132,7 @@ pub(super) fn process(
             b.belt(base + P(7, side * i), d)?;
         }
     }
-    b.belt(base + P(7, 0), E)?;
-    Ok(base + P(8, 0))
+    let collector = if pickup {6} else {7};
+    b.belt(base + P(collector, 0), E)?;
+    Ok(base + P(collector + 1, 0))
 }

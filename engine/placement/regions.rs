@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod axis;
 mod collect;
 mod feed;
+mod intake;
 #[cfg(test)]
 mod tests;
 
@@ -33,6 +34,8 @@ struct Proposal {
     trial: usize,
     utilization: f64,
     guide: Option<i32>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    columns: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transverse: Option<bool>,
 }
@@ -60,11 +63,17 @@ pub(crate) fn large(job: &Job, plan: &Plan) -> bool {
             && envelope(job, plan) >= fabric::GRID_TILES as f64 / 2.)
 }
 
+pub(crate) fn repeatable(plan:&Plan)->bool{
+    !plan.nodes.is_empty() && plan.power.is_none() && plan.outputs_s.is_empty()
+        && plan.nodes.iter().all(|n|n.role=="sink" && !n.details["tile"].is_string())
+}
+
 fn supported(plan: &Plan) -> bool {
     let db = data();
     !plan.inputs_s.is_empty()
-        && !plan.outputs_s.is_empty()
-        && plan.recycle_s.is_empty()
+        && (!plan.outputs_s.is_empty() || repeatable(plan))
+        && (plan.nodes.is_empty() || repeatable(plan))
+        && (plan.recycle_s.is_empty() || repeatable(plan) && crate::synthesis::stone_loop(plan))
         && plan.fluid_void_s.is_empty()
         && !db.heating.contains(&plan.surface)
         && !db.lightning.contains_key(&plan.surface)
@@ -145,6 +154,7 @@ fn propose(job: &Job, plan: &Plan, trial: usize) -> Proposal {
         trial: trial / 7,
         utilization: job.utilization,
         guide: None,
+        columns: None,
         transverse: None,
     }
 }
@@ -175,7 +185,12 @@ fn tile(mut b: Board) -> Answer<Tile> {
     let pins = b
         .ports
         .iter()
-        .map(|(p, k, out)| (*p - lo, k.clone(), *out))
+        .map(|(p, k, out)| {
+            let key=b.get(*p).and_then(Entity::lane_items)
+                .filter(|lanes|lanes[0]!=lanes[1])
+                .map_or_else(||k.clone(),|[a,z]|format!("{a}|{z}"));
+            (*p-lo,key,*out)
+        })
         .collect::<Vec<_>>();
     let strip = b
         .entities
@@ -220,11 +235,18 @@ pub(crate) fn divide(plan: &Plan, count: i32) -> Plan {
         .inputs_s
         .values_mut()
         .chain(panel.outputs_s.values_mut())
+        .chain(panel.recycle_s.values_mut())
     {
         *value /= n;
     }
     for op in &mut panel.processes {
         op.runs_s /= n;
+    }
+    for node in &mut panel.nodes{
+        node.count/=count as u32;
+        node.rate_s/=n;
+        node.load_mw/=n;
+        for q in node.inputs_s.values_mut().chain(node.outputs_s.values_mut()){*q/=n;}
     }
     panel
 }
@@ -302,6 +324,7 @@ pub(crate) fn transverse(
         });
         Ok(Candidate {
             compaction_sites: None,
+            dispatch: None,
             b,
             metrics,
             replay,
@@ -350,7 +373,9 @@ pub(crate) fn build(
         propose(job, plan, trial)
     };
     if !(2..=MAX_REGIONS).contains(&cfg.count)
-        || cfg.count % 2 != 0
+        || !plan.outputs_s.is_empty() && cfg.count % 2 != 0
+        || plan.nodes.iter().any(|n| !n.count.is_multiple_of(cfg.count as u32))
+        || cfg.columns.is_some_and(|cols|!(1..=2).contains(&cols) || cfg.count%cols!=0 || !repeatable(plan))
         || cfg.trial > u32::MAX as usize
         || !(3..=pipeline::GAME_LIMIT).contains(&cfg.span)
         || !(1..=10).contains(&cfg.aisle)
@@ -358,7 +383,7 @@ pub(crate) fn build(
         || cfg.utilization > 1.
         || cfg
             .guide
-            .is_some_and(|w| !(7..=pipeline::GAME_LIMIT).contains(&w))
+            .is_some_and(|w| !((if repeatable(plan){2}else{7})..=pipeline::GAME_LIMIT).contains(&w))
     {
         return Err("分区数或边界尺寸超出可用范围".into());
     }
@@ -385,7 +410,8 @@ pub(crate) fn build(
     } = solve(&local, &panel, cfg.trial).map_err(|e| failure(job, plan, &cfg, &e))?;
     let part = tile(b)?;
     let pitch = part.size.1 + cfg.aisle;
-    let h = cfg.count * pitch - cfg.aisle;
+    let rows=cfg.count/cfg.columns.unwrap_or(1);
+    let h = rows * pitch - cfg.aisle;
     let copied = part.body.entities.len().saturating_mul(cfg.count as usize);
     if copied > BOARD_ENTITIES {
         return Err(format!(
@@ -394,21 +420,27 @@ pub(crate) fn build(
         ));
     }
     let (inner_lo, inner_hi) = part.body.bounds();
-    let occupied = (inner_hi.1 - inner_lo.1) + pitch * (cfg.count - 1);
-    if job.max_interface.is_some_and(|cap| occupied > cap) {
+    let occupied = (inner_hi.1 - inner_lo.1) + pitch * (rows - 1);
+    if cfg.columns!=Some(2) && job.max_interface.is_some_and(|cap| occupied > cap) {
         return Err(format!(
             "本轮 {} 区的设备至少占用 {occupied} 格接口边长",
             cfg.count
         ));
     }
+    let (mut b,size,moves)=if repeatable(plan) && cfg.columns==Some(2){
+        intake::assemble(job,plan,&part,&mut cfg,pitch,rows,h)?
+    }else{
     let collection = collect::Runs::new(&part, plan, cfg.count)?;
     let mut last = String::new();
-    let width = feed::estimate(plan, &part, cfg.count);
+    let width = if repeatable(plan) {
+        3
+    }else{feed::estimate(plan,&part,cfg.count)};
     let start = cfg.guide.unwrap_or(width);
-    let end = cfg.guide.unwrap_or((start + 8).min(pipeline::GAME_LIMIT));
+    let end = cfg.guide.unwrap_or((start + if repeatable(plan){22}else{8}).min(pipeline::GAME_LIMIT));
     if start > end {
         return Err("本轮分区入口需要的走线宽度超出预算".into());
     }
+    let mut result=None;
     for prefix in (start..=end).step_by(2) {
         let size = P(prefix + part.size.0 + collection.room(), h);
         let across = cfg
@@ -432,7 +464,8 @@ pub(crate) fn build(
             ));
         }
         fabric::check_grid(P(prefix + 1, h))?;
-        let (mut b, moves) = match feed::build(job, plan, &part, size, cfg.count, pitch, prefix) {
+        let inlet=if repeatable(plan){feed::parallel}else{feed::build};
+        let (mut b, moves) = match inlet(job, plan, &part, size, cfg.count, pitch, prefix) {
             Ok(v) => v,
             Err(e) => {
                 last = e;
@@ -453,14 +486,20 @@ pub(crate) fn build(
                 "分区和集流带超过本轮合并预算 {BOARD_ENTITIES} 个实体"
             ));
         }
-        let (mut b, size) = if across {
+        let (b, size) = if across {
             axis::layout(b, size, plan, &loads, cfg.count, pitch, false)?
         } else {
             (b, size)
         };
         cfg.transverse = Some(across);
+        cfg.guide = Some(prefix);
+        result=Some((b,size,moves));
+        break
+    }
+    result.ok_or_else(||format!("{} 区，联合入口未连通。{last}", cfg.count))?
+    };
         b.open_spans()?;
-        pipeline::check(&b, pipeline::LIMIT)?;
+        pipeline::check_assembly(&b, pipeline::LIMIT)?;
         power::construction(&mut b, size, job)?;
         power::install(&mut b, size, job, &plan.surface)?;
         for record in loads.as_array_mut().ok_or("缺少分区生产信息")? {
@@ -471,15 +510,15 @@ pub(crate) fn build(
             }
         }
         let metrics = report::estimate(&b, job, plan, &Value::Null);
-        cfg.guide = Some(prefix);
         if replay.is_object() {
             cfg.trial = 0;
         } else {
             replay = json!({"design":{},"floor":{},"allocation":{},"attempts":1,"keep":1});
         }
         replay["floor"]["regions"] = json!(cfg);
-        return Ok(Candidate {
+        Ok(Candidate {
             compaction_sites: None,
+            dispatch: None,
             b,
             metrics,
             trial,
@@ -487,7 +526,6 @@ pub(crate) fn build(
             heating: Value::Null,
             loads,
             replay,
-        });
-    }
-    Err(format!("{} 区，联合入口未连通。{last}", cfg.count))
+        })
+
 }

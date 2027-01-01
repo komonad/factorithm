@@ -940,7 +940,7 @@ fn install(b:&Board, job:&Job, grid:&Grid, pads:&Pads, selected:&[P], moves:Opti
         next.open_spans().map_err(|_|"open_span")?;
         next.check_belt_spans().map_err(|_|"span")?;
     }
-    if !next.entities.iter().any(|e| e.name == POWER) && external_source(&next).is_none() {
+    if !next.entities.iter().any(|e| e.name == POWER) && !next.generates_power() && external_source(&next).is_none() {
         return Err("outlet");
     }
     let supplied = super::supplied_tiles(&next, job).map_err(|_|"supply")?;

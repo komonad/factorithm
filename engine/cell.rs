@@ -580,6 +580,7 @@ impl Row<'_> {
                     continue;
                 }
                 let cost = match job.objective.as_str() {
+                    "ups" => count,
                     "arms" | "machines" => count * 60 + towers * 3,
                     "cost" => count * (installed * 6 + 5) + towers * 15,
                     _ => count * (m.size as usize + 3) * 7 + towers * 13,
@@ -614,6 +615,7 @@ impl Row<'_> {
                         .filter(|e| e.name == BEACON)
                         .count() as i32;
                     let score = match job.objective.as_str() {
+                        "ups" => crate::report::update_work(&cell.board) as i32 * 10000 + cell.size.area(),
                         "machines" => count as i32 * 10000 + cell.size.area(),
                         "arms" => arms * 1000 + cell.size.area(),
                         "cost" => {

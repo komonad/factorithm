@@ -9,6 +9,10 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 mod assembly;
+#[cfg(not(target_arch="wasm32"))]
+mod capacity;
+#[cfg(not(target_arch="wasm32"))]
+pub use capacity::capacity_bands;
 mod effort;
 mod limits;
 mod lines;
@@ -27,6 +31,8 @@ mod sweep;
 pub use sweep::sweep;
 mod schedule;
 mod selection;
+mod service;
+mod banks;
 use selection::{ranking, supply_deficit};
 pub(crate) use selection::select_metrics;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -134,6 +140,92 @@ fn build(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     build_variants(job, plan, trial, &mut None)
 }
 
+fn build_nodes(job:&Job,initial:&Plan,trial:usize)->Answer<Candidate>{
+    let revised;
+    let initial=if job.design.contains_key("sink_population") || job.design.contains_key("device_towers"){
+        revised=plan::for_layout(job)?;
+        &revised
+    }else{initial};
+    if job.floor.contains_key("regions"){
+        let mut plan=initial.clone();
+        let mut result=crate::inserters::dispatch(job,initial,||crate::placement::regions::build(
+            job,initial,trial,dispatch_nodes
+        ))?;
+        result=finalize(job,initial,result)?;
+        services(&mut result,job,initial);
+        plan::nodes::check(&result.b,initial)?;
+        plan::nodes::installed(&result.b,&mut plan)?;
+        service::rate(&mut result,job,&plan);
+        result.dispatch=Some(std::sync::Arc::new(plan));
+        return Ok(result)
+    }
+    if job.design.contains_key("device_towers"){
+        return dispatch_nodes(job,initial,trial)
+    }
+    let first=dispatch_nodes(job,initial,trial);
+    if first.is_ok() || job.floor.contains_key("sequence") || job.floor.contains_key("assignment")
+        || !job.beacons || job.floor.contains_key("resolved") {return first}
+    let highest=initial.nodes.iter().filter(|n|n.coverage_required())
+        .filter_map(|n|n.details["planned_beacons"].as_u64()).max().unwrap_or(0);
+    let mut previous=initial.nodes.iter().map(|n|(n.count,n.capacity_s)).collect::<Vec<_>>();
+    for cap in (0..highest).rev(){
+        crate::progress::step("调整设备数量与塔位", (highest - cap) as usize, highest as usize);
+        let mut variant=job.clone();
+        variant.design.insert("device_towers".into(),json!(cap));
+        let Ok(next)=plan::for_layout(&variant)else{continue};
+        let fingerprint=next.nodes.iter().map(|n|(n.count,n.capacity_s)).collect::<Vec<_>>();
+        if previous==fingerprint{continue}
+        previous=fingerprint;
+        if let Ok(candidate)=dispatch_nodes(&variant,&next,trial){return Ok(candidate)}
+    }
+    first
+}
+
+fn dispatch_nodes(job:&Job,initial:&Plan,trial:usize)->Answer<Candidate>{
+    let mut local=job.clone();
+    let mut plan=initial.clone();
+    let trial=variant(job,trial)?;
+    loop{
+        let mut candidate=crate::inserters::dispatch(&local,&plan,||{
+            if local.recycle_overflow {
+                return crate::salvage::synthesize(&local,&plan,trial);
+            }
+            let mut g=crate::synthesis::lower(&local,&plan,trial)?;
+            crate::placement::adaptive::apply(&local,&mut g)?;
+            let joint=!data().heating.contains(&plan.surface);
+            if joint && !local.floor.contains_key("assignment"){
+                for clearance in 0..=2 {
+                    let Some(p)=crate::placement::dock::fit(&g,&plan,clearance) else{continue};
+                    if let Ok(compact)=complete(&local,&plan,trial,g.clone(),p,joint){
+                        if compact.check(&local,&plan).is_ok(){return Ok(compact)}
+                    }
+                }
+            }
+            let p=if joint{crate::placement::layout(&local,&plan,&mut g,trial)?}
+                else{crate::placement::place(&local,&plan,&mut g,trial)?};
+            complete(&local,&plan,trial,g,p,joint)
+        })?;
+        candidate=finalize(&local,&plan,candidate)?;
+        services(&mut candidate,&local,&plan);
+        plan::nodes::check(&candidate.b,&plan)?;
+        plan::nodes::installed(&candidate.b,&mut plan)?;
+        if let Some(grid)=&plan.power{
+            let required=plan::nodes::installed_load(&local,&plan,&candidate.b)?;
+            if required>grid.internal_mw+plan::EPS {
+                // A larger generator may itself need another fuel feeder.
+                // The reserved wattage increases monotonically across rebuilds.
+                local.auxiliary_mw=Some(required);
+                plan=plan::for_layout(&local)?;
+                check_grid_bound(std::slice::from_ref(&plan))?;
+                continue;
+            }
+        }
+        service::rate(&mut candidate,&local,&plan);
+        candidate.dispatch=Some(std::sync::Arc::new(plan));
+        return Ok(candidate)
+    }
+}
+
 fn build_variants(
     job: &Job,
     plan: &Plan,
@@ -142,6 +234,7 @@ fn build_variants(
 ) -> Answer<Candidate> {
     let job = &*job.for_surface(&plan.surface);
     check_grid_bound(std::slice::from_ref(plan))?;
+    if !plan.nodes.is_empty(){return build_nodes(job,plan,trial)}
     if job.floor.get("transverse").is_some_and(|v| v != false) {
         let variants = crate::inserters::supply(plan, || {
             let mut local = job.clone();
@@ -338,6 +431,11 @@ pub(crate) fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<
             Ok(())
         })?;
     }
+    crate::inserters::dispatch(job, plan, || {
+        transport::finish_pipes(job,plan,&mut result);
+        Ok(())
+    })?;
+    crate::contacts::warehouse::align(&mut result.b)?;
     Ok(result)
 }
 
@@ -385,7 +483,9 @@ fn services(result: &mut Candidate, job: &Job, plan: &Plan) {
                 finish_services(&mut next, job, plan);
                 let count = next.b.entities.len();
                 let size = next.b.bounds().1;
-                if power::extend_lightning(&mut next.b, size, job, &plan.surface).is_ok() {
+                if power::extend_lightning(&mut next.b, size, job, &plan.surface).is_ok()
+                    && crate::contacts::warehouse::align(&mut next.b).is_ok()
+                {
                     if count != next.b.entities.len() {
                         let mut physical = report::estimate(&next.b, job, plan, &next.heating);
                         if let (Some(row), Some(values)) =
@@ -404,9 +504,12 @@ fn services(result: &mut Candidate, job: &Job, plan: &Plan) {
 }
 
 fn finish_services(result:&mut Candidate,job:&Job,plan:&Plan) {
+    let mut timer=telemetry::Timer::start(result.trial);
+    crate::progress::stage("整理走线");
     let contract=!job.platform() && !data().heating.contains(&plan.surface)
         && !data().lightning.contains_key(&plan.surface);
     if contract {
+        crate::placement::envelope::contract_tracks(job,plan,result);
         crate::placement::envelope::compress(job,plan,result);
         contract_output(result,job,plan);
     }
@@ -417,7 +520,9 @@ fn finish_services(result:&mut Candidate,job:&Job,plan:&Plan) {
             adopt_cut(result,job,plan,board,true);
         }
     }
+    timer.record("supply_grid");
     transport::shorten(result, job, plan);
+    timer.record("shorten");
     let _ = crate::inserters::dispatch(job, plan, || {
         transport::bypass(result, job, plan);
         Ok(())
@@ -429,6 +534,7 @@ fn finish_services(result:&mut Candidate,job:&Job,plan:&Plan) {
         }
     }
     check_transport(&mut result.b, &mut result.metrics, job, plan, &result.heating);
+    timer.record("transport_checks");
     if job.beacons && !job.platform() && job.beacon_passes.is_empty() && !data().heating.contains(&plan.surface) {
         let mut aligned=result.b.clone();
         if let Some(moves)=crate::normalize::patterns::harmonize(&mut aligned){
@@ -440,11 +546,12 @@ fn finish_services(result:&mut Candidate,job:&Job,plan:&Plan) {
                     row.append(extra);
                 }
                 candidate.metrics["beacon_patterns"]=moves;
-                if candidate.check(job,plan).is_ok(){*result=candidate;}
+                if candidate.check_step(result,job,plan).is_ok(){*result=candidate;}
             }
         }
     }
     transport::delay_merges(result,job,plan);
+    timer.record("tidy_merges");
     if job.joint_compaction.unwrap_or(job.placement == plan::PlacementMode::Adaptive
         || job.recycle_overflow || job.envelope() || job.objective == "area")
     {
@@ -453,12 +560,42 @@ fn finish_services(result:&mut Candidate,job:&Job,plan:&Plan) {
             Ok(())
         });
     }
+    timer.record("envelope");
     if contract && job.grid_alignment()=="free" && !job.platform(){
         power::refine(result,job,plan);
     }
     power::mixed::refine(result, job, plan);
-    if result.metrics.get("connected_supply").is_some()
+    if contract && result.metrics["construction_missing"] == 0 {
+        if let Some(board) = power::ports::shrink(&result.b, job) {
+            let mut candidate = Candidate { b: board, ..result.clone() };
+            let mut physical = report::estimate(&candidate.b, job, plan, &candidate.heating);
+            if let (Some(row), Some(values)) =
+                (candidate.metrics.as_object_mut(), physical.as_object_mut()) {
+                row.append(values);
+            }
+            if candidate.metrics["construction_missing"] == 0
+                && (result.metrics["logistics_missing"] != 0 || candidate.metrics["logistics_missing"] == 0)
+                && candidate.check(job, plan).is_ok() {
+                *result = candidate;
+            }
+        }
+    }
+    // Removing a power or construction pole can uncover a whole crossing.
+    // Normalize against the final obstacles before measuring lane reach.
+    if !data().heating.contains(&plan.surface) && result.b.check_belt_spans().is_err() {
+        let mut b=result.b.clone();
+        if b.finish_spans().is_ok() && b.check_belt_spans().is_ok() {
+            let mut physical=report::estimate(&b,job,plan,&result.heating);
+            if let (Some(row),Some(values))=(result.metrics.as_object_mut(),physical.as_object_mut()){
+                row.append(values);
+            }
+            result.b=b;
+        }
+    }
+    if !plan.nodes.is_empty() || result.metrics.get("connected_supply").is_some()
         || result.replay["design"]["assembly"].is_array() || job.design.contains_key("assembly") {
+        timer.record("final_grid");
+        crate::progress::stage("核算分支供料");
         let bound=crate::inserters::dispatch(job,plan,||Ok(
             crate::placement::adaptive::supply::coverage(&result.b,plan)
         ));
@@ -568,6 +705,12 @@ fn assemble_rows(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
         let cells = independent(job, plan, trial, None);
         let contact = compact(job, plan, trial);
         return choose(job, plan, cells, contact);
+    }
+    let can_pair=plan.inputs_s.iter().filter(|(k,q)|!data().is_fluid(k) &&
+        **q*2.<=plan.belts.input.rate(data(),k)+plan::EPS).take(2).count()==2;
+    if shared.is_none() && !default_shared(plan) && can_pair && !data().heating.contains(&plan.surface)
+        && job.design.get("mixed_inlets").is_some_and(|v|v==true){
+        return choose(job,plan,independent(job,plan,trial,None),compact(job,plan,trial));
     }
     let modular = shared.unwrap_or_else(|| default_shared(plan));
     if modular {
@@ -819,6 +962,8 @@ fn complete(
     p: crate::placement::Placement,
     joint: bool,
 ) -> Answer<Candidate> {
+    let spaced = !plan.nodes.is_empty() && !job.floor.contains_key("assignment")
+        && graph.blocks.iter().filter(|b| !matches!(b.kind,"fork"|"join"|"goal")).take(2).count() == 2;
     let contacts=graph.blocks.iter().filter_map(|block|block.details.get("assembly").cloned()).collect::<Vec<_>>();
     let cells = graph.blocks.into_iter().map(|block| block.cell).collect();
     let draft = floor::Draft {
@@ -827,6 +972,12 @@ fn complete(
         links: p.links,
         offsets: p.offsets,
     };
+    let mut draft=draft;
+    if let Some(t)=plan.nodes.iter().find(|n|n.inputs_s.contains_key("steam")).and_then(|n|n.details["temperature"].as_f64()){
+        for e in draft.b.entities.iter_mut().filter(|e| e.name==crate::board::FLUID && e.attrs["infinity_settings"]["name"]=="steam" && e.attrs["infinity_settings"]["mode"]=="at-least"){
+            e.attrs["infinity_settings"]["temperature"]=json!(t);
+        }
+    }
     let mut candidate = match finish(job, plan, trial, cells, draft, joint) {
         Ok(result) => result,
         Err(first) if p.rebalanced => {
@@ -842,6 +993,9 @@ fn complete(
     // A replay starts from the resolved topology and floor proposal. Keeping the
     // geometry variant separate lets it run without the other search trials.
     candidate.replay = replay_settings(job, plan, trial, true)?;
+    if spaced && !job.floor.contains_key("aisle") {
+        candidate.replay["floor"]["aisle"] = json!(crate::placement::default_aisle(trial));
+    }
     if !contacts.is_empty() {
         candidate.replay["design"]["assembly"]=Value::Array(contacts);
     }
@@ -976,7 +1130,8 @@ fn route_set(
     joint: bool,
 ) -> Answer<Candidate> {
     let mut timer=telemetry::Timer::start(trial);
-    let mut alternatives = if data().heating.contains(&plan.surface) {
+    let mut alternatives = if data().heating.contains(&plan.surface)
+        || job.allocation.get("arrival_limit").is_some_and(|v|v==0) {
         vec![]
     } else {
         fabric::lanes::approaches(&draft, trial,job)
@@ -1001,18 +1156,21 @@ fn route_set(
     }
     timer.record("arrival_choices");
     let route = |settings: &Job, draft| {
-        let candidate = routed(settings, plan, trial, cells, draft, joint)?;
-        candidate.b.check_belt_spans()?;
-        crate::pipeline::check(&candidate.b, crate::pipeline::LIMIT)?;
-        Ok(candidate)
+        let result = routed(settings, plan, trial, cells, draft, joint).and_then(|candidate| {
+            candidate.b.check_belt_spans()?;
+            crate::pipeline::check(&candidate.b, crate::pipeline::LIMIT)?;
+            Ok(candidate)
+        });
+        crate::progress::route(result.as_ref().err().map(String::as_str));
+        result
     };
-    let prefer_runs = matches!(job.objective.as_str(), "pattern_score" | "alignment" | "beacon_periodic_links"
-        | "beacon_periodic_sites" | "longest_periodic_run")
+    let prefer_runs = matches!(job.objective.as_str(), "mirror_score" | "repeat_score" | "pattern_score" | "alignment" | "beacon_periodic_links"
+        | "beacon_order" | "beacon_periodic_sites" | "longest_periodic_run")
         || job.optimize.iter().any(|v| {
             v.as_str()
                 .or_else(|| v.as_object()?.keys().next().map(String::as_str))
                 .is_some_and(|k| matches!(k, "beacon_run_score" | "row_score" | "alignment"
-                    | "beacon_periodic_links" | "beacon_periodic_sites" | "longest_periodic_run"))
+                    | "beacon_periodic_links" | "beacon_order" | "beacon_periodic_sites" | "longest_periodic_run"))
         })
         || (job.objective == "balanced" && job.optimize.is_empty() && trial % 3 == 1);
     let extra = if prefer_runs
@@ -1048,7 +1206,9 @@ fn route_set(
     if let Some(proposal) = extra {
         result = choose(job, plan, result, proposal);
     }
-    for alternative in alternatives {
+    let count = alternatives.len();
+    for (i, alternative) in alternatives.into_iter().enumerate() {
+        crate::progress::step("比较接入方式", i + 1, count);
         let other = route(job, alternative);
         timer.record("route_alternate");
         result = choose(job, plan, result, other);
@@ -1086,6 +1246,8 @@ fn routed(
     mut draft: floor::Draft,
     joint: bool,
 ) -> Answer<Candidate> {
+    let mut timer=telemetry::Timer::start(trial);
+    crate::progress::stage("分配插件塔");
     let mut size = draft.size;
     let mut offset = crate::board::P::default();
     let cold = data().heating.contains(&plan.surface);
@@ -1116,6 +1278,7 @@ fn routed(
         } else {
             fabric::route(b, size, &draft.links, job.seed.wrapping_add(trial as u32))?
         };
+        timer.record("route_network");
         if size.0.max(size.1) > crate::pipeline::LIMIT {
             let (updated, shift) = crate::pipeline::stage(b, size, plan, job)?;
             size = updated;
@@ -1136,10 +1299,13 @@ fn routed(
             offer.apply(b, size, job);
         }
     }
+    crate::progress::stage("连接电网");
     power::install(b, size, job, &plan.surface)?;
     if joint && (!data().lightning.contains_key(&plan.surface) || job.floor.contains_key("recovery_columns")) {
         crate::towers::reserve(b, size, job, plan, cells, &draft.offsets)?;
     }
+    timer.record("route_grid");
+    crate::progress::stage("匹配机械臂");
     crate::inserters::fit(b, plan);
     if !cold {
         crate::inserters::space(b, job.platform());
@@ -1152,6 +1318,7 @@ fn routed(
         fabric::access::shorten(b, size, &job.build_prices);
         crate::contacts::pairing::arrange(b);
     }
+    timer.record("route_contacts");
     let capacities = |b: &crate::board::Board| -> Answer<(Value, crate::catalog::Map<usize>)> {
         let (capacity, machines) = crate::towers::capacity(b, plan, cells, &draft.offsets)?;
         if let Some(op) = plan.processes.iter().find(|op| {
@@ -1183,6 +1350,7 @@ fn routed(
         }
     }
     if !cold {
+        timer.record("route_capacity");
         crate::normalize::pipes::compact(b, job);
         heat::compact_with_inlets(b, plan.belts.input.tier != plan.belts.allowed.primary().key)?;
         if fabric::lanes::flexible_feeds(job) {
@@ -1200,6 +1368,7 @@ fn routed(
     }
     // Moving a whole interface can save more space than replacing its
     // last pickups with long inserters. Compare both after trimming.
+    timer.record("route_cleanup");
     let alternative = crate::inserters::shorten(b, plan, job);
     let finalize = |mut b: crate::board::Board| {
         if !cold {
@@ -1212,6 +1381,7 @@ fn routed(
         check_transport(&mut b,&mut metrics,job,plan,&heating);
         Candidate {
             compaction_sites: None,
+            dispatch: None,
             metrics,
             b,
             trial,
@@ -1233,6 +1403,7 @@ fn routed(
         && !data().lightning.contains_key(&plan.surface)
         && result.metrics["beacons"].as_u64().unwrap_or(0) >= 2
     {
+        timer.record("route_candidate");
         align_rows(job, plan, &mut result);
         let compaction_sites = (job.placement == plan::PlacementMode::Adaptive
             && result.metrics["machines"].as_u64().is_some_and(|n| n > 100))
@@ -1250,6 +1421,7 @@ fn routed(
             if let Ok((loads, _)) = capacities(&aligned) {
                 let proposal = Candidate {
                     compaction_sites: None,
+                    dispatch: None,
                     metrics: report::estimate(&aligned, job, plan, &heating),
                     b: aligned,
                     loads,
@@ -1263,6 +1435,7 @@ fn routed(
         }
         result.compaction_sites = compaction_sites;
     }
+    timer.record("route_finish");
     Ok(result)
 }
 
@@ -1429,6 +1602,7 @@ impl Search {
     pub fn new(config: &str) -> Answer<Self> {
         let job = Job::parse(config)?;
         let mut steps = job.attempts.unwrap_or(5);
+        crate::progress::stage("计算物料平衡");
         let mut plans = plan::layout_candidates(&job, steps)?;
         if job.attempts.is_none() && data().heating.contains(&plans[0].surface) {
             steps = 16;
@@ -1497,7 +1671,12 @@ impl Search {
         let count = self.plans.len();
         let plan = &self.plans[trial % count];
         let mut result = reproduce(&self.job, plan, trial / count, replay)?;
-        services(&mut result, &self.job, plan);
+        // Node dispatch finalizes services before measuring installed capacity.
+        // Replaying those edits would move the measured production boundaries.
+        if result.dispatch.is_none() {
+            services(&mut result, &self.job, plan);
+        }
+        crate::contacts::warehouse::align(&mut result.b)?;
         result.trial = trial;
         Ok(result)
     }
@@ -1638,33 +1817,42 @@ impl Search {
         Ok(self.present(self.cached.as_ref().unwrap(), self.n, self.solved))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn resolve_replay(&self, replay: &mut Value) {
+        Self::replay_allocation(&self.job, replay);
+    }
+
+    fn replay_allocation(job: &Job, replay: &mut Value) {
         if !replay["floor"]["variant"].is_u64() {
             return;
         }
         replay["floor"]["resolved"] = json!(true);
-        let prices = json!(self.job.service_allocation.as_ref().unwrap_or(&self.job.allocation));
+        let prices = json!(job.service_allocation.as_ref().unwrap_or(&job.allocation));
         if replay["allocation"] != prices {
             replay["service_allocation"] = prices;
         }
     }
 
     fn present(&self, candidate: &Candidate, attempts: usize, solved: usize) -> Value {
-        let count = self.plans.len();
+        Self::describe(&self.job, &self.plans, candidate, attempts, solved)
+    }
+
+    fn describe(job: &Job, plans: &[Plan], candidate: &Candidate, attempts: usize, solved: usize) -> Value {
+        let count = plans.len();
         let trial = candidate.trial;
         let selected = trial % count;
         let mut result = crate::salvage::controlled_report(
-            &self.job,
+            job,
             candidate,
-            &self.plans[selected],
+            candidate.dispatch.as_deref().unwrap_or(&plans[selected]),
             attempts,
             solved,
         );
-        limits::annotate(&self.job, &mut result);
+        limits::annotate(job, &mut result);
         if let Some(replay) = result["search"].get_mut("replay") {
-            self.resolve_replay(replay);
+            Self::replay_allocation(job, replay);
         }
-        if !self.job.equipment.is_empty() {
+        if !job.equipment.is_empty() {
             result["search"]["plan_count"] = json!(count);
             result["search"]["plan_index"] = json!(selected);
             result["search"]["layout_trial"] = json!(trial / count);

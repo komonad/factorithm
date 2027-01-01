@@ -725,6 +725,100 @@ h1 svg.icon {
     0 1px 3px #14213c1c,
     0 0 0 1px #46597e0a;
 }
+#edit-facilities {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: 9px;
+  padding-inline: 12px;
+}
+#facility-count {
+  color: var(--accent);
+}
+#facility-summary {
+  display: grid;
+  gap: 3px;
+  padding-top: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#facility-editor {
+  width: min(760px, calc(100vw - 28px));
+}
+#facility-content {
+  padding: 0 20px 20px;
+}
+#facility-presets {
+  background: var(--base);
+  border-radius: 8px;
+  padding: 11px 14px;
+  margin-bottom: 14px;
+}
+#facility-config {
+  display: grid;
+  gap: 12px;
+}
+.facility-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 10px 14px;
+  align-items: end;
+}
+.facility-field {
+  display: grid;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 13px;
+  min-width: 0;
+}
+.facility-field :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  color: var(--text);
+  padding: 0 9px;
+  border: 1px solid var(--edge);
+  background: var(--panel);
+  border-radius: 6px;
+  text-overflow: ellipsis;
+}
+.facility-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.facility-heading > label {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  white-space: nowrap;
+}
+.facility-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px 15px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.facility-remove {
+  color: var(--error);
+  padding: 0 5px;
+  height: 26px;
+  font-size: 13px;
+}
+#facility-config p {
+  color: var(--muted);
+  font-size: 13px;
+}
+#facility-config .facility-warn,
+#facility-error {
+  color: var(--error);
+  font-size: 13px;
+  margin-top: 10px;
+}
 #targets {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1407,6 +1501,29 @@ h1 svg.icon {
   font-size: 13px;
   color: var(--text);
   font-weight: 600;
+}
+#search-trace {
+  display: flex;
+  justify-content: space-between;
+  gap: 0 8px;
+  flex-wrap: wrap;
+  line-height: 1.6;
+}
+#search-tasks {
+  line-height: 1.75;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 5px;
+}
+#search-blocked {
+  margin: 4px 0 8px;
+  max-height: 4.8em;
+  overflow: auto;
+}
+#search-work {
+  line-height: 1.6;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
 }
 #search-workers {
   margin-left: auto;

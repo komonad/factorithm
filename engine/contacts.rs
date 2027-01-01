@@ -7,6 +7,7 @@ mod transport;
 pub(crate) mod paths;
 pub(crate) mod pairing;
 pub(crate) mod storage;
+pub(crate) mod warehouse;
 mod station;
 pub(crate) use station::Station;
 

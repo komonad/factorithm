@@ -15,7 +15,7 @@ pub(crate) use row::Front;
 pub(crate) const DORMANT: i32 = -1;
 /// Distance from the second belt's first underground mouth to the first pickup window.
 pub(crate) const LEAD: i32 = 3;
-const ENDED: i32 = -2;
+pub(crate) const ENDED: i32 = -2;
 const GAP: u8 = 0;
 const BELT: u8 = 1;
 const IN: u8 = 2;

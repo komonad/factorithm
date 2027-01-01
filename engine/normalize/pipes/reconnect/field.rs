@@ -34,6 +34,11 @@ impl Field {
                 field.faces(e.pos, mask);
             }
         }
+        for (&p, &mask) in &b.tunnel_barriers {
+            if mask & (1 << 3) != 0 && (p-lo).inside(size) {
+                field.at(p).axes |= 3;
+            }
+        }
         for &(p, d) in map.axis.keys() {
             field.at(p).axes |= 1 << d;
         }

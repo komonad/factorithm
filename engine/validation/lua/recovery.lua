@@ -4,6 +4,15 @@
 -- in progress at the window boundaries and subtract other arm deliveries.
 local function chute_balance(group)
   local e = group.machine
+  if group.shared then
+    local total={}
+    for name in pairs(group.inputs) do
+      local n=group.inventory.get_item_count(name)+(group.removed[name] or 0)-(group.inserted[name] or 0)
+      for _,out in ipairs(group.sources) do n=n+out.get_item_count(name) end
+      total[name]=n
+    end
+    return total
+  end
   local recipe = e.get_recipe()
   assert(not recipe or recipe.name == group.recipe, "chute receiver recipe changed")
   local bonus = math.min(group.limit, e.productivity_bonus + (recipe and recipe.productivity_bonus or 0))
@@ -18,11 +27,50 @@ local function chute_balance(group)
   return total
 end
 
+local function monitor_storage(g)
+  local profile=g.profile
+  if not profile then return end
+  profile.ticks=profile.ticks+1
+  if profile.ticks%20~=0 then return end
+  local weight=0
+  for _,s in pairs(g.inventory.get_contents()) do
+    weight=weight+s.count*prototypes.item[s.name].weight
+    local current=profile.items[s.name] or {total=0,max=0}
+    current.total=current.total+s.count
+    current.max=math.max(current.max,s.count)
+    profile.items[s.name]=current
+  end
+  profile.samples=profile.samples+1
+  if g.machine.type=="rocket-silo" then
+    local wire=defines.wire_connector_id
+    if g.stop_mass then
+      local signal=g.machine.get_signal({type="virtual",name="signal-W"},wire.circuit_red)
+      local closed=signal>=g.stop_mass
+      profile.closed=profile.closed+(closed and 1 or 0)
+      g.pause=closed and (g.pause or 0)+1 or 0
+      profile.longest=math.max(profile.longest,g.pause)
+    end
+    if g.machine.get_signal({type="virtual",name="signal-check"},wire.circuit_red)>0 then
+      profile.enabled=(profile.enabled or 0)+1
+    end
+    if g.machine.get_signal({type="virtual",name="signal-red"},wire.circuit_green)>0 then
+      profile.returns=(profile.returns or 0)+1
+    end
+  end
+  profile.grams=profile.grams+weight
+  profile.peak_grams=math.max(profile.peak_grams,weight)
+end
+
 local function other_inserts(g)
+  monitor_storage(g)
   for _,arm in ipairs(g.arms) do
     local s=arm.stack
     local n=s.valid_for_read and s.count or 0
-    if arm.n and arm.n>n then g.inserted[arm.key]=(g.inserted[arm.key] or 0)+arm.n-n end
+    if arm.leaves then
+      if arm.n and n>arm.n then g.removed[s.name]=(g.removed[s.name] or 0)+n-arm.n end
+    elseif arm.n and arm.n>n then
+      g.inserted[arm.key]=(g.inserted[arm.key] or 0)+arm.n-n
+    end
     arm.n=n
     arm.key=n>0 and s.name or nil
   end
@@ -120,13 +168,35 @@ local function bind_recovery(c)
       local machine=at(dest.name,dest.center)
       local group=receivers[machine.unit_number]
       if not group then
+        local kind=defines.inventory.crafter_input
+        if dest.shared and dest.name=="rocket-silo" then
+          local recipe,quality=machine.get_recipe()
+          assert(recipe and recipe.name=="rocket-part" and quality.name==dest.quality,"storage recipe grade")
+          kind=defines.inventory.rocket_silo_rocket
+        elseif dest.shared and dest.name=="cargo-wagon" then
+          kind=defines.inventory.cargo_wagon
+          local inv=machine.get_inventory(kind)
+          assert(inv.get_bar()-1==(dest.items.bar or #inv),"wagon bar")
+          for _,f in ipairs(dest.items.filters or {}) do
+            local slot=inv.get_filter(f.index)
+            assert(slot and slot.name==f.name and slot.quality==(f.quality or "normal"),"wagon inventory filter")
+          end
+        end
         group={machine=machine,recipe=dest.recipe,limit=dest.limit,arms={},inputs={},sources={},inserted={},
-          inventory=machine.get_inventory(defines.inventory.crafter_input)}
+          inventory=machine.get_inventory(kind),shared=dest.shared,removed={}}
         receivers[machine.unit_number]=group
         r.group=group
         for _,a in ipairs(dest.inbound) do
           group.arms[#group.arms+1]={stack=at(a.inserter,a.center).held_stack}
         end
+        for _,a in ipairs(dest.outbound or {}) do
+          local arm=at(a.inserter,a.center)
+          group.arms[#group.arms+1]={arm=arm,stack=arm.held_stack,leaves=true}
+        end
+      end
+      if dest.stop_mass then
+        assert(not group.stop_mass or group.stop_mass==dest.stop_mass,"mixed gate thresholds")
+        group.stop_mass=dest.stop_mass
       end
       for name,qty in pairs(dest.inputs) do group.inputs[name]=qty end
       group.sources[#group.sources+1]=r.out
@@ -183,12 +253,37 @@ local function recovery_snapshot(r,start)
   if r.to_machine or r.by_hand then
     local g=r.group
     if g and start then
+      for _,a in ipairs(g.arms) do
+        if a.leaves then
+          assert(a.arm.pickup_target==g.machine,"shared inventory pickup "..a.arm.position.x..","..a.arm.position.y)
+        end
+      end
       other_inserts(g)
       g.begin=chute_balance(g)
+      if g.shared then
+        g.profile={ticks=0,samples=0,grams=0,peak_grams=0,items={},closed=0,longest=0}
+        g.start_out={}
+        for name in pairs(g.inputs) do
+          g.profile.items[name]={total=0,max=0,opening=g.inventory.get_item_count(name)}
+          g.start_out[name]=g.removed[name] or 0
+        end
+      end
     elseif g then
       for name,n in pairs(chute_balance(g)) do r.produced[name]=n-g.begin[name] end
+      if g.profile then
+        for name in pairs(g.inputs) do
+          local row=g.profile.items[name]
+          row.closing=g.inventory.get_item_count(name)
+          row.taken=(g.removed[name] or 0)-g.start_out[name]
+        end
+      end
     end
-    return {produced=r.produced,returned=r.returned,extraction=pulls}
+    if start then
+      r.initial=r.out.get_item_count()
+      local recipe=r.machine.get_recipe()
+      r.pending=r.machine.is_crafting() and recipe and recipe.name
+    end
+    return {produced=r.produced,returned=r.returned,extraction=pulls,opening=r.initial,closing=r.out.get_item_count(),storage=g and g.profile}
   end
   local function inventory(inv)
     for _,s in pairs(inv.get_contents()) do
@@ -232,6 +327,10 @@ local function recovery_tick(c,ref,active,count)
   -- an unfinished craft at the previous tick owns that completion.
   local completed=r.pending or active
   r.pending=ref.e.is_crafting() and active
+  if r.to_machine then
+    if r.group then other_inserts(r.group) end
+    return completed
+  end
   local held=r.stack.valid_for_read and r.stack.count or 0
   if held>r.held then
     local k=r.stack.name

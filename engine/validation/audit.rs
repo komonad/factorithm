@@ -154,6 +154,9 @@ pub(super) fn review_at(
     let pressure =
         cfg.arm_activity && !legacy && report["control_sha256"] != digest(control.as_bytes());
     let control = super::loads::shortages(control, pressure, load);
+    let control = super::lane_gaps::instrument(control, cfg.lane_gaps);
+    let control = super::transport::instrument(control, cfg.transport_load);
+    let control = super::transport::suspension(control, !cfg.stall.is_empty());
     conditions(&cfg, w, &levels, report, &control)?;
     let cases = rows(&report["cases"])?;
     if cases.len() != specs.len() {

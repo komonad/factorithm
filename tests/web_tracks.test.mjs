@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { searchStatus } from "../web/controls.js";
 import { createSearch } from "../web/engine.js";
-import { recyclerDrop, scene, upgradeInfo, useThumbnail } from "../web/preview.js";
+import { coverageBands, coverageWitness, portVector, recyclerDrop, scene, upgradeInfo, useThumbnail } from "../web/preview.js";
 import {
   buildTracks,
   drawJunction,
@@ -47,6 +47,16 @@ const directions = [
   [0, 1],
   [-1, 0],
 ];
+test("supply arrows follow loader headings and the inlet face of fluid fixtures", () => {
+  for (const [i, edge] of ["south", "west", "north", "east"].entries()) {
+    const p = { edge, role: "input" };
+    const mark = [1, 1, 1, 1, i * 4, "ee-infinity-loader"];
+    assert.deepEqual(portVector(p, mark), directions[i]);
+    assert.deepEqual(portVector(p, [1, 1, 1, 1, 0, "ee-infinity-pipe"]), directions[i]);
+  }
+  assert.deepEqual(portVector({ role: "output" }, [0, 0, 1, 1, 0, "ee-infinity-pipe"]), [1, 0]);
+});
+
 const add = ([x, y], [u, v]) => [x + u, y + v];
 const scale = ([x, y], n) => [x * n, y * n];
 const dot = ([x, y], [u, v]) => x * u + y * v;
@@ -202,8 +212,8 @@ test("the overview distinguishes underground endpoints and omits direction marks
     path.lines.length,
   ]);
   assert.deepEqual(strokes, [
-    ["#bbcde0", 0.74, 1],
-    ["#809ab6", 0.74, 2],
+    ["#bbcde0", 0.62, 1],
+    ["#809ab6", 0.62, 2],
   ]);
   const closeUp = paint(plan, 20);
   assert.equal(closeUp.at(-1).path.lines.length, 3);
@@ -366,7 +376,7 @@ for (const [d, travel] of directions.entries()) {
     };
     drawTunnel(ctx, path, 12, false, false);
     drawTunnel(ctx, path, 4, false, true);
-    assert.deepEqual(widths, [0.78, 0.78, 0.74, 0.74]);
+    assert.deepEqual(widths, [0.78, 0.78, 0.62, 0.62]);
     b.mark[8] = "input";
     assert.equal(tunnelPath(from, get), null);
     b.mark[8] = "output";
@@ -482,8 +492,11 @@ test("the overview preserves pipe elbows and separates fluid from heat without a
   const whole = paint(plan, 8, true);
   assert.deepEqual(
     whole.map((s) => s.color),
-    ["#238bb8", "#de671a"],
+    ["#70abe3", "#de671a"],
   );
+  assert.deepEqual(whole.map((s) => s.width), [0.48, 0.36]);
+  assert.equal(whole[0].color, close[0].color);
+  assert.equal(whole[0].width, close[0].width);
   for (const [i, stroke] of whole.entries()) {
     assert.equal(stroke.cap, "round");
     assert.equal(stroke.path.arcs.length, 1);
@@ -619,7 +632,7 @@ test("the two sides of a direct contact can each feed a shared box", () => {
   assert.equal(plumbing([...hosts, west, east(3)], ports).boxes.length, 0);
 });
 
-function socketArrows(plan) {
+function socketArrows(plan, overview = false) {
   const triangles = [];
   let rotation, points;
   const g = {
@@ -646,7 +659,7 @@ function socketArrows(plan) {
       triangles.push(points);
     },
   };
-  drawSockets(g, plan, 20, { trace: "" }, () => true);
+  drawSockets(g, plan, 20, { trace: "" }, () => true, overview);
   return triangles;
 }
 
@@ -679,6 +692,7 @@ test("rotated cryogenic plant ports meet each occupied tile and indicate fluid t
         assert.equal(plan.sockets.length, 1);
         assert.deepEqual([s.px, s.py], boundary);
         assert.deepEqual(paint(plan)[0].path.lines, [[tile, boundary]]);
+        assert.deepEqual(socketArrows(plan, true), []);
         const [[tip, a, b]] = socketArrows(plan);
         const arrow = add(tip, scale(add(a, b), -0.5));
         assert.ok(dot(arrow, outward) * (inlet ? -1 : 1) > 0);
@@ -859,4 +873,48 @@ test("a pump joins a storage tank only at its rotated corner sockets", () => {
       assert.equal(path.lines.length, Number(y === (d % 2 ? -1 : 1)));
     }
   }
+});
+
+test("roboport coverage distinguishes construction and logistics without double counting", () => {
+  const cells = [[20, 20], [55, 14], [71, 32]];
+  const plan = scene({
+    layout: { width: 96, height: 60, entities: cells.map(([x, y]) => [x, y, 4, 4, 0, "roboport", ""]) },
+  }, (key) => key);
+  assert.equal(plan.roboports.length, cells.length);
+  assert.ok(plan.roboports.every((e) => e.family === "roboport"));
+  for (const radius of [25, 55]) {
+    const bands = coverageBands(plan, radius);
+    const tiles = new Set();
+    for (const [x, y, w, h, covered] of bands) {
+      for (let j = y; j < y + h; ++j) for (let i = x; i < x + w; ++i) {
+        const index = j * plan.width + i;
+        assert.ok(!tiles.has(index));
+        tiles.add(index);
+        assert.equal(covered, cells.some(([u, v]) =>
+          u - radius <= i && i < u + radius && v - radius <= j && j < v + radius));
+      }
+    }
+    assert.equal(tiles.size, plan.width * plan.height);
+  }
+});
+
+test("no available station can cover two distinct witness tiles", () => {
+  const stations = [[17, 18], [61, 18], [65, 54], [23, 53]];
+  const plan = scene({
+    layout: {
+      width: 86, height: 74,
+      entities: [...stations.map(([x, y]) => [x, y, 4, 4, 0, "roboport", ""]),
+        [38.5, 19.5, 9, 9, 0, "rocket-silo", ""]],
+    },
+  }, (key) => key);
+  const proof = coverageWitness(plan, 25);
+  assert.equal(proof.points.length, 4);
+  let candidates = 0;
+  for (let y = 2; y <= plan.height - 2; ++y) for (let x = 2; x <= plan.width - 2; ++x) {
+    if (x - 2 < 43 && x + 2 > 34 && y - 2 < 24 && y + 2 > 15) continue;
+    ++candidates;
+    assert.ok(proof.points.filter(([u, v]) => x - 25 <= u && u < x + 25 && y - 25 <= v && v < y + 25).length <= 1);
+  }
+  assert.equal(candidates, proof.sites);
+  assert.equal(coverageWitness({ ...plan, roboports: plan.roboports.slice(0, 1) }, 25), null);
 });

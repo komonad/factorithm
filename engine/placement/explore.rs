@@ -20,6 +20,7 @@ mod shape;
 #[cfg(test)]
 mod tests;
 pub(crate) mod transport;
+pub(crate) mod transfers;
 
 pub(crate) fn large(job: &Job, plan: &Plan) -> bool {
     job.design.is_empty()
@@ -149,11 +150,16 @@ fn policy(job: &Job, trial: usize, r: &mut Stream) -> Job {
     } else {
         0
     };
-    let towers = job.towers.min((if conservative { 7 } else { 8 }) - station);
+    let towers = if job.update_priority() {
+        job.towers.min([8, 10, 7, 12][trial % 4])
+    } else {
+        job.towers.min((if conservative { 7 } else { 8 }) - station)
+    };
     let single = !job.beacons
         && !crate::inserters::allowed(crate::board::STACK)
         && crate::inserters::allowed(crate::inserters::LONG);
     let objective = match job.objective.as_str() {
+        _ if job.update_priority() => "ups",
         _ if single && trial % 5 != 4 => "cost",
         "balanced" if focus => "area",
         "arms" | "cost" | "inputs" => job.objective.as_str(),
@@ -208,7 +214,7 @@ fn policy(job: &Job, trial: usize, r: &mut Stream) -> Job {
 /// substation. Measure the effect on its operation before adding more cores.
 fn protect(job: &mut Job, plan: &Plan, graph: &Graph, trial: usize) -> bool {
     let nominal = job.design["towers"].as_u64().unwrap() as usize;
-    if nominal < 3 || trial % 4 == 3 {
+    if job.update_priority() || nominal < 3 || trial % 4 == 3 {
         return false;
     }
     let budget = nominal.saturating_sub([2, 1, 2, 0][trial % 4]);

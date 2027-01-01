@@ -15,7 +15,10 @@ export function plannedMachines(plan) {
   const installed = plan?.recovery?.machine_count;
   if (Number.isSafeInteger(installed) && installed > 0) return installed;
   const counts = plan?.solver?.counts;
-  if (counts) return Object.values(counts).reduce((n, count) => n + count, 0);
+  if (counts) {
+    const devices = (plan?.summary?.nodes ?? []).reduce((n, node) => n + node.count, 0);
+    return Object.values(counts).reduce((n, count) => n + count, devices);
+  }
   return plan?.summary?.minimum_machines ?? 0;
 }
 
@@ -56,7 +59,9 @@ export function searchStatus(state, phase) {
   } else if (trial == null && reason && state.stop_reason !== "no_layout") notes.push(reason);
   const fraction = state.best_metrics?.connected_supply;
   if (trial != null && Number.isFinite(fraction) && fraction < 1 - 1e-7)
-    notes.push("按已连通的供料线路估算，持续产量最多达到目标的 " + number.format(fraction * 100) + "%");
+    notes.push(fraction <= 0
+      ? "供料检查未找到完整通路，请检查原料到目标的连接和筛选条件"
+      : "按线路与设备容量估算，供料上限为目标的 " + number.format(fraction * 100) + "%");
   return {
     title: phase === "搜索中" && label ? label : phase,
     rounds: count + total,

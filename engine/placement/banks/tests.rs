@@ -151,3 +151,20 @@ fn a_fork_has_one_preferred_lane_only_when_its_consumers_agree() {
     graph.blocks[1].cell.board.tag(P(0, 0), "copper-plate");
     assert_eq!(preferred_lane(&graph, root), None);
 }
+
+#[test]
+fn fluid_inlet_can_branch_at_any_mouth() {
+    let points = [P(7, 2), P(4, 20), P(19, 14), P(6, 2)];
+    for (y, d) in branch_distance(&points, 24).into_iter().enumerate() {
+        assert_eq!(d, points.iter().map(|p| p.distance(P(0, y as i32))).min().unwrap());
+    }
+}
+
+#[test]
+fn two_bands_put_the_nearest_intakes_on_opposite_outer_slots() {
+    let taps=[P(3,1),P(20,1),P(36,1),P(3,12),P(20,12),P(36,12)];
+    let order=fanout(&taps,4);
+    assert_eq!(order,[0,1,2,5,4,3]);
+    let assigned=order.iter().map(|&i|taps[i]).collect::<Vec<_>>();
+    assert!(alignment_cost(&assigned,4,1.)<alignment_cost(&taps,4,1.));
+}

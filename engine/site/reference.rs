@@ -83,7 +83,7 @@ pub(super) fn entry() -> Result<Value, Box<dyn Error>> {
         return Err("incomplete archive delivery records".into());
     }
     Ok(json!({
-        "id":"compact", "title":"六色科技包", "config":config, "blueprint":blueprint,
+        "id":"compact", "hidden":true, "title":"六色科技包", "config":config, "blueprint":blueprint,
         "evidence":{
             "inputs_s":inputs, "outputs_s":outputs, "products":observations,
             "copies":copies, "warmup_s":warmup, "window_s":window,

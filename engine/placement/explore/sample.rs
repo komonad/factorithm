@@ -71,7 +71,7 @@ fn base(job: &Job, plan: &Plan) -> Job {
     };
     let policy = json!({
         "objective":objective, "reserve":0.06, "hand_use":0.93, "lane":104,
-        "max_taps":3, "towers":job.towers.min(8), "buffers":[], "direct":true,
+        "max_taps":3, "towers":job.towers.min(8), "direct":true,
         "switches":switches, "compact":false, "shared":true, "fold":true,
         "fan_tails":tails, "split_feeds":true, "serial_feeds":true,
         "recessed_feeds":false, "open_cores":false, "star":true, "star_pitch":9,
@@ -210,6 +210,15 @@ pub(super) fn fresh(
         policy["objective"] = json!("cost");
     }
 
+    if job.update_priority() {
+        policy["objective"] = json!("ups");
+        policy["towers"] = json!(job.towers.min([10, 8, 12, 7][i % 4]));
+        policy["bridge"] = policy["towers"].clone();
+        policy["pool_capacity"] = json!(true);
+    }
+    if !job.design.contains_key("pooled_buses") {
+        policy["pooled_buses"] = json!(i%3!=0 || !separate);
+    }
     cfg.design.extend(policy.as_object().unwrap().clone());
     let g = graph(&cfg, plan, trial)?;
     let mut aspect = if prefers(job, "interface_width") {

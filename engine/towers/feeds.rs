@@ -207,6 +207,7 @@ pub(super) fn limits(
                 .collect();
             rows.push(Row {
                 lines: vec![groups.into_iter().collect()],
+                ceilings:vec![],
                 branch: Some(Branch {
                     lanes,
                     target: nominal,
@@ -241,6 +242,7 @@ mod tests {
         }
         let m = Model {
             groups: vec![Group {
+            node:None,
                 positions: centers.clone(),
                 rates: vec![(0, 200.)],
             }],
@@ -256,6 +258,7 @@ mod tests {
             speeds: vec![Speeds(vec![80., 100., 110., 130.])],
             demand: vec![200.],
             fixed: vec![3, 0],
+            pad_pairs: Vec::new(),
             sites: vec![Site {
                 pos: P(14, 4),
                 ids: vec![1],

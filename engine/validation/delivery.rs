@@ -18,7 +18,16 @@ pub(crate) fn instrument<'a>(
             .is_some_and(|a| a.iter().any(|s| s["fluid_products"].is_object()))
     });
     let bins = specs.iter().any(|v| v["storage"].is_array());
+    let mixed=specs.iter().any(|s|s["lane_inputs"].is_array());
+    let local=specs.iter().any(|s|s["nodes"].is_array());
     let base = control(super::supply::control(specs), period);
+    let base=if local{Cow::Owned(super::nodes::instrument(base.into_owned()))}else{base};
+    let base=if mixed{
+        Cow::Owned(super::supply::apply(base.into_owned(),[
+            ("if item.stack.name~=sample.row.a or item.stack.quality.name",
+             "if item.stack.name~=(lane==1 and sample.row.a or sample.row.b) or item.stack.quality.name".into())
+        ]))
+    }else{base};
     let base = if bins {
         Cow::Owned(super::supply::apply(base.into_owned(),[
             ("local function inspect(c,at_start)",format!("{}\nlocal function inspect(c,at_start)\n  inventory_boundary(c,at_start)",include_str!("lua/storage.lua"))),
@@ -327,7 +336,14 @@ pub(super) fn evaluate_at(
         .iter()
         .map(|v| History::read(v, n, load))
         .collect::<Result<Vec<_>>>()?;
-    if period == "continuous" {
+    // Fractional solids may have a fundamental period longer than the
+    // experiment. Exact per-tick withdrawal then supplies a stronger witness.
+    let continuous = period=="auto" && logs.iter().all(|h|h.fluid || h.target*n as f64>=1.)
+        && !(1..=n/2).any(|p|logs.iter().all(|h|{
+            let q=h.target*p as f64;
+            h.fluid || (q-q.round()).abs()<=tolerance(q)
+        }));
+    if period == "continuous" || continuous {
         let ports = logs
             .iter()
             .map(History::continuous)
@@ -424,6 +440,18 @@ mod tests {
         assert_eq!(ports[0]["due"], 1.);
         assert_eq!(ports[0]["end_debt"], 0.);
         assert_eq!(ports[1]["due"], 0.);
+    }
+
+    #[test]
+    fn non_integral_period_uses_observed_deadlines(){
+        let timely=samples(0.334,&[0,0,1,1,1,2]);
+        let delayed=samples(0.334,&[0,0,0,1,1,2]);
+        let auto=json!("auto");
+        let (summary,results)=evaluate(&[timely.clone()],&auto,6).unwrap();
+        assert_eq!(summary["ticks"],360);
+        assert_eq!(results[0]["passed"],true);
+        assert_eq!(evaluate(&[delayed],&auto,6).unwrap().0["passed"],false);
+        assert_eq!(evaluate(&[timely],&json!(3),6).unwrap().0["passed"],false);
     }
 
     #[test]

@@ -78,8 +78,11 @@ fn enrichment_stock_is_bound_to_the_placed_centrifuges() -> Result<()> {
     config["attempts"] = json!(1);
     let mut layout: Value = serde_json::from_str(&crate::generate(&config.to_string())?).unwrap();
     let spec = Spec::build(&layout, "enrichment")?;
-    assert_eq!(spec.raw["initial_stock"]["total"], 40);
-    for invalid in [json!(41), json!(0), Value::Null] {
+    let machines = layout["metrics"]["machines"].as_u64().unwrap();
+    assert!(machines > 0);
+    let stock = machines * 40;
+    assert_eq!(spec.raw["initial_stock"]["total"], stock);
+    for invalid in [json!(stock + 1), json!(stock - 40), json!(0), Value::Null] {
         layout["initial_stock"]["total"] = invalid;
         assert!(Spec::build(&layout, "enrichment").is_err());
     }
@@ -100,7 +103,10 @@ fn enrichment_restart() -> Result<()> {
     )?;
     assert_eq!(measurement["passed"], true);
     let case = &measurement["cases"][0];
-    assert_eq!(case["initial_stock"]["total"], 40);
+    assert_eq!(
+        case["initial_stock"]["total"],
+        40 * layout["metrics"]["machines"].as_u64().unwrap()
+    );
     assert_eq!(case["outputs"][0]["demand"]["withdrawn"], 600);
     assert!(case["flows"]["uranium-235"]["produced"].as_f64().unwrap() >= 599.);
     Ok(())

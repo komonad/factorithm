@@ -99,7 +99,7 @@ fn two_rows() -> (Job, Plan, Graph) {
             (e(3, 0), e(4, 0)),
         ],
         external: vec![e(2, 0)],
-        supply: vec![],
+        ..Default::default()
     };
     (job, plan, graph)
 }

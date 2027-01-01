@@ -6,13 +6,17 @@ pub(super) struct Rules {
     pub share: bool,
     pub swap_lanes: bool,
     pub movable_inputs: bool,
+    pub group_inputs: bool,
     pub inventory_contacts: bool,
     pub compact: bool,
     pub rounds: usize,
+    pub patience: usize,
     pub turns: bool,
     pub source_turns:bool,
     pub bury_belts: bool,
     pub hull_price: i32,
+    pub cohesive: bool,
+    pub outline_price: i32,
     pub express: f64,
     pub costs: router::Costs,
 }
@@ -36,16 +40,28 @@ impl Rules {
             share: swap_lanes || job.is_some_and(lanes::flexible_feeds),
             swap_lanes,
             movable_inputs: flag("movable_inputs",false)!=0,
+            group_inputs: flag("group_inputs",true)!=0,
             inventory_contacts: flag("inventory_contacts",false)!=0,
             compact: job
                 .and_then(|j| j.design.get("compact"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
             rounds: if probe { 7 } else { rounds },
+            patience: if !probe && job.is_some_and(|j|j.floor.get("recovery_pack").is_some_and(|v|v==true)){
+                (rounds/8).max(1)
+            }else{0},
             turns: flag("turns", true) != 0,
             source_turns: flag("source_turns",false)!=0,
             bury_belts: false,
             hull_price:num("hull_price",0).min(64) as i32,
+            cohesive: !probe && job.is_some_and(|j|j.joint_compaction!=Some(false) &&
+                (j.objective=="cohesion_cost" || j.floor.get("recovery_pack").is_some_and(|v|v==true)
+                || num("hull_price",0)>0)),
+            outline_price: if job.is_some_and(|j|j.joint_compaction!=Some(false)
+                && (j.objective=="area" || j.objective=="balanced" && j.optimize.is_empty())
+                && j.design.get("shared_bank").is_some_and(|v|v==true)) {
+                router::SURFACE_STEP
+            }else{0},
             express: value("express").and_then(|v| v.as_f64()).unwrap_or(72.),
             costs: router::Costs {
                 polish: if probe { 0 } else { num("polish", 105) as i32 },

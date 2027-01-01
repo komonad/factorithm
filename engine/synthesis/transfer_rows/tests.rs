@@ -98,3 +98,23 @@ fn paired_long_transfers_leave_a_tunnel_for_the_middle_feed() -> Answer<()> {
         );
     })
 }
+
+#[test]
+fn an_intermediate_belt_can_move_to_the_transfer_face_without_replacing_the_short_hand() -> Answer<()> {
+    let mut job = Job::parse(include_str!("../../../examples/early-trio.json"))?;
+    job.design.insert("reserve".into(), json!(0));
+    let plan = crate::plan::for_layout(&job)?;
+    let step = provider(&plan, "transport-belt").unwrap();
+    let mut policy = Policy::new(&job, 0)?;
+    policy.contact = Some("iron-gear-wheel".into());
+    job.inserters.scope(||job.quality.build(job.modules,||{
+        crate::inserters::dispatch(&job,&plan,||{
+            let row = select(&plan, &policy, step, "transport-belt", 1.5).unwrap();
+            let pair = opposed::select(&plan, &policy, step, "transport-belt", 1.5).unwrap();
+            let pins = |c: &Cell| c.inputs.iter().map(|f| f.pin.p).collect::<Vec<_>>();
+            assert_ne!(pins(&row.cell), pins(&pair.cell));
+            assert!(row.forms.values().any(|form| pins(form) == pins(&pair.cell)));
+            Ok(())
+        })
+    }))
+}

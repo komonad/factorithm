@@ -123,9 +123,7 @@ pub(super) fn place(
             .is_some_and(|v| v == "separate" || v == "pooled"),
         ..Bus::default()
     };
-    for &z in &graph.external {
-        bus.add(graph.sink(z).clone(), p.offsets[z.owner], false);
-    }
+    bus.add_consumers(&graph, &p.offsets);
     for &a in &graph.supply {
         bus.add(graph.source(a).clone(), p.offsets[a.owner], true);
     }

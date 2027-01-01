@@ -10,6 +10,8 @@ use crate::recovery::pairs::{catalog, Link, Machine, Pair};
 use serde_json::json;
 
 mod compression;
+pub(crate) use compression::economy::account;
+pub(super) use compression::stock;
 mod grid;
 pub(super) use grid::matrix;
 use super::dispatch::Intake;
@@ -172,6 +174,7 @@ struct Returns<'a> {
     units: crate::catalog::Map<[Rates; 2]>,
     capacity: Capacity,
     diverted: Rates,
+    savings: Rates,
 }
 
 impl<'a> Returns<'a> {
@@ -182,6 +185,7 @@ impl<'a> Returns<'a> {
             units: Default::default(),
             capacity: Capacity::Peak,
             diverted: Rates::new(),
+            savings: Rates::new(),
         }
     }
 
@@ -461,8 +465,7 @@ impl Bank {
         if feeds > 1 {
             // Different ingredients compete for one recycler input even
             // with several arms. Returns can hold that slot during a swing.
-            let reserve = direct * job.utilization.min(0.95);
-            transport = transport.max((total + transferred) / reserve);
+            transport = transport.max(require(total + transferred, sustained + regular, 0.95) / direct);
         }
         let pairs = transport.max(load[0]).max(load[1]);
         if !pairs.is_finite() || pairs > (i32::MAX / BEACON_COLUMN) as f64 {
@@ -478,8 +481,9 @@ impl Bank {
                 pairs = 2;
                 gaps = 1;
             }
+            let integer_cost = !cache.savings.is_empty() || job.floor.contains_key("recovery_storage");
             for count in 1..=(pairs + 1) / 4 {
-                if Self::width(4 * count - 1, count) > Self::width(pairs, gaps) {
+                if !integer_cost && Self::width(4 * count - 1, count) > Self::width(pairs, gaps) {
                     break;
                 }
                 let boosted = 4 * count;
@@ -490,7 +494,8 @@ impl Bank {
                         .max(load[i] - boosted as f64 * gain[i]);
                 }
                 let proposed = need.ceil() as i32;
-                if (Self::width(proposed, count), proposed) < (Self::width(pairs, gaps), pairs) {
+                let cost=|n,g| if integer_cost { (n,Self::width(n,g)) } else { (Self::width(n,g),n) };
+                if cost(proposed,count) < cost(pairs,gaps) {
                     pairs = proposed;
                     gaps = count;
                 }
@@ -503,7 +508,11 @@ impl Bank {
             pairs += 1;
         }
         // Reserve additional pickup positions for gaps on a running belt.
-        let arms = (total / pairs as f64 / sparse).ceil().min(4.) as i32;
+        let intake = match capacity {
+            Capacity::Continuous => sustained,
+            _ => total,
+        };
+        let arms = (intake / pairs as f64 / sparse).ceil().clamp(1., 4.) as i32;
         let depth = if gaps == 0 {
             cache.depth
         } else {
@@ -804,12 +813,20 @@ impl Schedule {
     }
 
     pub fn plan(peak: &Rates, available: &Rates, job: &Job, pitch: i32) -> Answer<Self> {
+        Self::guided(peak, available, job, pitch, &Rates::new())
+    }
+
+    pub fn guided(peak:&Rates,available:&Rates,job:&Job,pitch:i32,savings:&Rates)->Answer<Self>{
         let single = super::production::unstacked();
-        let mut layout = Layout::allocate(peak, available, job, !single, pitch)?;
+        let mut layout = Layout::guided(peak, available, job, !single, pitch, savings)?;
         if single {
             layout.assign(available, job, pitch);
         }
         Ok(Self(layout))
+    }
+
+    pub fn saving(&self, factors:&Rates) -> f64 {
+        self.0.saving(factors)
     }
 
     pub fn charge(&self, job: &Job) -> Charge {

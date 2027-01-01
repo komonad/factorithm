@@ -208,6 +208,21 @@ impl Graph {
     }
 }
 
+pub(super) fn fixed(
+    plan:&Plan, allocation:&upstream::Allocation, policy:&Policy, centers:&[P]
+)->Option<Pose>{
+    let graph=Graph::new(plan,allocation,policy)?;
+    if graph.machines.len()!=centers.len(){return None}
+    let mut rects=Vec::new();
+    for (m,&p) in graph.machines.iter().zip(centers) {
+        let half=m.side/2;
+        let body=Body::new(p-P(half,half),m.side);
+        if rects.iter().any(|&other|body.overlaps(other)){return None}
+        rects.push(body);
+    }
+    graph.assign(&rects).map(|p|p.0)
+}
+
 pub(super) fn candidates(
     plan: &Plan,
     allocation: &upstream::Allocation,

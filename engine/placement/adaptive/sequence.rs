@@ -12,6 +12,9 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 mod banks;
+mod shelves;
+pub(in crate::placement) use shelves::{beside, turns};
+mod proximity;
 pub(crate) use banks::grouped;
 
 const LIMIT: usize = 96;
@@ -130,6 +133,42 @@ fn bbox(b: &Block) -> (P, P) {
     (lo, hi - lo)
 }
 
+/// Solid suppliers precede consumers along the direction of transport.
+/// The secondary row may overhang when stacking is cheaper than placing
+/// the supporting cells beside the main production bank.
+pub(in crate::placement) fn stack(g:&Graph,f:&Settings,trial:usize,overhang:bool)->Option<serde_json::Value>{
+    let t=Topology::new(g).ok()?;
+    let n=t.shelves.len();
+    if !(2..=LIMIT).contains(&n) || !t.goals.is_empty(){return None}
+    let sizes=t.shelves.iter().map(|&id|bbox(&g.blocks[id]).1).collect::<Vec<_>>();
+    let main=(0..n).max_by_key(|&i|sizes[i].area())?;
+    let mut row=(0..n).filter(|&i|i!=main).collect::<Vec<_>>();
+    let span=row.iter().map(|&i|sizes[i].0).sum::<i32>()+f.gap*(n as i32-2);
+    let height=row.iter().map(|&i|sizes[i].1).max()?;
+    let anchor=sizes[main];
+    let contained=span<=anchor.0 && height<anchor.1 && anchor.0>anchor.1;
+    if contained == overhang {return None}
+    if overhang {
+        let stack=P(span.max(anchor.0),anchor.1+height+f.aisle);
+        let widest=row.iter().map(|&i|sizes[i].0).max()?;
+        let depth=row.iter().map(|&i|sizes[i].1).sum::<i32>()+f.aisle*(n as i32-2);
+        let beside=P(anchor.0+widest+f.gap,depth.max(anchor.1));
+        let area=|P(x,y):P|i64::from(x)*i64::from(y);
+        if area(stack)>=area(beside) {return None}
+    }
+    row.sort_by_key(|&i|{
+        let cell=&g.blocks[t.shelves[i]].cell;
+        (cell.outputs.is_empty(),std::cmp::Reverse(cell.size.0))
+    });
+    let above=trial%2==1;
+    let mut forward=row.clone();
+    let mut reverse=row;
+    forward.insert(if above{n-1}else{0},main);
+    reverse.insert(if above{0}else{n-1},main);
+    let align=vec![3-trial%2;n];
+    Some(json!({"forward":forward,"reverse":reverse,"align":align}))
+}
+
 pub(in crate::placement) fn frame(
     g: &mut Graph,
     f: &Settings,
@@ -192,10 +231,11 @@ struct Network {
     rotatable: Vec<usize>,
     connections: Vec<(Option<Port>, Option<Port>, f64)>,
     fluids: Vec<(bool, Vec<Port>)>,
+    proximity: proximity::Proximity,
 }
 
 impl Network {
-    fn new(t: &Topology) -> Self {
+    fn new(t: &Topology, plan: Option<&crate::plan::Plan>) -> Self {
         let mut index = vec![None; t.g.blocks.len()];
         let mut boxes = Vec::new();
         let mut rotatable = Vec::new();
@@ -223,7 +263,12 @@ impl Network {
                 Origin::Local(a) => {
                     index[a.owner].map(|i| Port::new(i, t.g.source(a).pin, boxes[i]))
                 }
-                Origin::External(_) => None,
+                Origin::External(e) => {
+                    // Repeated suppliers are interchangeable and priced by
+                    // their closest receiving endpoint in Proximity.
+                    if t.g.supply.iter().any(|&a|t.g.source(a).name==t.g.sink(e).name){continue}
+                    None
+                },
             };
             let z = path.end;
             let end = index[z.owner].map(|i| Port::new(i, t.g.sink(z).pin, boxes[i]));
@@ -239,11 +284,13 @@ impl Network {
                 (external, points)
             })
             .collect();
+        let proximity=plan.map(|p|proximity::Proximity::new(t,p,&boxes)).unwrap_or_default();
         Self {
             boxes,
             rotatable,
             connections,
             fluids,
+            proximity,
         }
     }
 
@@ -364,6 +411,7 @@ impl State {
             overflow += (area - limit * short * short).max(0.);
         }
         area + 6. * overflow + wire * net.length(work, &self.angles, size)
+            + net.proximity.score(work,&self.angles)
     }
 }
 
@@ -374,6 +422,7 @@ pub(super) fn optimize(
     g: &Graph,
     trial: usize,
     rotations: &[(usize, u8)],
+    coupled: Option<&crate::plan::Plan>,
 ) -> Answer<Option<P>> {
     let t = Topology::new(g)?;
     let n = t.shelves.len();
@@ -403,8 +452,13 @@ pub(super) fn optimize(
             gap += (trial / 2 % 4) as i32;
         }
     }
-    let space = Space::new(&t, P(gap, gap + ((trial / 2) % 2) as i32), border);
-    let net = Network::new(&t);
+    let aisle=if coupled.is_some(){
+        border=job.floor["border"].as_i64().unwrap() as i32;
+        gap=job.floor["gap"].as_i64().unwrap() as i32;
+        job.floor["aisle"].as_i64().unwrap() as i32
+    }else{gap+((trial/2)%2)as i32};
+    let space = Space::new(&t, P(gap, aisle), border);
+    let net = Network::new(&t,coupled);
     let mut work = Workspace::new(net.boxes.iter().map(|&(_, s)| s).collect());
     let mut forward = (0..n).collect::<Vec<_>>();
     let mut reverse = forward.clone();

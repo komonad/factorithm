@@ -1,0 +1,17 @@
+{
+  "per_min": {
+    "iron-plate": 60
+  },
+  "sources": [
+    {
+      "entity": "electric-mining-drill",
+      "resource": "iron-ore"
+    }
+  ],
+  "raw": [],
+  "beacons": false,
+  "machine_modules": false,
+  "buildings": {
+    "iron-plate": "electric-furnace"
+  }
+}

@@ -389,6 +389,8 @@ fn route_contacts(
                     } else {
                         compact::refine(&mut next, size)?;
                     }
+                } else if refit && base.heat_clearance.is_empty() {
+                    forest::refine(&mut next, &base, size)?;
                 } else if !base.heat_clearance.is_empty() {
                     if let Some(shared) = (refit && !self_fueled::distributed(job, trial))
                         .then(|| self_fueled::consolidate(&next, &base, size))

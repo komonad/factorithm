@@ -300,7 +300,7 @@ pub(crate) fn combine(b: &Board, job: &Job) -> Option<Board> {
         }
         let mut board = next.clone();
         wire(&mut board, sites, &medium, &station)?;
-        if !board.entities.iter().any(|e| e.name == POWER) && external_source(&board).is_none() {
+        if !board.entities.iter().any(|e| e.name == POWER) && !board.generates_power() && external_source(&board).is_none() {
             return None;
         }
         if board.check_belt_spans().is_err() {

@@ -188,3 +188,15 @@ fn replay_applies_beacon_passes_before_scoring() {
     order["beacon_passes"] = json!([17]);
     assert!(crate::generate(&order.to_string()).is_err());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn matched_choices_preserve_the_envelope_and_electrical_service() {
+    let mut doc=sample();
+    let m=beacon_choices(&doc).unwrap();
+    assert_eq!(m["original"]["beacon_stagger"],1);
+    assert!(m["alternatives"].as_array().unwrap().iter().any(|v|
+        v["metrics"]["beacon_order"]==100. && v["metrics"]["beacon_stagger"]==0));
+    doc["blueprint"]["entities"].as_array_mut().unwrap().remove(2);
+    assert_eq!(beacon_choices(&doc).unwrap()["alternatives"],json!([]));
+}

@@ -390,3 +390,77 @@ pub(super) fn discharge(
         })
     }
 }
+
+/// The recycler inventory supplies each selector independently. Three
+/// disjoint hands serve the demand, overflow and high-volume collector.
+/// Two mirrored faces land on opposite lanes of the same outbound belts.
+pub(super) fn extract(
+    b:&mut Board, base:P, op:&Process, feed:&str, beacons:usize,
+    split:Option<(&Map<usize>,P)>,
+) -> Answer<Discharge> {
+    let supply = super::production::pickups(op, beacons, 3);
+    let ownership = split.map(|(owners,_)| owners.clone()).unwrap_or_else(||owners(op));
+    let mut loads = [0.; 3];
+    for (item,qty) in &op.outputs {
+        let owner=*ownership.get(item).ok_or("回收机直取缺少物料分组")?;
+        loads[owner] += supply.rate * qty / 2.;
+    }
+    if loads.iter().any(|&q|q<=0. || q > crate::inserters::throughput(STACK,"extract") + crate::plan::EPS) {
+        return Err("回收机直取流量超出机械臂能力".into());
+    }
+    let mut circuits=selectors(&ownership);
+    for attrs in &mut circuits {
+        let filters=attrs["control_behavior"]["sections"]["sections"][0]["filters"].as_array_mut().unwrap();
+        filters.push(json!({"index":filters.len()+1,"name":feed,"quality":"normal",
+            "comparator":"=","count":-i32::MAX}));
+    }
+    let mut crossings=Vec::new();
+    east(b,base.1,base.0,base.0+4,feed)?;
+    for side in [-1,1] {
+        let toward=if side<0 {S} else {N};
+        let center=base+P(4,if side<0 {-2}else{3});
+        let at=|x:i32,y:i32| base+P(x,y*side);
+        let pose=receiver(b,center,E,base.1,|p|p==at(6,2) || p==at(6,3))?;
+        pose.process(b,op)?;
+        let machine=b.occ[&center];
+        b.entities[machine].attrs["control_behavior"]=json!({"read_contents":true});
+        for x in 4-supply.count..4 {
+            let p=at(x,1);
+            b.add(BULK,p,toward,json!({}))?;
+            b.tag(p,feed);
+        }
+        for (i,(p,dir,slot)) in [
+            (at(6,2),W,at(1,2)),(at(6,3),W,at(1,3)),(at(5,1),toward^2,at(6,1))
+        ].into_iter().enumerate(){
+            let hand=b.add(STACK,p,dir,json!({"use_filters":true,"control_behavior":{"circuit_set_filters":true}}))?;
+            let mask=b.add("constant-combinator",slot,N,circuits[i].clone())?;
+            b.wire(machine,hand,1);
+            b.wire(mask,hand,2);
+            for (k,_) in ownership.iter().filter(|(_,n)|**n==i) {b.tag(p,k);}
+        }
+        b.belt(at(7,2),E)?;
+        b.belt(at(7,3),toward^2)?;
+        if let Some((_,entry))=split {
+            // The collector needs an exposed approach beyond the turn.
+            let depth = if entry.1 == at(7,4).1 { 5 } else { 4 };
+            for i in 4..depth { b.belt(at(7,i),toward^2)?; }
+            b.belt(at(7,depth),E)?;
+            crossings.push((at(8,depth),5));
+            for i in 1..=depth {b.belt(at(13,i),toward)?;}
+        }else{
+            b.belt(at(7,4),E)?;
+            b.belt(at(8,4),toward)?;
+            b.belt(at(8,3),toward)?;
+        }
+        for i in 1..=2 {b.belt(at(8,i),toward)?;}
+    }
+    if split.is_some(){
+        east(b,base.1,base.0+5,base.0+7,"")?;
+        b.underground(base+P(7,0),base+P(10,0),E,1)?;
+        b.belt(base+P(8,0),E)?;
+        east(b,base.1,base.0+12,base.0+SPLIT_END,"")?;
+    }else{
+        east(b,base.1,base.0+5,base.0+9,"")?;
+    }
+    Ok(Discharge{end:base+P(if split.is_some(){SPLIT_END}else{9},0),crossings})
+}

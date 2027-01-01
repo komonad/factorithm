@@ -21,6 +21,9 @@ pub(super) fn translate(b:&Board,by:&[P],removed:&BTreeSet<P>, extend:&BTreeMap<
     }
     let shift=|p:P|p+at(p).or_else(||offsets.get(&p).copied()).unwrap_or_default();
     next.remove_unwired(removed);
+    for points in next.pipes.values_mut().chain(next.terminals.values_mut()) {
+        points.retain(|p|!removed.contains(p));
+    }
     next.occ.clear();
     for (i,e) in next.entities.iter_mut().enumerate() {
         e.pos=shift(e.pos);
@@ -44,6 +47,7 @@ pub(super) fn translate(b:&Board,by:&[P],removed:&BTreeSet<P>, extend:&BTreeMap<
     for t in &mut next.tunnels {t.a=shift(t.a);t.b=shift(t.b);}
     for t in &mut next.tails {t.drop=shift(t.drop);}
     for (p,_,_) in &mut next.ports {*p=shift(*p);}
+    next.tunnel_barriers=b.tunnel_barriers.iter().map(|(&p,&mask)|(shift(p),mask)).collect();
     next.feeder_load=b.feeder_load.iter().map(|(&p,&q)|(shift(p),q)).collect();
     if next.openings.len()!=b.openings.len() || next.feeder_load.len()!=b.feeder_load.len() {
         return None;

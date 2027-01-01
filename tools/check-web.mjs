@@ -9,6 +9,11 @@ const site = "dist/web/";
 const read = (path) => readFileSync(site + path, "utf8");
 const manifest = JSON.parse(read("version.json"));
 const producers = new Set(Object.keys(JSON.parse(readFileSync("resources/rules.json", "utf8")).machines));
+const { devices } = JSON.parse(readFileSync("resources/nodes.json", "utf8"));
+const producingDevices = new Set([
+  "mining-drill", "offshore-pump", "lab", "rocket-silo", "generator", "boiler",
+  "reactor", "solar-panel", "accumulator", "fusion-generator", "fusion-reactor",
+]);
 const cargo = readFileSync("Cargo.toml", "utf8");
 const version = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 assert.ok(version);
@@ -18,7 +23,7 @@ assert.equal(manifest.offline, `Factorithm-${version}.html`);
 
 const wasm = readFileSync(site + "fbg.wasm");
 assert.equal(createHash("sha256").update(wasm).digest("hex"), manifest.wasm_sha256);
-const { instance } = await WebAssembly.instantiate(wasm, {});
+const { instance } = await WebAssembly.instantiate(wasm, { env: { fbg_event() {} } });
 const api = instance.exports;
 const n = api.fbg_run(0);
 const catalog = JSON.parse(new TextDecoder().decode(new Uint8Array(api.memory.buffer, api.fbg_output(), n)));
@@ -64,6 +69,22 @@ assert.equal(bundle.wasmBytes, wasm.byteLength);
 assert.ok(gunzipSync(Buffer.from(bundle.wasmGzip, "base64")).equals(wasm));
 assert.deepEqual(bundle.network, JSON.parse(read("network.json")));
 const examples = JSON.parse(read("examples.json"));
+const gallery = JSON.parse(readFileSync("web/gallery.json", "utf8"));
+const visible = examples.filter(entry => !entry.hidden);
+assert.deepEqual(visible.map(e => e.id), gallery.map(e => e.id));
+const builds = new Set();
+for (const { id, result } of visible) {
+  const digest = createHash("sha256").update(result.construction_blueprint).digest("hex");
+  assert.equal(result.measurement.construction_sha256, digest, id);
+  assert.ok(!builds.has(digest), id + " · duplicate construction blueprint");
+  builds.add(digest);
+}
+const archive = JSON.parse(readFileSync("web/measurements.json", "utf8"));
+for (const file of readdirSync("docs/examples/archive").filter(name => name.endsWith(".txt"))) {
+  const blueprint = readFileSync("docs/examples/archive/" + file, "utf8").trim();
+  const digest = createHash("sha256").update(blueprint).digest("hex");
+  assert.equal(archive[file.slice(0, -4)].blueprint_sha256, digest, file);
+}
 assert.deepEqual(bundle.examples.map(({ gzip, preview, ...entry }) => {
   if (!gzip) return entry;
   const bytes = gunzipSync(Buffer.from(gzip, "base64"));
@@ -110,6 +131,51 @@ for (const { comparison, comparison_axis: axis, config, id, result, hidden } of 
 }
 for (const [key, { limits, shapes }] of comparisons)
   assert.ok(limits.size >= 2 && shapes.size >= 2, key + " · expected distinct search goals and layouts");
+
+// A belt crossing above or below a pipe contributes no fluid connection.
+function checkPipeEnds({ entities, fluid_ports = [], links = [] }, id) {
+  const key = (x, y) => x + "," + y;
+  const pipes = new Map();
+  const sockets = new Set();
+  const directions = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+  for (const [x, y, , , d, name, , , , , items] of entities) {
+    if (!["pipe", "pipe-to-ground", "ee-infinity-pipe"].includes(name)) continue;
+    pipes.set(key(x, y), {
+      x, y, side: name === "pipe-to-ground" ? d / 4 : null,
+      item: items?.[0], external: name === "ee-infinity-pipe", paired: false,
+    });
+  }
+  for (const [x, y, d, item] of fluid_ports) {
+    const pipe = pipes.get(key(x, y));
+    if (pipe && (!pipe.item || pipe.item === item))
+      sockets.add(key(x, y) + "/" + ((d / 4 + 2) % 4));
+  }
+  for (const [a, b, x, y, fluid] of links) {
+    if (!fluid) continue;
+    for (const [u, v, i, j] of [[a, b, x, y], [x, y, a, b]]) {
+      const pipe = pipes.get(key(u, v));
+      const side = directions.findIndex(([dx, dy]) => dx === Math.sign(u - i) && dy === Math.sign(v - j));
+      assert.ok(side >= 0 && pipe?.side === side && !pipe.paired, id + " · pipe span " + key(u, v));
+      pipe.paired = true;
+    }
+  }
+  for (const pipe of pipes.values()) {
+    if (pipe.external) continue;
+    const { x, y, item, side } = pipe;
+    if (side != null) assert.ok(pipe.paired, id + " · unpaired pipe at " + key(x, y));
+    let degree = Number(pipe.paired);
+    for (const [i, [dx, dy]] of directions.entries()) {
+      if (side != null && side !== i) continue;
+      const other = pipes.get(key(x + dx, y + dy));
+      if (sockets.has(key(x, y) + "/" + i) ||
+          (other && (other.side == null || other.side === (i + 2) % 4) &&
+           (!item || !other.item || other.item === item)))
+        degree++;
+    }
+    assert.ok(degree >= 2, id + " · unused " + item + " pipe at " + key(x, y));
+  }
+}
+
 function bounds(entities) {
   const box = [Infinity, Infinity, -Infinity, -Infinity];
   for (const [x, y, w, h] of entities) {
@@ -122,6 +188,7 @@ function bounds(entities) {
 }
 for (const { id, result, config, evidence } of examples) {
   if (evidence) continue;
+  checkPipeEnds(result.layout, id);
   assert.equal(result.generator_version, version, id);
   const recyclers = result.layout.entities.filter((e) => e[5] === "recycler");
   assert.equal(recyclers.length, result.recyclers?.length ?? 0, id);
@@ -137,23 +204,37 @@ for (const { id, result, config, evidence } of examples) {
   assert.equal(record?.blueprint_sha256, digest, id);
   assert.deepEqual(record.levels, result.levels, id);
   assert.equal(record.game, manifest.game_version, id);
-  assert.equal(record.mode, "demand", id);
+  const orbital = result.orbital_exports_s ?? {};
+  const onlyCargo = Object.keys(orbital).length && !Object.keys(result.outputs_s).length;
+  assert.equal(record.mode, onlyCargo ? "orbit" : "demand", id);
   const job = JSON.parse(readFileSync(`examples/${id}.json`, "utf8"));
   assert.equal(job.warmup, record.warmup_s, id);
   assert.equal(job.seconds, record.window_s, id);
   assert.ok(Number.isSafeInteger(job.period) && job.period > 0 && job.seconds % job.period === 0, id);
   assert.equal(job.period, record.period_s, id);
-  assert.equal(record.products.length, Object.keys(result.outputs_s).length, id);
+  assert.equal(record.products.length, Object.keys(result.outputs_s).length + Object.keys(orbital).length, id);
+  assert.equal(new Set(record.products.map((p) => (p.channel || "belt") + "/" + p.product)).size,
+    record.products.length, id);
   if (result.recovery?.feed) {
     assert.equal(record.recovery.feed, result.recovery.feed, id);
     assert.ok(record.recovery.consumed > 0 && result.inputs_s[record.recovery.feed] > 0, id);
   }
-  for (const { product, target, withdrawn } of record.products) {
+  for (const { product, target, withdrawn, channel, total, loaded, net_produced, arrivals } of record.products) {
+    if (channel === "orbit") {
+      assert.equal(orbital[product], target, id + " " + product);
+      assert.ok(Number.isSafeInteger(arrivals) && arrivals > 0);
+      assert.ok([total, loaded, net_produced].every((v) => Number.isFinite(v) && v >= target * record.window_s - 1e-6), id);
+      continue;
+    }
     assert.equal(result.outputs_s[product], target, id + " " + product);
     assert.ok(Math.abs(withdrawn - target * record.window_s) < 1e-6, id + " " + product);
   }
   const plant = result.layout.entities.filter((e) => !e[5].startsWith("ee-"));
-  const machines = plant.filter((e) => e[6] || producers.has(e[5]));
+  // Site indices refer to the full entity list. A storage silo has no
+  // launch assignment and contributes neither capacity nor machine area.
+  const machines = result.layout.entities.filter((e, i) => !e[5].startsWith("ee-") &&
+    (e[6] || producers.has(e[5]) ||
+     (result.layout.node_sites?.[i] && producingDevices.has(devices[e[5]]?.kind))));
   const tiles = machines.reduce((sum, e) => sum + e[2] * e[3], 0);
   assert.equal(result.metrics.machines, machines.length, id);
   assert.equal(result.metrics.machine_tiles, tiles, id);

@@ -17,10 +17,10 @@ fn hosts(b:&Board, line:&[usize])->BTreeMap<usize,(usize,bool)> {
         let Some(stroke)=e.stroke() else {continue;};
         for (target,other) in [(stroke.drop.tile,stroke.pickup.tile),(stroke.pickup.tile,stroke.drop.tile)]{
             let Some(&owner)=b.occ.get(&target) else{continue;};
-            if b.entities[owner].recipe.is_empty(){continue;}
+            if !b.entities[owner].production_site(){continue;}
             let Some(peer)=b.get(other) else{continue;};
             let track=BeltTier::by_name(&peer.name).is_some();
-            if !track && peer.recipe.is_empty(){continue;}
+            if !track && !peer.production_site(){continue;}
             let face=(owner,target<e.pos);
             let v=supply.entry(face).or_insert((false,0));
             v.0|=track;
@@ -224,7 +224,7 @@ pub(super) fn arrange(b:&mut Board,limits:&Limits)->BTreeSet<P>{
             let Some(&(z,same))=owners.get(&j)else{return false;};
             let left=&b.entities[a];
             let right=&b.entities[z];
-            side==same && left.recipe==right.recipe && left.size==right.size
+            side==same && same_service(left,right) && left.size==right.size
                 && (a==z || if b.entities[i].d%2==0{
                     left.pos.1==right.pos.1 && right.pos.0-left.pos.0==left.size.0
                 }else{left.pos.0==right.pos.0 && right.pos.1-left.pos.1==left.size.1})

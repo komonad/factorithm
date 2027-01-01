@@ -3,15 +3,16 @@
 use super::{hands, *};
 use crate::{catalog::Rates, geometry::fluid_sockets, weave};
 use std::cmp::Reverse;
+pub(super) mod trunk;
 
 #[derive(Clone)]
-struct Track<'a> {
-    items: Vec<&'a str>,
-    full: bool,
+pub(super) struct Track<'a> {
+    pub(super) items: Vec<&'a str>,
+    pub(super) full: bool,
     tier: &'static str,
 }
 
-fn tracks<'a>(
+pub(super) fn tracks<'a>(
     plan: &Plan,
     rates: &'a Rates,
     limit: f64,
@@ -405,6 +406,84 @@ fn bind_sockets(b:&mut Board,plan:&Plan,step:usize,id:usize,manage:bool,paired:O
         }
     }
     Some(())
+}
+
+/// Install the ingredient side independently of the discharge. A receiver
+/// can occupy the entire opposite edge when all liquid ports face outward.
+pub(super) struct Intake {
+    pub count: usize,
+    pub pitch: i32,
+    pub per_receiver: usize,
+    pub gap: i32,
+    pub opposed: bool,
+}
+
+pub(super) fn intake_face(
+    block: &mut Block, plan: &Plan, policy: &Policy, step: usize, runs: f64, row: Intake
+) -> Option<Vec<P>> {
+    let Intake { count, pitch, per_receiver, gap, opposed } = row;
+    let op = &plan.processes[step];
+    let size = data().machines[&op.machine].size;
+    let sockets = fluid_sockets(&op.machine, &op.recipe, N).ok()?;
+    let d = sockets.first().map_or(N, |p| (4 + N - p.direction) % 4);
+    let rates = op.inputs.iter().filter(|(k, _)| !data().is_fluid(k))
+        .map(|(k, v)| (k.clone(), v * runs)).collect::<Rates>();
+    let mut front = if sockets.iter().all(|p| (p.direction + d) % 4 == N) {
+        weave::Front::uniform(d, pitch, count)
+    } else {
+        weave::Front::lateral(op, pitch, count)?
+    };
+    front.separate_groups(per_receiver, gap);
+    let mut g = Geometry {front, size, count:count as i32, top:0, left:0, phase:0, split:None};
+    let b=&mut block.cell.board;
+    let face=b.faces.len();
+    let centers=g.front.install(b, op, 0, false).ok()?;
+    for j in face..b.faces.len() {
+        let (p,dir,k)=b.faces[j].clone();
+        if dir==N {
+            b.pipe(p.step(dir,1),&k).ok()?;
+        } else if matches!(dir,E | W) {
+            if (0..=g.edge()).contains(&p.0) {
+                // Lead shared mouths out through the feed belt. The discharge
+                // edge remains free for direct machine-to-consumer hands.
+                for y in -2..p.1 {
+                    b.pipe(P(p.0,y),&k).ok()?;
+                }
+                b.faces[j]=(P(p.0,-2),N,k);
+            }
+        } else {
+            return None;
+        }
+    }
+    let split = (count / per_receiver / 2) * per_receiver;
+    let needs_split = opposed && split > 0 && rates.iter()
+        .any(|(k,&q)| q > data().belt_rate(k)/2. + EPS);
+    let partition = needs_split.then_some([split, count - split]);
+    let choices=tracks(plan,&rates, f64::INFINITY,partition);
+    for choice in choices {
+        g.split = partition.map(|[left,_]|left);
+        let mut proposed=block.clone();
+        let picks=choice.iter().map(|t| {
+            let loads=t.items.iter().map(|&k|(k,rates[k]/count as f64)).collect::<Vec<_>>();
+            hands::pickup(&loads,size as usize,policy)
+        }).collect::<Option<Vec<_>>>()?;
+        let Some(exposed)=inputs(&mut proposed,&g,&choice,&rates,&picks,policy.counter)else{continue};
+        let mut legal=true;
+        for p in &centers{
+            let a=p.0-size/2;
+            for (i,t) in choice.iter().enumerate(){
+                let xs=exposed[i].iter().copied().filter(|x| (a..a+size).contains(x));
+                let b=&mut proposed.cell.board;
+                let pads=weave::pads(b,xs,p.0,-1);
+                if hands::place(b,&pads,S,&picks[i],&t.items).is_none(){legal=false;break;}
+            }
+        }
+        if legal{
+            *block=proposed;
+            return Some(centers)
+        }
+    }
+    None
 }
 
 struct Order<'a> {
@@ -810,6 +889,7 @@ impl Order<'_> {
                                         * 4.
                             }
                             "inputs" => area + inputs * 55.,
+                            "ups" => crate::report::update_work(&m.board) as f64 + inputs,
                             "arms" => arms + inputs * 2.2,
                             _ => area + arms * 14. + inputs * 70.,
                         };

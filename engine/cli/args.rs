@@ -9,6 +9,7 @@ const PLAN: &[&str] = &[
     "byproducts",
     "demand_control",
     "spm",
+    "power_mw",
     "target",
     "raw",
     "objective",
@@ -48,6 +49,8 @@ const MEASUREMENT: &[&str] = &[
     "activity",
     "arm_activity",
     "surface_activity",
+    "lane_gaps",
+    "transport_load",
     "stall",
     "id",
 ];
@@ -86,11 +89,11 @@ pub const HELP: &str = r#"Factorithm · 异星工厂蓝图生成器
   factorithm catalog | doctor | payload ITEM
   factorithm prototypes -o DIR [--fresh]
   factorithm recipes [QUERY|FILE] [--game GAME] [--surface SITE] [--produces ITEM] [--uses ITEM] [--all]
-  factorithm plan [FILE] [--target ITEM=RATE ...] [--planner fixed|auto|milp] [--objective NAME]
+  factorithm plan [FILE] [--target ITEM=RATE ...] [--power-mw MW] [--planner fixed|auto|milp] [--objective NAME]
   factorithm sweep [FILE] [--threads N] [-o DIR]
   factorithm generate [FILE] [--effort LEVEL] [--attempts N] [--threads N] [--solver-worker FILE] [--progress] [--verify [--candidates N] [--sample N] [--no-repair]] [-o DIR]
   factorithm network FILE [--generate] [--verify] [-o DIR]
-  factorithm inspect BLUEPRINT                 Production footprint and layout geometry
+  factorithm inspect BLUEPRINT [--beacon-choices]   Geometry and optional one-tile comparisons
   factorithm regularize LAYOUT|BLUEPRINT [--radius N] [--verify] [-o DIR]
   factorithm book ARCHIVE ... [--label TEXT] [--offline] [-o BOOK.txt]
   factorithm rank ARCHIVE ... [--objective NAME|time] [--area-slack 0.05] [--policy JOB]
@@ -138,8 +141,8 @@ pub fn help(topic: Option<&str>) -> &'static str {
 
 Export prototype data from an installed copy of Factorio. Missing prototype
 dumps and machine fluid connections are collected automatically. Use --fresh
-to run both dumps and the fluid connection probe again. The command writes
-base.json and rules.json to DIR and prints a JSON summary.
+to refresh both dumps, fluid connections and device rates. The command writes
+base.json, rules.json and nodes.json to DIR and prints a JSON summary.
 
   factorithm prototypes -o extracted
   factorithm prototypes --fresh -o extracted"#
@@ -231,6 +234,7 @@ fn boolean(key: &str) -> bool {
     matches!(
         key,
         "expected"
+            | "beacon_choices"
             | "byproducts"
             | "demand_control"
             | "switches"
@@ -241,6 +245,8 @@ fn boolean(key: &str) -> bool {
             | "activity"
             | "arm_activity"
             | "surface_activity"
+            | "lane_gaps"
+            | "transport_load"
             | "all"
             | "offline"
             | "evidence"
@@ -253,6 +259,7 @@ fn boolean(key: &str) -> bool {
 
 fn accepts(op: &str, key: &str) -> bool {
     match op {
+        "inspect" => key == "beacon_choices",
         "prototypes" => key == "fresh",
         "recipes" => QUERY.contains(&key),
         "plan" => PLAN.contains(&key),
@@ -471,7 +478,7 @@ impl Args {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .collect::<Vec<_>>()),
-                    "spm" | "max_cost" | "utilization" | "area_slack" => json!(v
+                    "power_mw" | "spm" | "max_cost" | "utilization" | "area_slack" => json!(v
                         .parse::<f64>()
                         .ok()
                         .filter(|n| n.is_finite())

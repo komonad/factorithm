@@ -46,6 +46,11 @@ fn feature(s:&Score)->(u64,u64,u64,u64,u64){
 impl Branch {
     pub fn empty(&self)->bool{self.step.is_none() && self.pool.is_empty()}
 
+    pub(super) fn recovery_parent(&self)->Option<&Score>{
+        let shared=|s:&&Score|s.replay["floor"]["recovery_pack"]==true;
+        self.parent().filter(shared).or_else(||self.pool.iter().find(shared))
+    }
+
     pub fn retain<'a>(&mut self,job:&Job,fresh:impl Iterator<Item=&'a Score>){
         self.age+=1;
         let mut seen=BTreeSet::new();

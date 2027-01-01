@@ -1,0 +1,13 @@
+{
+  "sources": [
+    {
+      "entity": "electric-mining-drill",
+      "resource": "iron-ore"
+    }
+  ],
+  "per_min": {
+    "iron-ore": 600
+  },
+  "beacons": true,
+  "towers": 4
+}

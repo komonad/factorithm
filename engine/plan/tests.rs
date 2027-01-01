@@ -461,6 +461,7 @@ fn every_available_recipe_closes_an_isolated_one_craft_balance() {
                 let scope = Scope {
                     db: options.db,
                     job: &request,
+                    nodes: super::nodes::System::compile(&request,site).unwrap(),
                     raw: inputs.keys().cloned().collect(),
                     options: Map::from([(r.clone(), options.options[r].clone())]),
                     choices: Map::from([(r.clone(), setup.clone())]),
@@ -543,4 +544,13 @@ fn machine_density_uses_the_active_ranking_or_a_lower_bound() -> Answer<()> {
         .insert("min_machine_occupancy".into(), json!(0.28));
     assert!(job.machine_density());
     Ok(())
+}
+
+#[test]
+fn empty_buffer_sets_in_strip_replays_leave_receiver_defaults_intact() {
+    let old = Job::parse(r#"{"per_min":{"iron-plate":60},"design":{"buffers":[]}}"#).unwrap();
+    assert!(!old.design.contains_key("buffers"));
+    let pinned = Job::parse(r#"{"per_min":{"iron-plate":60},"design":{"buffers":false}}"#).unwrap();
+    assert_eq!(pinned.design["buffers"], false);
+    assert!(Job::parse(r#"{"per_min":{"iron-plate":60},"design":{"buffers":[1]}}"#).is_err());
 }

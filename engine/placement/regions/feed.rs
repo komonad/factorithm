@@ -159,6 +159,13 @@ pub(super) fn build(
             }
         }
     }
+    route(job,plan,size,prefix,entry,graph,counts,liquids,Vec::new())
+}
+
+type Zones=BTreeMap<(i32,String),Vec<P>>;
+
+pub(super) fn route(job:&Job,plan:&Plan,size:P,prefix:i32,entry:Block,mut graph:Graph,
+    counts:BTreeMap<String,usize>,liquids:Zones,mut paths:Vec<crate::fabric::Link>)->Answer<(Board,usize)>{
     let mut b = entry.cell.board.clone();
     graph.blocks.push(entry);
     let dims = P(prefix + 1, size.1);
@@ -169,7 +176,16 @@ pub(super) fn build(
         weight: 0.,
         optimize: true,
     };
+    // Keep a free launch step at each intake while placing splitter trees.
+    let old=b.reserved.clone();
+    for &end in &graph.external{
+        let at=graph.sink(end).pin.before();
+        if at.0>0 {b.reserved.insert(at);}
+    }
+    for points in liquids.values(){b.reserved.extend(points);}
     let links = banks::connect(&graph, plan, &mut b, dims, &[P(0, 0)], policy,None)?;
+    b.reserved.retain(|p|p.0==0 || p.0==prefix || old.contains(p));
+    paths.extend(links);
     let mut original = BTreeMap::new();
     for ((i, k), mut points) in liquids {
         let key = format!("{k}:{i}");
@@ -197,7 +213,7 @@ pub(super) fn build(
         original.insert(key, k);
     }
     b.terminals.clone_from(&b.pipes);
-    let rounds = fabric::route(&mut b, dims, &links, job.seed)?;
+    let rounds = fabric::route(&mut b, dims, &paths, job.seed)?;
     b.reserved.clear();
     b.terminals.clear();
     for (name, points) in std::mem::take(&mut b.pipes) {
@@ -214,4 +230,56 @@ pub(super) fn build(
         }
     }
     Ok((b, rounds))
+}
+
+/// Keep the lane order of each branch. Independent, full-capacity feeds
+/// can still share a contiguous range of inlet positions without splitters.
+pub(super) fn parallel(job:&Job,plan:&Plan,part:&Tile,size:P,count:i32,pitch:i32,prefix:i32)->Answer<(Board,usize)>{
+    let mut graph=Graph::default();
+    let mut entry=Block::new("row",0);
+    let mut liquids=Zones::new();
+    let span=(pipeline::LIMIT/pitch).max(1);
+    let mut totals=BTreeMap::<&str,f64>::new();
+    let mut multiplicity=BTreeMap::<&str,usize>::new();
+    for (pos,k,out) in &part.pins{
+        if *out || pos.0!=0{return Err("分区需要同侧输入".into())}
+        if !data().is_fluid(k) {
+            *totals.entry(k).or_default()+=part.feeder_load.get(pos).copied().unwrap_or(1.);
+            *multiplicity.entry(k).or_default()+=1;
+        }
+    }
+    let mut counts=BTreeMap::new();
+    let mut paths=Vec::new();
+    for i in 0..count{
+        for (pos,k,_) in &part.pins{
+            let dest=*pos+P(prefix,pitch*i);
+            if data().is_fluid(k){
+                liquids.entry((i/span,k.clone())).or_default().push(dest);
+                continue
+            }
+            let total=k.split('|').map(|m|plan.inputs_s.get(m).copied().ok_or_else(||format!("未知分区输入 {m}")))
+                .collect::<Answer<Vec<_>>>()?;
+            let demand=total.iter().copied().fold(0.,f64::max)*total.len()as f64;
+            let capacity=k.split('|').map(|m|plan.belts.input.rate(data(),m)).fold(f64::INFINITY,f64::min);
+            let needed=(demand/capacity-crate::plan::EPS).ceil() as usize;
+            let weight=part.feeder_load.get(pos).copied().unwrap_or(1.);
+            let flow=demand*weight/totals[k.as_str()]/f64::from(count);
+            belt(&mut entry.cell.board,k,dest.0,dest.1,E)?;
+            let sink=Pin::new(dest,E);
+            let group = !job.allocation.get("group_inputs").is_some_and(|v| v == false);
+            if needed==count as usize*multiplicity[k.as_str()] && (!group || count == 1) {
+                let origin=P(0,dest.1);
+                let b=&mut entry.cell.board;
+                b.port(origin,k,false)?;
+                b.reserved.insert(origin);
+                b.feeder_load.insert(origin,flow*240./data().belt_rate(k));
+                paths.push(crate::fabric::Link{from:Pin::new(origin,E),to:sink,item:k.clone(),rate:flow});
+            }else{
+                counts.insert(k.clone(),needed);
+                graph.external.push(Endpoint{owner:0,port:entry.cell.inputs.len()});
+                entry.inlet(k,flow,sink,true);
+            }
+        }
+    }
+    route(job,plan,size,prefix,entry,graph,counts,liquids,paths)
 }

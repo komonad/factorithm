@@ -14,6 +14,11 @@ pub(super) fn partitions(c: &Cycle<'_>) -> Answer<usize> {
     let fuel = c.combustible;
     needed = needed.max(c.fuel.runs_s * c.fuel.outputs[fuel] / db.belt_rate(fuel));
     needed = needed.max(c.cooling.runs_s / (4. * c.cooling.capacity(4)));
+    // Each independent bank has one refinery and two adjacent beacon sites.
+    // A paired panel can also pool its inner beacon row.
+    if needed <= 1. + EPS {
+        needed = needed.max(c.refining.runs_s / (2. * c.refining.capacity(2)));
+    }
     let raw = feed(c.refining)?;
     if c.refining.runs_s * c.refining.inputs[raw] > db.belt_rate(raw) / 2. + EPS {
         return Err(format!("{raw} 超出贯通进料车道能力"));

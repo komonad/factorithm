@@ -2,11 +2,20 @@
 //! keep their own pickup lanes from the common inlet to the final consumer.
 use super::*;
 
+/// A pooled feed can combine several producer rows. An individual
+/// feed needs one producer row capable of the full continuing load.
+fn supplies(plan: &Plan, policy: &Policy, name: &str, rate: f64) -> bool {
+    provider(plan, name).is_some_and(|step| {
+        policy.pooled_buses || rows::select(plan, policy, step, name, rate).is_some()
+    })
+}
+
 struct Tap {
     owner: usize,
     ports: [usize; 2],
     start: Pin,
     tail: Option<(Pin, f64)>,
+    rows: usize,
 }
 
 struct Continuation<'a> {
@@ -100,6 +109,7 @@ impl Builder {
                         ports,
                         start,
                         tail: tail(cell, start),
+                        rows: block.details["pair_bus"][0]["rows"].as_u64().unwrap_or(1) as usize,
                     });
                 }
             }
@@ -113,6 +123,10 @@ impl Builder {
             .map(|i| self.g.blocks[dst.owner].cell.inputs[i].rate);
         let amount = rates.iter().sum();
         let label = keys.join("|");
+        let depth = self.g.blocks[dst.owner].details["pair_bus"][0]["rows"]
+            .as_u64()
+            .unwrap_or(1)
+            + 1;
         let lead = &mut self.g.blocks[src.owner];
         let port = lead.cell.outputs.len();
         let needs = [0, 1].map(|i| {
@@ -122,8 +136,7 @@ impl Builder {
         });
         lead.cell.board.reserved.remove(&tail.next());
         lead.outlet(&label, amount, tail);
-        lead.details["pair_bus"] =
-            json!([{"items":keys,"requested_s":needs,"forwarded_s":rates,"capacity_s":capacity}]);
+        lead.details["pair_bus"] = json!([{"rows":depth,"items":keys,"requested_s":needs,"forwarded_s":rates,"capacity_s":capacity}]);
         let mut removed = dst.ports;
         removed.sort_unstable();
         let remap = |i: usize| i - removed.iter().filter(|&&r| r < i).count();
@@ -163,12 +176,122 @@ impl Builder {
         ));
     }
 
+    /// Reserve one lane per material over the entire path. A downstream
+    /// request increases the load on every upstream segment. Rewriting from
+    /// the tail towards the source propagates this demand exactly once.
+    fn through_rows(
+        &mut self,
+        keys: &[String; 2],
+        taps: &[Tap],
+        plan: &Plan,
+        policy: &Policy,
+    ) -> bool {
+        if taps.len() < 2 {
+            return false;
+        }
+        let owner = |i: usize| taps[i].owner;
+        let consumers = |i: usize| {
+            self.g
+                .edges
+                .iter()
+                .filter(|(a, _)| a.owner == owner(i))
+                .map(|(_, z)| z.owner)
+                .collect::<BTreeSet<_>>()
+        };
+        let adjacent = (0..taps.len()).map(consumers).collect::<Vec<_>>();
+        let feasible = |order: &[usize]| {
+            let mut total = [0.; 2];
+            for &i in order.iter().rev() {
+                let tap = &taps[i];
+                let capacity = tap.tail.map_or(f64::INFINITY, |(_, q)| q * 0.5);
+                for (lane, name) in keys.iter().enumerate() {
+                    total[lane] += self.g.blocks[tap.owner].cell.inputs[tap.ports[lane]].rate;
+                    if total[lane]
+                        > policy.lane.min(capacity).min(data().belt_rate(name) / 2.) + EPS
+                    {
+                        return false;
+                    }
+                }
+            }
+            keys.iter()
+                .zip(total)
+                .all(|(k, rate)| supplies(plan, policy, k, rate))
+        };
+        let mut best = Vec::new();
+        let mut merit = (0, 0, 0);
+        for (id, tap) in taps.iter().enumerate().take(32) {
+            if tap.tail.is_none() {
+                continue;
+            }
+            let mut order = vec![id];
+            let mut common = 0;
+            let mut span = 0;
+            while order.len() < policy.bus_rows {
+                let i = *order.last().unwrap();
+                let Some((exit, _)) = taps[i].tail else { break };
+                let mut options = (0..taps.len())
+                    .filter(|&j| {
+                        let t = &taps[j];
+                        order.len() + t.rows <= policy.bus_rows
+                            && !order.iter().any(|&o| owner(o) == t.owner)
+                            && self.g.blocks[t.owner]
+                                .cell
+                                .board
+                                .get(t.start.before())
+                                .is_none()
+                    })
+                    .collect::<Vec<_>>();
+                options.sort_by_key(|&j| {
+                    (
+                        adjacent[i].is_disjoint(&adjacent[j]),
+                        self.g.blocks[owner(i)].cell.step != self.g.blocks[owner(j)].cell.step,
+                        self.g.blocks[owner(i)]
+                            .cell
+                            .size
+                            .0
+                            .abs_diff(self.g.blocks[owner(j)].cell.size.0),
+                        j,
+                    )
+                });
+                let Some(j) = options.into_iter().find(|&j| {
+                    order.push(j);
+                    let ok = feasible(&order);
+                    order.pop();
+                    ok
+                }) else {
+                    break;
+                };
+                order.push(j);
+                common += usize::from(!adjacent[i].is_disjoint(&adjacent[j]));
+                span += exit.p.distance(taps[i].start.p);
+            }
+            let score = (order.len(), common, span);
+            if order.len() > 1 && score > merit {
+                merit = score;
+                best = order;
+            }
+        }
+        for edge in best.windows(2).rev() {
+            let src = &taps[edge[0]];
+            let (exit, cap) = src.tail.unwrap();
+            self.forward(src, &taps[edge[1]], exit, cap, keys);
+        }
+        !best.is_empty()
+    }
+
     pub(super) fn pair_bus(&mut self, k: &str, plan: &Plan, policy: &Policy) {
-        if !policy.pair_bus || !policy.side_ports {
+        if !policy.pair_bus || !policy.side_ports || policy.bus_rows < 2 {
             return;
         }
         loop {
             let pairs = self.taps(k, plan);
+            if policy.bus_rows > 2
+                && pairs
+                    .iter()
+                    .any(|(names, taps)| self.through_rows(names, taps, plan, policy))
+            {
+                continue;
+            }
             let mut pick: Option<Continuation> = None;
             for (names, taps) in &pairs {
                 for src in taps {
@@ -181,6 +304,7 @@ impl Builder {
                     }
                     for dst in taps {
                         if src.owner == dst.owner
+                            || src.rows + dst.rows > policy.bus_rows
                             || self.g.blocks[dst.owner]
                                 .cell
                                 .board
@@ -197,9 +321,7 @@ impl Builder {
                             let item = &names[i];
                             rate > policy.lane.min(cap * 0.5).min(data().belt_rate(item) * 0.5)
                                 + EPS
-                                || provider(plan, item)
-                                    .and_then(|step| rows::select(plan, policy, step, item, rate))
-                                    .is_none()
+                                || !supplies(plan, policy, item, rate)
                         }) {
                             continue;
                         }

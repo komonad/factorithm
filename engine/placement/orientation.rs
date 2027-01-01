@@ -6,6 +6,8 @@ use crate::board::E;
 use crate::synthesis::Block;
 use serde_json::json;
 pub(super) mod lanes;
+pub(super) mod rails;
+pub(crate) use rails::{exchange,retarget};
 
 pub(crate) fn reflect(block: &Block, top: bool, bottom: bool) -> Option<(Block, i32)> {
     let c = &block.cell;
@@ -43,6 +45,7 @@ pub(crate) fn reflect(block: &Block, top: bool, bottom: bool) -> Option<(Block, 
         }
     }
     b.reserved = b.reserved.iter().copied().map(mirror).collect();
+    b.tunnel_barriers=b.tunnel_barriers.iter().map(|(&p,&mask)|(mirror(p),mask)).collect();
     if b.reserved.iter().any(|p| b.occ.contains_key(p)) {
         return None;
     }

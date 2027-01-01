@@ -23,6 +23,7 @@ mod pipeline;
 mod placement;
 mod plan;
 mod power;
+mod progress;
 mod quality;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ranking;
@@ -45,8 +46,9 @@ mod wasm;
 mod weave;
 
 pub use catalog::recipes;
+pub use router::fixed::route_belts;
 #[cfg(not(target_arch = "wasm32"))]
-pub use search::{portfolio, replay_search, survey, survey_grid, sweep};
+pub use search::{capacity_bands, portfolio, replay_search, survey, survey_grid, sweep};
 #[cfg(not(target_arch = "wasm32"))]
 pub use solver::assembly::space;
 #[cfg(not(target_arch = "wasm32"))]
@@ -55,7 +57,7 @@ pub const GENERATOR_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(not(target_arch = "wasm32"))]
 pub use import::inspect_geometry;
 #[cfg(not(target_arch = "wasm32"))]
-pub use placement::study::{compose, floor_banks, floor_model, floor_permutations, floor_probe, floor_quote, floor_screen, outlets};
+pub use placement::study::{compose, direct_cells, floor_banks, floor_model, floor_permutations, floor_probe, floor_quote, floor_screen, outlets};
 pub use plan::{network, payload};
 use plan::{Answer, Job};
 #[cfg(not(target_arch = "wasm32"))]

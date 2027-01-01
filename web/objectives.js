@@ -2,17 +2,22 @@ import { $, button, element, showDialog } from "./controls.js";
 
 const labels = {
   recycler_sorting: "机内分料覆盖率",
+  ups: "UPS 估算代价", ups_entities: "生产设备、机械臂和分流器合计", belt_hand_contacts: "机械臂接触传送带的端点数",
   compact: "占地与物流合计", logistics_tiles: "物流用量", cohesion_cost: "内聚排布代价",
+  edge_recess_tiles: "生产区边缘缺口", detached_site_tiles: "离群设备占地", row_mismatch_tiles: "重复排局部失配",
+  remote_tiles: "远离生产设备的面积", remote_depth: "设备外围累计距离", largest_remote_area: "设备外围最大空矩形",
+  process_span: "工序总间距", mean_process_gap: "工序平均间距", max_process_gap: "工序最大间距", pattern_loss: "排布失配面积",
   equipment_gaps: "设备间空隙", largest_equipment_gap: "设备间最大空矩形", irregular_tiles: "未成组设备占地",
   beacon_run_score: "塔排平方分",
   machine_run_score: "机器排平方分", arm_run_score: "机械臂排平方分",
+  repeat_score: "跨工序平移匹配度", mirror_score: "整体镜像匹配度",
   row_score: "成排总分", alignment: "设备成排分", pattern_score: "排布规律度", arm_symmetry: "抓手镜像占比",
   layout_complexity: "布局复杂度", belt_changes: "传送带变化点",
   double_beacon_span: "背靠背塔排重叠",
   area: "占地面积", interface_width: "接口宽度", depth: "进深", occupancy: "地面利用率",
   machine_occupancy: "生产建筑占地率",
   non_routing_occupancy: "非管带占地率", manhattan_hull: "整厂曼哈顿凸包",
-  aspect_ratio: "长宽比", empty_tiles: "空地", largest_void: "最大空矩形", open_area: "开放空地",
+  aspect_ratio: "长宽比", empty_tiles: "空地", largest_void: "最大空矩形", open_area: "4×4 开放空地", receiver_gap_tiles: "接收设备排间隙", open_area_2: "2×2 开放空地", open_area_3: "3×3 开放空地",
   inlet_open_area: "入口空地", used: "实体占地", cost: "造价", inputs: "输入消耗", input_belts: "输入带数",
   wiring: "总走线长度", belts: "传送带长度", pipes: "管线长度", turns: "总转弯数",
   belt_turns: "传送带转弯", pipe_turns: "管道转弯", underground: "地下带对数",
@@ -21,6 +26,7 @@ const labels = {
   underground_ends: "地下带端点", splitters: "分流器", belt_entities: "传送带实体", pipe_entities: "管道实体",
   arms: "机械臂", direct: "直插机械臂", unpaired_arms: "未配对机械臂", unpaired_output_arms: "未配对出料臂",
   machines: "生产机器", entities: "总实体数", beacons: "插件塔", shared_rows: "跨排共享塔",
+  production_gap: "生产设备间最大留空", beacon_disorder_area: "塔阵失配面积", beacon_order: "塔阵规则度", beacon_disorder: "不规则塔位与错位对",
   beacon_joins: "相邻塔连接", beacon_stagger: "错位塔", beacon_irregularity: "塔阵不规则度",
   parallel_columns: "平行列", poles: "电杆", pole_axes: "电杆轴线", diagonal_wires: "斜向电线",
   roboports: "机器人指令平台", logistics_missing: "物流未覆盖", construction_missing: "建造未覆盖",
@@ -31,8 +37,8 @@ const aliases = {
   cost_index: "cost", input_index: "inputs", routing_tiles: "wiring", belt_tiles: "belts",
   pipe_tiles: "pipes", underground_pairs: "underground",
 };
-const maximize = new Set(["occupancy", "machine_occupancy", "non_routing_occupancy", "shared_rows", "direct", "beacon_joins", "beacon_run_score",
-  "machine_run_score", "arm_run_score", "row_score", "alignment", "pattern_score", "arm_symmetry", "recycler_sorting"]);
+const maximize = new Set(["occupancy", "machine_occupancy", "non_routing_occupancy", "shared_rows", "direct", "beacon_order", "beacon_joins", "beacon_run_score",
+  "machine_run_score", "arm_run_score", "row_score", "alignment", "pattern_score", "repeat_score", "mirror_score", "arm_symmetry", "recycler_sorting"]);
 const metric = (key) => Object.hasOwn(aliases, key) ? aliases[key] : key;
 
 export function readOrder(order = []) {

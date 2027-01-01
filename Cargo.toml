@@ -1,6 +1,6 @@
 [package]
 name = "factorithm"
-version = "0.3.6"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -44,6 +44,11 @@ num-traits = "0.2"
 
 [profile.release]
 lto = "thin"
+
+[profile.site]
+inherits = "release"
+opt-level = 2
+lto = false
 
 [profile.web]
 inherits = "release"

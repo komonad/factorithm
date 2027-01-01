@@ -27,6 +27,9 @@ pub use feedback::{
 mod fixtures;
 pub use fixtures::microbenchmark;
 mod lab;
+mod lane_gaps;
+mod transport;
+mod nodes;
 mod liquids;
 mod loads;
 mod observations;
@@ -121,6 +124,8 @@ struct Options {
     activity: bool,
     arm_activity: bool,
     surface_activity: bool,
+    lane_gaps: bool,
+    transport_load: bool,
     stall: Vec<u64>,
     levels: Value,
     shipments: Value,
@@ -144,6 +149,8 @@ impl Default for Options {
             activity: true,
             arm_activity: true,
             surface_activity: true,
+            lane_gaps: false,
+            transport_load: false,
             stall: vec![],
             levels: Value::Null,
             shipments: Value::Null,
@@ -181,11 +188,12 @@ impl Options {
 
     fn window(&self, specs: &[Spec]) -> Result<Window> {
         let thaw = specs.iter().map(|s| s.startup).max().unwrap_or(0);
+        let seconds=specs.iter().map(|s|nodes::window(&s.raw)).max().unwrap_or(0).max(self.seconds);
         let warmup = self
             .warmup
             .as_u64()
             .unwrap_or_else(|| 340.max(thaw.saturating_mul(6).div_ceil(5).saturating_add(30)));
-        if warmup.saturating_add(self.seconds) > (u32::MAX as u64 - 2) / 60 {
+        if warmup.saturating_add(seconds) > (u32::MAX as u64 - 2) / 60 {
             return Err("测试时长超出游戏 tick 范围".into());
         }
         if !self.stall.is_empty() && !matches!(self.stall.as_slice(),[a,z] if *a>0&&a<z&&*z<warmup)
@@ -194,7 +202,7 @@ impl Options {
         }
         Ok(Window {
             warmup,
-            seconds: self.seconds,
+            seconds,
             strict: self.strict,
         })
     }
@@ -247,6 +255,9 @@ impl Options {
                 }
             }
             let mut spec = build(layout, id).map_err(|e| format!("{id} · {e}"))?;
+            if !spec.raw["nodes"].is_null() && (self.copies>1 || !self.shipments.is_null()){
+                return Err("图内设施在单一独立地表上测量".into());
+            }
             if self.native || self.orbit.is_some() || self.clear_asteroids {
                 spec.raw["native"] = json!(true);
             }
@@ -292,6 +303,9 @@ fn batches(specs: &[Spec]) -> Vec<Vec<usize>> {
     for (i, spec) in specs.iter().enumerate() {
         let single = native(&spec.raw) && spec.raw["surface"] != "space-platform";
         if let Some(group) = groups.iter_mut().find(|group| {
+            if !spec.raw["nodes"].is_null() || !specs[group[0]].raw["nodes"].is_null() {
+                return false;
+            }
             if specs[group[0]].raw["hand_limits"] != spec.raw["hand_limits"] {
                 return false;
             }
@@ -335,6 +349,9 @@ fn measure_at(layouts: &[Value], options: &Value, load: Option<f64>) -> Result<V
     let control = loads::instrument(control, load);
     let control = observations::pickups(control, cfg.arm_activity);
     let control = loads::shortages(control, cfg.arm_activity, load);
+    let control = lane_gaps::instrument(control, cfg.lane_gaps);
+    let control = transport::instrument(control, cfg.transport_load);
+    let control = transport::suspension(control, !cfg.stall.is_empty());
     let groups = batches(&specs);
     if !cfg.shipments.is_null() && groups.len() != 1 {
         return Err("联运实验需要互相独立的地表".into());

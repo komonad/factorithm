@@ -6,6 +6,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) mod cut;
+mod interlock;
 pub(super) mod pose;
 pub(super) mod sequence;
 pub(crate) use sequence::grouped;
@@ -270,7 +271,7 @@ fn proposed_frame(base: &Job, demand: &Plan, trial: usize) -> Answer<(Job,Option
             }
         }
     }
-    let frame=sequence::optimize(&mut job, &g, trial, &rotations)?;
+    let frame=sequence::optimize(&mut job, &g, trial, &rotations,None)?;
     if frame.is_some() {
         return Ok((job,frame));
     }
@@ -304,7 +305,95 @@ mod tests {
         assert!(!fits_cell(&job, &block));
         job.max_interface = Some(21);
         assert!(fits_cell(&job, &block));
-        block.cell.board.pipes.insert("water".into(), vec![P(0, 0)]);
+        block.cell.board.pipe(P(0,0),"water").unwrap();
+        assert!(fits_cell(&job,&block));
+        block.cell.board.ports.push((P(0,0),"water".into(),false));
         assert!(!fits_cell(&job, &block));
     }
+}
+
+
+/// Allocate the same production graph in both axes before any supply
+/// junctions or electric poles have acquired a physical position.
+pub(crate) fn linked(base:&Job,plan:&Plan,trial:usize,steps:usize)->Answer<Vec<Job>> {
+    if steps==0 || base.platform() || !base.floor.is_empty() || data().heating.contains(&plan.surface) {
+        return Ok(Vec::new())
+    }
+    let g=crate::synthesis::lower(base,plan,trial)?;
+    let count=g.blocks.iter().filter(|u|!matches!(u.kind,"join"|"fork"|"goal")).count();
+    let mut jobs=interlock::candidates(base,plan,&g,count,trial,steps).unwrap_or_default();
+    if !(3..=96).contains(&count) {return Ok(jobs)}
+    for step in 0..steps {
+        let mut job=base.clone();
+        let phase=step+trial;
+        let relief=i32::from(base.beacons);
+        let gap=1+(phase%2) as i32;
+        let aisle=1+((phase/2)%2) as i32+relief;
+        let seed=job.seed.wrapping_add(trial as u32).wrapping_add((step as u32).wrapping_mul(0x9e37_79b9));
+        job.floor.insert("seed".into(),json!(seed));
+        job.floor.insert("variant".into(),json!(trial));
+        job.floor.insert("border".into(),json!(1+relief+phase as i32%2));
+        job.floor.insert("gap".into(),json!(gap));
+        job.floor.insert("aisle".into(),json!(aisle));
+        if sequence::optimize(&mut job,&g,trial,&[],Some(plan))?.is_some(){
+            jobs.push(job);
+        }
+    }
+    Ok(jobs)
+}
+
+/// Retain the detached layout alongside a row packing with a wider
+/// support shelf. A fresh sequence pair also reopens the inlet boundary.
+pub(crate) fn support_row(base:&Job,plan:&Plan,trial:usize)->Option<Job>{
+    if base.floor.contains_key("assignment") || base.floor.contains_key("sequence")
+        || base.floor.contains_key("regions") || base.platform()
+        || data().heating.contains(&plan.surface){return None}
+    let mut cfg=base.clone();
+    cfg.floor.remove("border");
+    let g=crate::synthesis::lower(&cfg,plan,trial).ok()?;
+    let f=super::Settings::new(&cfg,plan,&g,trial).ok()?;
+    let order=sequence::stack(&g,&f,trial,true)?;
+    cfg.floor.insert("sequence".into(),order);
+    Some(cfg)
+}
+
+/// A bounded interface can fit the dominant row and still have no room
+/// for a second row below it. Rebuild the support cells on its inlet side.
+pub(crate) fn support_end(base:&Job,plan:&Plan,trial:usize)->Option<Job>{
+    let limit=base.max_interface?;
+    if ["assignment","sequence","regions"].iter().any(|&k|base.floor.contains_key(k)) ||
+        base.platform() || data().heating.contains(&plan.surface){return None;}
+    let mut cfg=base.clone();
+    let g=crate::synthesis::lower(&cfg,plan,trial).ok()?;
+    let f=super::Settings::new(&cfg,plan,&g,trial).ok()?;
+    let order=sequence::beside(&g,&f,trial,limit)?;
+    cfg.floor.insert("sequence".into(),order);
+    Some(cfg)
+}
+
+pub(crate) fn support_turns(job:&Job,plan:&Plan,trial:usize)->Vec<Job>{
+    if ["assignment","sequence","regions","rotations"].iter().any(|&k|job.floor.contains_key(k))
+        || job.platform() || data().heating.contains(&plan.surface){return Vec::new();}
+    let Ok(graph)=crate::synthesis::lower(job,plan,trial) else{return Vec::new();};
+    let Some(main) = graph.blocks.iter().max_by_key(|u| u.cell.size.area()) else {return Vec::new()};
+    let limit = job.max_interface.unwrap_or(main.cell.size.1).min(crate::pipeline::LIMIT);
+    let mut base = job.clone();
+    let long = graph.blocks.iter().any(|b| b.kind == "press" && b.cell.size.0 > limit);
+    let divided;
+    let graph = if long && !base.design.contains_key("casting_span") {
+        let margin = base.floor.get("border").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+        let room = (limit - 2 * margin).max(1);
+        base.design.insert("casting_span".into(), json!(room));
+        let Ok(split)=crate::synthesis::lower(&base,plan,trial) else {return Vec::new();};
+        divided = split;
+        &divided
+    } else { &graph };
+    let mut out=Vec::new();
+    for (turns,order) in sequence::turns(graph,limit){
+        let mut candidate=base.clone();
+        candidate.floor.insert("sequence".into(),order);
+        candidate.floor.insert("rotations".into(),json!(turns));
+        out.push(candidate);
+    }
+    out
 }

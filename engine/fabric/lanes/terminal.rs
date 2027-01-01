@@ -129,7 +129,12 @@ impl Index {
 
 impl Face {
     fn flip(&self, b: &mut Board) {
-        for &p in &self.line {
+        turn_line(b, &self.line);
+    }
+}
+
+pub(crate) fn turn_line(b:&mut Board, line:&[P]) {
+        for &p in line {
             let e = &mut b.entities[b.occ[&p]];
             e.d ^= 2;
             if e.name.ends_with("underground-belt") {
@@ -143,12 +148,11 @@ impl Face {
         for t in b
             .tunnels
             .iter_mut()
-            .filter(|t| t.layer != 3 && self.line.contains(&t.a))
+            .filter(|t| t.layer != 3 && line.contains(&t.a))
         {
             std::mem::swap(&mut t.a, &mut t.b);
             t.d ^= 2;
         }
-    }
 }
 
 fn choose_ends(
@@ -192,6 +196,34 @@ fn choose_ends(
         sending.filter(|_| send),
         receiving.filter(|_| take),
     ))
+}
+
+/// Orient single-product collection lines while the approaches are
+/// still free. Stop at observed tiles and at any shared lane or port.
+/// Pin ownership must change before any junction is assigned a lane.
+pub(crate) fn orient_outputs(base: &mut Draft, longest: bool) -> usize {
+    let index = Index::new(&base.b);
+    let mut changes = base.links.iter().enumerate().filter_map(|(i,_)| {
+        let sender = index.face(base,i,true)?;
+        let (gain,Some(face),_) = choose_ends(base,None,Some(sender),i)? else {return None;};
+        Some((Reverse(gain),i,face))
+    }).collect::<Vec<_>>();
+    changes.sort_by_key(|(gain,i,_)|(*gain,*i));
+    let mut changed = 0;
+    let mut used=BTreeSet::new();
+    for (_,i,face) in changes {
+        let from=Pin::new(*face.line.last().unwrap(),base.links[i].from.d^2);
+        if face.line.iter().any(|q|used.contains(q)) || used.contains(&from.next()) {
+            continue;
+        }
+        face.flip(&mut base.b);
+        used.extend(face.line);
+        used.insert(from.next());
+        base.links[i].from=from;
+        changed+=1;
+        if longest {break;}
+    }
+    changed
 }
 
 pub(crate) struct Change {

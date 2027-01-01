@@ -8,6 +8,8 @@ use crate::linear::{decimal, scalar};
 use crate::plan::SurplusStrategy;
 use serde_json::json;
 mod upstream;
+pub(crate) mod economy;
+pub(crate) mod stock;
 
 #[derive(Clone)]
 struct Loop {
@@ -484,7 +486,20 @@ impl Layout {
                 .sum::<f64>()
     }
 
-    fn better(&self, other: &Self, job: &Job) -> bool {
+    pub(super) fn saving(&self, factors:&Rates)->f64 {
+        self.stages.iter().filter(|s|!s.returns_to_belt()).map(|s|s.runs*factors.get(&s.recipe).copied().unwrap_or_default()).sum()
+    }
+
+    fn better(&self, other: &Self, profiles:&super::Returns<'_>) -> bool {
+        let job=profiles.job;
+        if !profiles.savings.is_empty() {
+            if self.score().0 != other.score().0 {
+                return self.score().0 < other.score().0;
+            }
+            let price=|x:&Layout| x.score().0 as f64-x.saving(&profiles.savings);
+            let diff=price(self)-price(other);
+            if diff.abs()>EPS {return diff<0.;}
+        }
         if job.surplus_strategy == SurplusStrategy::Manufacture
             || job.surplus_strategy == SurplusStrategy::Auto && super::super::joint(job)
         {
@@ -519,10 +534,19 @@ impl Layout {
         stacked: bool,
         pitch: i32,
     ) -> Answer<Self> {
+        Self::guided(rates,available,job,stacked,pitch,&Rates::new())
+    }
+    pub(super) fn guided(
+        rates: &Rates,
+        available: &Rates,
+        job: &Job,
+        stacked: bool,
+        pitch: i32,
+        savings:&Rates,
+    ) -> Answer<Self> {
         let mut profiles = super::Returns::new(job);
-        if !stacked && super::super::production::unstacked() {
-            profiles.supply(rates, available);
-        }
+        profiles.savings.clone_from(savings);
+        profiles.supply(rates, available);
         if pitch >= 7 {
             profiles.depth = (pitch - 1) / 2;
         }
@@ -538,7 +562,11 @@ impl Layout {
         } else {
             0
         };
-        let width = best.size().0 + overlap;
+        let slack=if !savings.is_empty() && stacked {
+            // A pair can occupy the vacant face of the last return column.
+            best.bank.pose.size.0
+        }else{0};
+        let width = best.size().0 + overlap + slack;
         let devices = best.score().0 + 2 * usize::from(overlap > 0);
         // A nonempty residual always reserves a closed pair. Each forming
         // stage also consumes at least one machine from the same budget.
@@ -626,7 +654,7 @@ impl Layout {
             };
             if candidate.size().0 <= width
                 && candidate.score().0 <= devices
-                && candidate.better(self, profiles.job)
+                && candidate.better(self, profiles)
             {
                 *self = candidate;
             }

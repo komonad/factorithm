@@ -5,14 +5,17 @@ use crate::synthesis::{Block, Graph};
 
 pub(in crate::placement) fn turnable(b: &Block) -> bool {
     let c = &b.cell;
-    matches!(b.kind, "row" | "coupled" | "transfer")
+    if !c.board.wires.is_empty() || !c.board.ports.is_empty() {return false}
+    if b.kind == "recycle" {
+        return c.outputs.is_empty() && !c.inputs.is_empty()
+            && c.board.entities.iter().any(|e| e.name == "recycler");
+    }
+    if b.kind=="node" {
+        return c.board.entities.iter().any(|e|e.attrs["tags"]["factorithm_node"].is_string())
+            && c.board.entities.iter().all(|e|!matches!(e.name.as_str(),"solar-panel"|"accumulator"|"heat-exchanger"|"boiler"|"steam-engine"|"steam-turbine"))
+    }
+    matches!(b.kind, "row" | "coupled" | "transfer" | "fluid" | "plane" | "assembly" | "press")
         && !c.services.is_empty()
-        && c.board.wires.is_empty()
-        && c.board.ports.is_empty()
-        && c.board.pipes.is_empty()
-        && c.board.terminals.is_empty()
-        && c.board.faces.is_empty()
-        && c.board.openings.is_empty()
 }
 
 pub(in crate::placement) fn quarter_turn(b: &mut Block) -> Answer<()> {
@@ -58,6 +61,33 @@ mod tests {
     use crate::board::{Flow, Pin, E, S};
     use crate::cell::Service;
     use serde_json::json;
+
+    #[test]
+    fn closed_recycling_pairs_turn_with_their_pickup_and_inlet() -> Answer<()> {
+        use crate::board::N;
+        let mut block = Block::new("recycle", 0);
+        let b = &mut block.cell.board;
+        b.add("recycler", P(0, 0), S, json!({}))?;
+        b.add("recycler", P(0, 4), N, json!({}))?;
+        b.add("bulk-inserter", P(-1, -3), N, json!({}))?;
+        b.belt(P(-1, -4), E)?;
+        block.inlet("landfill", 1., Pin::new(P(-1, -4), E), false);
+        let mut block = block.finish()?;
+        assert!(turnable(&block));
+        for i in 1..=4 {
+            quarter_turn(&mut block)?;
+            let b = &block.cell.board;
+            for (a, z) in [(0, 1), (1, 0)] {
+                assert_eq!(b.occ[&b.entities[a].recycler_drop()], z);
+            }
+            let hand = b.entities[2].stroke().unwrap();
+            assert_eq!(hand.pickup.tile, block.cell.inputs[0].pin.p);
+            assert_eq!(b.occ[&hand.drop.tile], 0);
+            let size = b.entities[0].size;
+            assert_eq!(size.0 > size.1, i % 2 == 1);
+        }
+        Ok(())
+    }
 
     #[test]
     fn full_turn_preserves_odd_and_even_machine_anchors_and_lane_masks() -> Answer<()> {

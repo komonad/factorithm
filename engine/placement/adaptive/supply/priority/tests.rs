@@ -55,7 +55,7 @@ fn fixture(relief: f64) -> (Board, Model) {
             column: 0,
         });
     }
-    (b, compress(machines, vec![(23., 0.), (10., 0.)], 1.).unwrap())
+    (b, compress(machines, vec![(23., 0.), (10., 0.)], 1., vec![]).unwrap())
 }
 
 #[test]

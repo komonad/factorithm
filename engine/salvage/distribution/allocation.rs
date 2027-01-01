@@ -7,12 +7,15 @@ use crate::linear::{scalar, whole, Program, Terms};
 use crate::plan::EPS;
 use std::collections::BTreeMap;
 
+mod patterns;
+
 #[derive(Clone, Copy, Default)]
 struct Cost {
     width: i32,
     height: i32,
     devices: usize,
     work: f64,
+    saved: f64,
 }
 
 impl Cost {
@@ -22,7 +25,8 @@ impl Cost {
         } else {
             (self.devices, self.width as usize)
         };
-        (primary, secondary as f64 + self.work / (1. + self.work))
+        let effective = (primary as f64 - if area {0.} else {self.saved}).max(0.);
+        ((effective*1000.).round() as usize, secondary as f64 + self.work / (1. + self.work))
     }
 }
 
@@ -73,7 +77,7 @@ impl Context<'_> {
         for &i in &branches {
             let (feed, op) = self.net.branches[i];
             let n = self.demand.iter().find(|t| t.0 == feed)?.1;
-            draw.insert(feed.into(), op.runs_s / n as f64);
+            draw.insert(feed.into(), self.net.branch_draw(feed, op) / n as f64);
         }
         let high = self.net.branches[base.target].0;
         // A collector head may slide back above the input zone. A row
@@ -81,6 +85,7 @@ impl Context<'_> {
         for mut v in base.routes(self.job, self.rows, self.first) {
             v.streams(self.rows, self.fresh, high, &draw, Some(self.first));
             let mut cost = Cost::default();
+            let guide=sinks.savings.clone();
             let mut ok = true;
             for (offset, stream) in v
                 .discharges
@@ -97,6 +102,7 @@ impl Context<'_> {
                 cost.height = cost.height.max(charge.size.1);
                 cost.devices += charge.devices;
                 cost.work += charge.work;
+                cost.saved += program.saving(&guide);
             }
             if ok {
                 options.push(Column {
@@ -118,6 +124,9 @@ fn multiplicities(
     area: bool,
     excluded: &[Vec<usize>],
 ) -> Option<Vec<usize>> {
+    if let Some(answer) = patterns::solve(n, counts, prices, area, excluded) {
+        return answer;
+    }
     let mut p = Program::default();
     let mut required = vec![Terms::new(); counts.len()];
     let mut all = Terms::new();
@@ -239,6 +248,7 @@ impl Selection {
                 .iter()
                 .map(|&i| (self.columns[i].members.clone(), costs[i].unwrap()))
                 .collect::<Vec<_>>();
+            crate::progress::step("分配回收机组", finished.len(), self.columns.len());
             let mut chosen = multiplicities(
                 self.original.len(),
                 &self.counts,
@@ -369,7 +379,9 @@ pub(in crate::salvage) fn allocate(
         }
     }
     let mut columns = Vec::new();
-    for row in patterns {
+    let count=patterns.len();
+    for (index,row) in patterns.into_iter().enumerate() {
+        crate::progress::step("组合分拣支路", index + 1, count);
         ctx.columns(row, sinks, &mut columns);
     }
     let counts = ctx.demand.iter().map(|v| v.1).collect::<Vec<_>>();
@@ -394,6 +406,7 @@ mod tests {
                     height: 1,
                     devices,
                     work: 0.,
+                    saved: 0.,
                 },
             )
         };

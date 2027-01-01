@@ -147,6 +147,7 @@ impl Design {
             "capacity_s":total,"runs_s":op.runs_s,"fraction":op.runs_s/total}]);
         Ok(Candidate {
             compaction_sites: None,
+            dispatch: None,
             b,
             metrics,
             loads,

@@ -170,7 +170,8 @@ fn loads(b: &Board, plan: &Plan) -> Answer<Value> {
         for e in b
             .entities
             .iter()
-            .filter(|e| e.recipe == op.recipe && e.name == op.machine)
+            .filter(|e| e.recipe == op.recipe && e.name == op.machine
+                && e.attrs["control_behavior"]["set_recipe"] != true)
         {
             capacity += op.capacity(reach(b, e.pos, e.size.0));
             count += 1;
@@ -241,6 +242,7 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
     let metrics = report::estimate(&b, job, plan, &heating);
     let result = Candidate {
         compaction_sites: None,
+        dispatch: None,
         b,
         metrics,
         trial,

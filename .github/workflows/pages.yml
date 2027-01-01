@@ -21,20 +21,36 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Compile both editions of the paper
+      - name: Compile the site builder, Wasm and papers in parallel
         run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          cargo rustc --locked --profile web --lib --target wasm32-unknown-unknown -- -C link-arg=--compress-relocations &
+          wasm=$!
+          cargo build --locked --profile site --bin factorithm-web --target-dir target/native &
+          builder=$!
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             fonts-noto-cjk fonts-texgyre fonts-liberation fonts-dejavu-core poppler-utils
           python3 -m venv "$RUNNER_TEMP/paper"
           "$RUNNER_TEMP/paper/bin/pip" install -r tools/paper/requirements.txt
           "$RUNNER_TEMP/paper/bin/python" tools/paper/build.py --lang both
+          wait "$wasm"
+          wait "$builder"
 
-      - name: Build the WebAssembly engine and static site
+      - name: Restore verified example builds
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target/site-samples
+          key: samples-v1-${{ runner.os }}-${{ hashFiles('target/native/site/factorithm-web', 'target/wasm32-unknown-unknown/web/fbg_core.wasm') }}-${{ hashFiles('web/gallery.json', 'web/sample-runs.json', 'web/measurements.json', 'examples/*.json') }}
+          restore-keys: |
+            samples-v1-${{ runner.os }}-${{ hashFiles('target/native/site/factorithm-web', 'target/wasm32-unknown-unknown/web/fbg_core.wasm') }}-
+
+      - name: Generate the gallery and offline distribution
         run: |
-          rustup target add wasm32-unknown-unknown
-          cargo build --locked --profile web --lib --target wasm32-unknown-unknown
-          cargo run --locked --release --bin factorithm-web
+          target/native/site/factorithm-web --cache-dir target/site-samples
+          wc -c dist/web/fbg.wasm
+          gzip -6 -c dist/web/fbg.wasm | wc -c
 
       - name: Check the web distribution
         run: |
@@ -115,12 +131,16 @@ jobs:
           "$RUNNER_TEMP/cli/node_modules/.bin/wrangler" pages deploy "$RUNNER_TEMP/site" \
             --project-name=factorithm --branch=main --commit-hash="$GITHUB_SHA" --commit-dirty=false
 
-  release:
+  windows:
     if: github.ref == 'refs/heads/main' && github.repository == 'komonad/factorithm'
-    needs: [deploy, cloudflare]
     runs-on: windows-2025
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      draft: ${{ steps.release.outputs.draft }}
+      binary: ${{ steps.cli.outputs.sha256 }}
+      artifact: windows-cli-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,28 +165,61 @@ jobs:
           }
           "version=$version" >> $env:GITHUB_OUTPUT
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Build Windows CLI
+        id: cli
         if: steps.release.outputs.version
+        run: |
+          cargo build --release --locked --bin factorithm
+          if ($LASTEXITCODE) { throw 'Windows build failed' }
+          $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath target/release/factorithm.exe).Hash
+          "sha256=$digest" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.release.outputs.version
+        with:
+          name: windows-cli-${{ github.run_attempt }}
+          path: target/release/factorithm.exe
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 1
+
+  release:
+    if: needs.windows.outputs.version
+    needs: [deploy, cloudflare, windows]
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: github-pages
           path: pages
 
-      - name: Build Windows CLI and package the deployed site
-        if: steps.release.outputs.version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.windows.outputs.artifact }}
+          path: target/release
+
+      - name: Verify CLI and package the deployed site
+        env:
+          CLI_DIGEST: ${{ needs.windows.outputs.binary }}
         run: |
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath target/release/factorithm.exe).Hash
+          if ($actual -ne $env:CLI_DIGEST) { throw 'Windows binary digest mismatch' }
           New-Item -ItemType Directory site
           tar -xf pages/artifact.tar -C site
           if ($LASTEXITCODE) { throw 'Cannot unpack Pages artifact' }
-          cargo build --release --locked --bin factorithm
-          if ($LASTEXITCODE) { throw 'Windows build failed' }
           python -X utf8 tools/package_release.py site target/release/factorithm.exe release
 
       - name: Publish verified downloads
-        if: steps.release.outputs.version
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.release.outputs.version }}
-          DRAFT: ${{ steps.release.outputs.draft }}
+          VERSION: ${{ needs.windows.outputs.version }}
+          DRAFT: ${{ needs.windows.outputs.draft }}
         run: |
           $tag = "v$env:VERSION"
           $refs = git ls-remote --tags "https://github.com/$env:GITHUB_REPOSITORY.git" "refs/tags/$tag" "refs/tags/$tag^{}"

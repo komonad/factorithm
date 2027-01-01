@@ -82,6 +82,7 @@ pub(super) fn unused_branches(
     space: &Space,
     pins: &BTreeMap<P, u8>,
     budget: usize,
+    reopen_belts: bool,
 ) -> BTreeSet<P> {
     let idle=idle_taps(b,pins);
     let mut fixed: BTreeSet<_> = b.wires.iter().flat_map(|w| [w[0], w[2]]).collect();
@@ -89,6 +90,7 @@ pub(super) fn unused_branches(
         if matches!(e.name.as_str(), "pipe" | END)
             && ((pins.contains_key(&e.pos) || b.openings.contains_key(&e.pos)) && !idle.contains(&e.pos)
                 || b.heat_clearance.contains(&e.pos)
+                || b.ports.iter().any(|v| v.0 == e.pos)
                 || e.cargo.len() != 1
                 || e.attrs.get("control_behavior").is_some()
                 || e.attrs["quality"].as_str().is_some_and(|q| q != "normal"))
@@ -126,10 +128,10 @@ pub(super) fn unused_branches(
             .filter(|r| !removed.contains(r));
         let link = match (contacts.next(), contacts.next()) {
             (Some(link), None) => Some(link),
-            (None, None) if idle.contains(&p) => None,
+            (None, None) if reopen_belts || idle.contains(&p) => None,
             _ => continue,
         };
-        if group()
+        if !reopen_belts && group()
             .flat_map(|q| space.belts.get(&q).into_iter().flatten())
             .any(|&i| {
                 !b.tunnels[i].inside().any(|r| {

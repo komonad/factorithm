@@ -9,6 +9,7 @@ use crate::{
 use std::collections::{BTreeMap,BTreeSet};
 mod contacts;
 mod strips;
+mod inlet;
 pub(crate) use strips::compress;
 mod model;
 mod profile;
@@ -16,6 +17,7 @@ mod rebuild;
 mod repeat;
 mod repack;
 mod finish;
+pub(crate) use finish::summary;
 pub(crate) use finish::polish;
 pub(crate) use repack::proposals;
 
@@ -30,9 +32,26 @@ fn improves(job:&Job,plan:&Plan,source:&Candidate,next:&Candidate)->bool {
         || new["beacon_run_score"].as_i64()<old["beacon_run_score"].as_i64()
         || new["belt_backtrack"].as_i64()>old["belt_backtrack"].as_i64()
     {return false}
-    if next.check(job,plan).is_err() && source.check(job,plan).is_ok(){return false}
+    if next.check_step(source,job,plan).is_err(){return false}
     ["area","manhattan_hull","routing_tiles"].iter().any(|&k|new[k]!=old[k])
         || new["alignment"].as_f64()>old["alignment"].as_f64()
+}
+
+pub(crate) fn contract_tracks(job:&Job,plan:&Plan,result:&mut Candidate) {
+    if job.joint_compaction==Some(false) || job.platform() || data().heating.contains(&plan.surface)
+        || !result.b.heat_clearance.is_empty() || result.b.entities.is_empty(){return}
+    for axis in [Axis::Y,Axis::X] {
+        while let Some(b)=model::contract_tracks(&result.b,axis) {
+            let mut next=Candidate{b,..result.clone()};
+            let mut physical=report::estimate(&next.b,job,plan,&next.heating);
+            if let (Some(row),Some(values))=(next.metrics.as_object_mut(),physical.as_object_mut()){
+                row.append(values);
+            }
+            if next.metrics["area"].as_i64()>=result.metrics["area"].as_i64()
+                || !improves(job,plan,result,&next){break}
+            *result=next;
+        }
+    }
 }
 
 pub(crate) fn refine(job:&Job,plan:&Plan,result:&mut Candidate) {

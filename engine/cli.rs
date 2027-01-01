@@ -324,7 +324,10 @@ fn run(args: Args) -> Result<u8> {
                 files::read(path)?
             };
             let doc = files::blueprint(&text)?;
-            let metrics = fbg_core::inspect_geometry(&doc["blueprint"])?;
+            let mut metrics = fbg_core::inspect_geometry(&doc["blueprint"])?;
+            if args.config["beacon_choices"] == true && metrics.get("footprint_error").is_none() {
+                metrics["beacon_choices"] = fbg_core::normalize::beacon_choices(&doc)?;
+            }
             files::result(&args, "regularity.json", &metrics)?;
         }
         "payload" => {

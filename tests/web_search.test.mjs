@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createSearch, threadOptions } from "../web/engine.js";
 import { plannedMachines, elapsedTime, layoutWarning, searchStatus } from "../web/controls.js";
-import { bestCurve, bestMetric, recordBest } from "../web/progress.js";
+import { bestCurve, bestMetric, recordBest, taskText } from "../web/progress.js";
 import { budgetError, exampleDraft, normalizeEffort, nextEffort, selectEffort, effortHint, stopMessage } from "../web/effort.js";
 
 test("one-sided misses and connected supply are distinct from a delivered result", () => {
@@ -657,4 +657,40 @@ test("layout targets report excess, percentage points and minimum inlet counts",
   const state = { completed: 3, stop_reason: "no_layout", reason: "布线剩余 2 处冲突" };
   assert.match(stopMessage(state), /2 处冲突/);
   assert.match(stopMessage({ ...state, solved: 1 }), /已保留/);
+});
+
+test("a candidate index survives route stages while trial progress stays separate", async () => {
+  const client = {
+    async call(op, input, signal, update) {
+      if (op === 3) return { steps: 1 };
+      if (op === 4) {
+        update({ batch: { label: "排布", index: 2, count: 7 } });
+        update({ label: "布线", index: 4, count: 12 });
+        update({ route: true, failure: "通路冲突" });
+        update({ preview: { blueprint: "p", metrics: { depth: 30, interface_width: 22 } } });
+        update({ preview: { blueprint: "p2", metrics: { depth: 29, interface_width: 22 } } });
+        return { step: 1, solved: 1, best_trial: 0 };
+      }
+      if (op === 10) return { search: { trial: 0 }, blueprint: "q" };
+      assert.fail("unexpected call " + op);
+    },
+  };
+  const events = [];
+  const search = createSearch({ attempts: 1 }, client, 1);
+  const last = await search.run((event) => events.push(event), new AbortController().signal);
+  const first = events.find((v) => v.preview);
+  assert.equal(first.completed, 0);
+  assert.equal(first.routes, 1);
+  assert.equal(first.lastConflict, "通路冲突");
+  const previews = events.filter((v) => v.preview);
+  assert.deepEqual(previews.map((e) => e.preview.blueprint), ["p", "p2"]);
+  assert.deepEqual(previews.map((e) => e.previewSize), [[30, 22], [29, 22]]);
+  assert.equal(previews[1].completed, 0);
+  assert.equal(previews[1].previews, 2);
+  assert.equal(last.previewed, false);
+  assert.equal(last.previewSize, null);
+  assert.equal(taskText(first.tasks[0]), "第 1 轮 · 排布 2/7 · 布线 4 / 12");
+  assert.equal(last.completed, 1);
+  assert.equal(last.tasks.length, 0);
+  search.close();
 });

@@ -131,6 +131,11 @@ pub(crate) fn service(b: &Board) -> Option<Value> {
     Some(json!({"sources":sources, "loads":loads}))
 }
 
+pub(crate) fn station(b:&mut Board, job:&Job,p:P)->Answer<()>{
+    let grid=Grid::parse(job)?;
+    grid.put(b,&mut Vec::new(),p)
+}
+
 pub(crate) fn reach(job: &Job) -> Answer<(i32, i32, f64)> {
     let g = Grid::parse(job)?;
     let a = g.spec.supply as i32;
@@ -356,7 +361,7 @@ impl<'a> Grid<'a> {
                     wires.push((nodes[i].1, nodes[j].1));
                 }
             }
-            if wires.len() + 1 == nodes.len() {
+            if nodes.is_empty() || wires.len() + 1 == nodes.len() {
                 for (i, j) in wires {
                     b.wire(i, j, 5);
                 }
@@ -452,7 +457,7 @@ pub(crate) fn reserve(b: &mut Board, size: P, job: &Job, links: &[Link]) -> Answ
         let sites = rect(P(2, 2), size)
             .filter(|&p| fits(p, 4, &unavailable))
             .collect();
-        for p in construction_sites(size, sites)? {
+        for p in construction_sites(size, sites, ports::radius(job))? {
             b.add("roboport", p, N, json!({}))?;
             for q in square(p, 4) {
                 unavailable[q.index(size.0)] = true;
@@ -514,7 +519,7 @@ pub(crate) fn reserve(b: &mut Board, size: P, job: &Job, links: &[Link]) -> Answ
 }
 
 /// The summed-area table counts uncovered tiles under each candidate in O(1).
-fn construction_sites(size: P, mut sites: Vec<P>) -> Answer<Vec<P>> {
+fn construction_sites(size: P, mut sites: Vec<P>, radius: i32) -> Answer<Vec<P>> {
     let mut ports: Vec<P> = Vec::new();
     let mut missing = vec![true; size.area() as usize];
     let stride = size.0 + 1;
@@ -532,7 +537,8 @@ fn construction_sites(size: P, mut sites: Vec<P>) -> Answer<Vec<P>> {
         let score = |&p: &P| {
             let (x, y) = (p.0, p.1);
             let gain =
-                at(x + 55, y + 55) + at(x - 55, y - 55) - at(x - 55, y + 55) - at(x + 55, y - 55);
+                at(x + radius, y + radius) + at(x - radius, y - radius)
+                - at(x - radius, y + radius) - at(x + radius, y - radius);
             let goal = if gain > 0 {
                 P(size.0 / 2, size.1 / 2)
             } else {
@@ -548,7 +554,7 @@ fn construction_sites(size: P, mut sites: Vec<P>) -> Answer<Vec<P>> {
             .ok_or("机器人平台之间缺少可连通的空位")?;
         ports.push(p);
         sites.retain(|&q| !within(p, q, 3));
-        for q in square(p, 110).filter(|&q| q.inside(size)) {
+        for q in square(p, 2 * radius).filter(|&q| q.inside(size)) {
             missing[q.index(size.0)] = false;
         }
         if ports.len() > 100 {
@@ -863,6 +869,9 @@ pub fn install(b: &mut Board, size: P, job: &Job, surface: &str) -> Answer<()> {
     if surface == "space-platform" {
         return Ok(());
     }
+    if !b.entities.iter().any(Entity::electrical) && !data().lightning.contains_key(surface) {
+        return Ok(());
+    }
     let grid = Grid::parse(job)?;
     let bounds = b.production_bounds().unwrap_or_else(|| b.bounds());
     let mut poles = if grid.align == "strict" {
@@ -940,7 +949,7 @@ pub fn install(b: &mut Board, size: P, job: &Job, surface: &str) -> Answer<()> {
             compact::reconnect(b, size, bounds, &grid);
         }
     }
-    if external_source(b).is_none() {
+    if !b.generates_power() && external_source(b).is_none() {
         extend_to_edge(b, size, &grid)?;
     }
     Ok(())
@@ -1079,6 +1088,7 @@ pub fn construction(b: &mut Board, size: P, job: &Job) -> Answer<()> {
         &BTreeSet::new(),
         &BTreeSet::new(),
         true,
+        ports::radius(job),
     )?;
     Ok(())
 }

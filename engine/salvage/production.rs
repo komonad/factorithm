@@ -70,6 +70,27 @@ impl<'a> Network<'a> {
         Self::analyze(plan).map_err(|e| e.reason)
     }
 
+    /// A full inventory can close its own feed while its limiting output
+    /// waits for a co-product. Follow the other ingredients upstream, including
+    /// conversions through a fluid network, to find independent pickup needs.
+    pub fn restart_inputs(&self) -> BTreeSet<String> {
+        let limiting=self.direct.iter().filter(|k|{
+            self.factory.inputs_s[*k]+EPS>=self.root.runs_s*self.root.outputs[*k]
+        }).collect::<BTreeSet<_>>();
+        let mut needed=BTreeSet::new();
+        let mut stack=self.factory.processes.iter()
+            .filter(|op|op.inputs.keys().any(|k|limiting.contains(k)))
+            .flat_map(|op|op.inputs.keys()).collect::<Vec<_>>();
+        while let Some(item)=stack.pop(){
+            if !needed.insert(item.clone()) || self.factory.inputs_s.contains_key(item) {continue;}
+            for op in self.factory.processes.iter().filter(|op|op.outputs.contains_key(item)){
+                stack.extend(op.inputs.keys());
+            }
+        }
+        needed.retain(|k|self.direct.contains(k) && !limiting.contains(k));
+        needed
+    }
+
     fn analyze(plan: &'a Plan) -> Result<Self, Conflict> {
         let mut root = None;
         let mut branches = Vec::new();
@@ -78,6 +99,16 @@ impl<'a> Network<'a> {
         factory.recycle_s.clear();
         factory.processes.retain(|op| op.machine != "recycler");
         let mut balance = plan.outputs_s.clone();
+        // The plant owns both the crafting graph and the installed devices.
+        // Their net draws share the same sorted primary and secondary supplies.
+        for device in &plan.nodes {
+            for (k, &rate) in &device.inputs_s {
+                *balance.entry(k.clone()).or_default() += rate;
+            }
+            for (k, &rate) in &device.outputs_s {
+                *balance.entry(k.clone()).or_default() -= rate;
+            }
+        }
         for p in &factory.processes {
             for (k, n) in &p.inputs {
                 *balance.entry(k.clone()).or_default() += p.runs_s * n;
@@ -118,7 +149,6 @@ impl<'a> Network<'a> {
         let (feed, root) = root.ok_or("没有外供回收原料")?;
         for &(k, op) in &branches {
             if !root.outputs.contains_key(k)
-                || factory.inputs_s.contains_key(k)
                 || !op.outputs.keys().any(|v| owned.contains_key(v))
             {
                 return Err(Conflict {
@@ -145,7 +175,7 @@ impl<'a> Network<'a> {
         let direct = root
             .outputs
             .keys()
-            .filter(|k| owned.contains_key(*k))
+            .filter(|k| owned.contains_key(*k) && !branches.iter().any(|(feed, _)| *feed == k.as_str()))
             .cloned()
             .collect();
         Ok(Self {
@@ -155,6 +185,10 @@ impl<'a> Network<'a> {
             direct,
             factory,
         })
+    }
+
+    pub fn branch_draw(&self, item:&str, op:&Process) -> f64 {
+        op.runs_s + self.factory.inputs_s.get(item).copied().unwrap_or_default()
     }
 
     pub fn input_belts(&self) -> i32 {

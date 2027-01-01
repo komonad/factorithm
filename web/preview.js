@@ -29,6 +29,13 @@ const fullPlan = {
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const families = {
   assembly: ["生产机器", "#7ccbb4"],
+  extraction: ["开采", "#dab07a"],
+  research: ["研究", "#977cca"],
+  launch: ["发射井", "#c8896b"],
+  solar: ["太阳能板", "#3f72b9"],
+  storage: ["蓄电器", "#56a79c"],
+  generation: ["发电与供汽", "#77b6d3"],
+  water: ["取液泵", "#3795c9"],
   recycling: ["回收机", "#d0aa48"],
   smelting: ["冶炼", "#e8ab70"],
   refining: ["化工", "#b8a2dc"],
@@ -38,15 +45,26 @@ const families = {
   belt: ["传送带", "#a5bbd1"],
   pipe: ["管道", "#238bb8"],
   power: ["电力", "#a5b4c1"],
+  roboport: ["机器人平台", "#c77024"],
   heat: ["供热", "#d95b26"],
   tower: ["供热塔", "#e67432"],
   control: ["控制电路", "#b96695"],
 };
 
+const deviceGroups = new Map([
+  ["offshore-pump", "water"], ["pumpjack", "extraction"],
+  ["lab", "research"], ["biolab", "research"], ["rocket-silo", "launch"],
+  ["boiler", "generation"], ["heat-exchanger", "generation"], ["nuclear-reactor", "generation"],
+  ["steam-engine", "generation"], ["steam-turbine", "generation"],
+  ["solar-panel", "solar"], ["accumulator", "storage"],
+]);
+
 function family([, , , , , name, recipe]) {
+  if (deviceGroups.has(name)) return "machine";
   if (name === "heat-pipe") return "heat";
   if (name === "heating-tower") return "tower";
   if (name === "beacon") return "beacon";
+  if (name === "roboport") return "roboport";
   if (name === "ee-infinity-loader" || name === "ee-infinity-pipe") return "port";
   if (name.endsWith("inserter")) return "arm";
   if (name.includes("belt") || name.endsWith("splitter")) return "belt";
@@ -73,10 +91,15 @@ function family([, , , , , name, recipe]) {
 
 const layer = {
   all: () => true,
+  proximity: ({ family: f, node }) => Boolean(node) || f === "machine" || f === "beacon",
   machines: ({ family: f }) => ["machine", "beacon", "arm", "control"].includes(f),
   belts: ({ family: f, mark }) => ["arm", "belt"].includes(f) || mark[5] === "ee-infinity-loader",
-  pipes: ({ family: f, mark }) => f === "pipe" || mark[5] === "ee-infinity-pipe",
-  power: ({ family: f }) => f === "power",
+  pipes: ({ family: f, mark, node }) => f === "pipe" || mark[5] === "ee-infinity-pipe" ||
+    Boolean(node && ["offshore-pump", "pumpjack", "boiler", "heat-exchanger", "steam-engine", "steam-turbine"].includes(mark[5])),
+  construction: ({ family }) => family === "roboport",
+  logistics: ({ family }) => family === "roboport",
+  power: ({ family: f, group, node }) => f === "power" || f === "roboport" || group === "solar" || group === "storage" ||
+    Boolean(node?.outputs_s?.electricity),
   beacons: ({ family: f }) => f === "beacon",
   heat: ({ family: f, mark }) => f === "heat" || f === "tower" || mark[5] === "burner-inserter",
 };
@@ -87,6 +110,13 @@ const palette = {
   smelting: ["#f8c795", "#965329"],
   refining: ["#d1c3eb", "#705a97"],
   assembly: ["#bee8d7", "#007667"],
+  extraction: ["#f5dcba", "#986b32"],
+  research: ["#dfd4f3", "#73609b"],
+  launch: ["#f7d4be", "#9d5b39"],
+  solar: ["#3968a9", "#244e86"],
+  storage: ["#bde0d9", "#33776d"],
+  generation: ["#c6e6f4", "#467d98"],
+  water: ["#92d8ee", "#28699d"],
   beacon: ["#d6e0ed", "#7188a4"],
   arm: families.arm.slice(1),
   longArm: families.longArm.slice(1),
@@ -94,6 +124,7 @@ const palette = {
   tower: ["#ffa567", "#a23c13"],
   control: ["#d1c3eb", "#614296"],
   power: ["#f1f3f6", "#8898a6"],
+  roboport: ["#ffd393", "#a05215"],
   splitter: ["#a7bfd9", "#244d78"],
   other: ["#c0cfdf", "#7d92a9"],
 };
@@ -120,6 +151,8 @@ export function upgradeInfo(mark, label) {
 }
 
 function plateGroup(kind, name) {
+  if (deviceGroups.has(name)) return deviceGroups.get(name);
+  if (name.endsWith("mining-drill")) return "extraction";
   if (name === "long-handed-inserter") return "longArm";
   if (name === "recycler") return "recycling";
   if (name === "foundry" || name.endsWith("furnace")) return "smelting";
@@ -151,32 +184,38 @@ export function scene(result, label) {
   const lookup = new Map();
   const ports = (result.ports || []).map((p) => ({
     ...p,
-    label: p.item ? label(p.item) : p.role === "output" ? "成品" : "原料",
+    label: p.lanes ? p.lanes.map(label).join(" / ") : p.item ? label(p.item) : p.role === "output" ? "成品" : "原料",
   }));
   const processes = new Map((result.processes || []).map((r) => [r.recipe, r]));
   const materials = new Map();
+  const nodes = new Map((result.nodes || []).map((node) => [node.id, node]));
   const units = entities.map((mark, index) => {
     const drain = result.layout.drains?.[index];
     const [x, y, w, h, , name, recipe, , , , items] = mark;
     const kind = family(mark);
     const group = plateGroup(kind, name);
-    const color = name.endsWith("splitter") ? "splitter" : name === "roboport" ? "power" : group;
+    const color = name.endsWith("splitter") ? "splitter" : group;
     const [fill, edge] = palette[color] || palette.other;
     const port =
       kind === "port"
         ? ports.find((p) => Math.abs(p.x - x) < 0.51 && Math.abs(p.y - y) < 0.51)
         : null;
+    const site = result.layout.node_sites?.[index];
+    const node = nodes.get(site?.id);
     const process = processes.get(recipe);
     const imported = result.recipe_materials?.[recipe];
-    const consumes = drain ? [drain[0]] : process ? Object.keys(process.inputs) : imported?.inputs || [];
+    const consumes = node ? Object.keys(node.inputs_s) : drain ? [drain[0]] : process ? Object.keys(process.inputs) : imported?.inputs || [];
+    if (node?.load_mw || node?.role === "storage") consumes.push("electricity");
     const fallback = port
-      ? [port.item]
+      ? port.lanes || [port.item]
       : process
         ? Object.keys(process.outputs)
         : imported?.outputs || [];
-    const flow = drain ? [] : (items?.length ? items : fallback).filter(Boolean);
-    const primary = group === "recycling" ? recipe || name : flow[0];
+    const flow = node ? Object.keys(node.outputs_s) : drain ? [] : (items?.length ? items : fallback).filter(Boolean);
+    if (node?.role === "storage") flow.push("electricity");
+    const primary = node && group !== "extraction" ? name : group === "recycling" ? recipe || name : flow[0];
     const unit = {
+      node,
       mark,
       family: kind,
       group,
@@ -199,6 +238,7 @@ export function scene(result, label) {
       unit.lane = landing[2] === 1 ? "左道" : "右道";
     }
     if (name === "recycler") unit.drop = recyclerDrop(mark);
+    if (site?.drop) unit.drop = site.drop;
     if (landing && name.endsWith("mining-drill")) unit.drop = landing.slice(0, 2);
     for (const key of new Set([...flow, ...consumes])) {
       if (!materials.has(key)) materials.set(key, label(key));
@@ -255,12 +295,29 @@ export function scene(result, label) {
     if (!p.contiguous || p.count < 3) continue;
     for (const e of p.members) e.cluster = true;
   }
+  const terrain = (result.layout.terrain || []).filter((t) => t.tile);
+  const bounds = [0, 0, width, height];
+  for (const { x, y } of terrain) {
+    bounds[0] = Math.min(bounds[0], x);
+    bounds[1] = Math.min(bounds[1], y);
+    bounds[2] = Math.max(bounds[2], x + 1);
+    bounds[3] = Math.max(bounds[3], y + 1);
+  }
   const plan = {
+    terrain,
+    bounds,
     width,
     height,
     units,
     ejectors: units.filter((e) => e.drop),
+    roboports: units.filter((e) => e.family === "roboport"),
     hull: hull_rows,
+    spacing: result.layout.spacing,
+    pattern: result.layout.pattern,
+    remote: result.metrics?.remote_rectangle,
+    separations: (result.metrics?.distant_processes || []).map(([k, d, a, b]) => ({
+      key: k, label: label(k), distance: d, from: units[a], to: units[b],
+    })).filter(({ from, to }) => from && to),
     ports,
     groups,
     links: links.map((link) => tunnelPath(link, get)).filter(Boolean),
@@ -392,7 +449,7 @@ function pump(g, e, z, selected, overview) {
   const [u, v] = directions[d / 4];
   const edge = selected ? "#173f9e" : "#215f92";
   const body = [x - w / 2 + 0.09 * w, y - h / 2 + 0.09 * h, w * 0.82, h * 0.82];
-  rect(g, ...body, selected ? "#aecaff" : overview ? "#469bd1" : "#c6e6fa");
+  rect(g, ...body, selected ? "#aecaff" : "#c6e6fa");
   g.strokeStyle = edge;
   g.lineWidth = clamp(1.25 / z, 0.022, 0.13);
   g.strokeRect(...body);
@@ -417,13 +474,44 @@ function pump(g, e, z, selected, overview) {
   }
 }
 
+export function portVector(port, mark) {
+  if (mark[5] === "ee-infinity-loader") return directions[mark[4] / 4];
+  const inward = { west: 1, north: 2, east: 3, south: 0 };
+  const input = port?.role !== "output";
+  const side = port?.edge || (input ? "west" : "east");
+  return directions[(inward[side] + (input ? 0 : 2)) % 4];
+}
+
 function device(g, e, z, selected, overview, colors) {
   const [x, y, w, h, d, name] = e.mark;
   if (name === "pump") return pump(g, e, z, selected, overview);
+  if (name === "roboport") {
+    const ink = selected ? "#1640aa" : "#86440f";
+    const box = [x - w / 2 + 0.08, y - h / 2 + 0.08, w - 0.16, h - 0.16];
+    rect(g, ...box, selected ? "#c2d5ff" : e.fill);
+    g.strokeStyle = ink;
+    g.lineWidth = clamp(1.1 / z, 0.045, 0.24);
+    g.strokeRect(...box);
+    for (const dx of [-1.46, 1.46]) for (const dy of [-1.46, 1.46]) {
+      rect(g, x + dx - 0.22, y + dy - 0.22, 0.44, 0.44, ink);
+    }
+    lettering(g, z >= 18 ? "机器人平台" : z >= 9 ? "平台" : "站", x, y,
+      clamp(1.6 * z, 11, 15), z, 3.4 * z, ink);
+    return;
+  }
+  if (e.family === "port") {
+    rect(g, x - 0.5, y - 0.5, 1, 1, selected ? "#194dd2" : e.fill);
+    const [u, v] = portVector(e.port, e.mark);
+    if (!overview && z >= 6) arrow(g, x, y, u * 0.24, v * 0.24, "#fff", 0.13);
+    return;
+  }
+  if (e.family === "pipe") {
+    drawJunction(g, e, selected, z, colors);
+    return;
+  }
   if (overview) {
     if (
       (e.family === "belt" && !name.endsWith("splitter")) ||
-      (e.family === "pipe" && w === 1 && h === 1) ||
       e.family === "heat"
     )
       return;
@@ -436,13 +524,8 @@ function device(g, e, z, selected, overview, colors) {
     g.strokeRect(...box);
     return;
   }
-  if (e.family === "pipe" || e.family === "heat" || e.family === "belt") {
+  if (e.family === "heat" || e.family === "belt") {
     drawJunction(g, e, selected, z, colors);
-    return;
-  }
-  if (e.family === "port") {
-    rect(g, x - 0.5, y - 0.5, 1, 1, selected ? "#194dd2" : e.fill);
-    if (z >= 6) arrow(g, x, y, 0.24, 0, "#fff", 0.13);
     return;
   }
   const machine = e.family === "machine";
@@ -461,6 +544,24 @@ function device(g, e, z, selected, overview, colors) {
     line(g, x + 0.28 * dx, y + 0.28 * dy, x - 0.24 * dx, y - 0.24 * dy, ink, width);
     arrow(g, x - 0.14 * dx, y - 0.14 * dy, -dx * 0.23, -dy * 0.23, ink, width);
     if (px >= 44) qualityDot(g, e.upgrades.quality, x - 0.31, y - 0.31, z);
+    return;
+  }
+  if (e.group === "solar") {
+    for (const offset of [-1, -0.5, 0, 0.5, 1]) {
+      line(g, x + offset, y - 1.33, x + offset, y + 1.33, "#93b5e0", 0.027);
+      line(g, x - 1.33, y + offset, x + 1.33, y + offset, "#93b5e0", 0.027);
+    }
+    return;
+  }
+  if (e.group === "storage") {
+    for (const offset of [-0.5, 0, 0.5]) {
+      rect(g, x + offset - 0.17, y - 0.6, 0.34, 1.2, "#468b80", 0.07);
+    }
+    return;
+  }
+  if (name === "offshore-pump") {
+    const [dx, dy] = directions[d / 4];
+    arrow(g, x, y, -dx * 0.28, -dy * 0.28, "#123f6b", 0.12);
     return;
   }
   if (machine && e.cluster && px < 43) return;
@@ -558,14 +659,41 @@ function annotatePorts(g, frame, plan, options) {
   const boxes = [];
   if (frame.margin < 76) return boxes;
   const trace = options.trace;
+  const matches = (p) => !trace || trace === p.item || p.lanes?.includes(trace);
+  const vertical = (p) => p.edge === "north" || p.edge === "south";
+  for (const edge of ["north", "south"]) {
+    const pins = plan.ports.filter((p) => p.edge === edge && matches(p)).sort((a, b) => a.x - b.x);
+    if (!pins.length) continue;
+    const sign = edge === "north" ? -1 : 1;
+    const base = edge === "north" ? y : y + plan.height * z;
+    const gap = Math.min(104, (width - 2 * frame.margin) / pins.length);
+    if (gap < 48 || base < 38 || height - base < 38) continue;
+    let last = frame.margin - gap / 2;
+    for (const [i, p] of pins.entries()) {
+      const u = x + p.x * z;
+      if (u < 0 || u > width) continue;
+      const cx = clamp(u, last + gap, width - frame.margin - gap * (pins.length - i - 0.5));
+      last = cx;
+      const cy = base + 29 * sign;
+      const c = trace ? "#2252e7" : pigment(p.item);
+      const title = p.lanes ? p.lanes.map((k, j) => shortName(k, p.label.split(" / ")[j])).join(" / ") : p.label;
+      line(g, u, base, u, base + 8 * sign, c, 1.5);
+      line(g, u, base + 8 * sign, cx, base + 18 * sign, c, 1.5);
+      arrow(g, u, base + 3 * sign, 0, -3.7 * sign, c, 1.6);
+      g.textAlign = "center";
+      text(g, title, cx, cy, 11, "#40516b", gap - 4);
+      const e = plan.get(p.x, p.y);
+      if (e) boxes.push({ e, cx, cy, w: gap - 4 });
+    }
+  }
   for (const inlet of [true, false]) {
     const items = plan.ports
-      .filter((p) => (p.role === "input") === inlet && (!trace || trace === p.item))
+      .filter((p) => !vertical(p) && (p.role === "input" && p.edge !== "east") === inlet && matches(p))
       .sort((a, b) => a.y - b.y);
     const groups = [];
     for (const item of items) {
       const last = groups.at(-1);
-      if (last && last.item === item.item && last.end + 1 === item.y) {
+      if (last && last.item === item.item && last.label === item.label && last.end + 1 === item.y) {
         last.end = item.y;
         last.count++;
       } else groups.push({ ...item, end: item.y, count: 1 });
@@ -589,9 +717,17 @@ function annotatePorts(g, frame, plan, options) {
       line(g, edge, base, edge + 6 * sign, base, c, 1.5);
       line(g, edge + 6 * sign, base, edge + 18 * sign, mid, c, 1.5);
       line(g, edge + 18 * sign, mid, side, mid, c, 1.5);
-      arrow(g, inlet ? edge - 4 : side, mid === base || !inlet ? mid : base, 3.7, 0, c, 1.6);
+      const eastInput = p.edge === "east" && p.role === "input";
+      arrow(g, eastInput ? edge + 4 : inlet ? edge - 4 : side, inlet || eastInput ? base : mid, eastInput ? -3.7 : 3.7, 0, c, 1.6);
       g.textAlign = inlet ? "right" : "left";
-      text(g, title, side + 6 * sign, mid, 12, trace ? "#244ed0" : "#40516b", margin - 41);
+      if (p.lanes) {
+        const labels = p.label.split(" / ");
+        for (const [index, lane] of p.lanes.entries()) {
+          const title = (index ? "右 " : "左 ") + shortName(lane, labels[index]);
+          text(g, title, side + 6 * sign, mid + (index ? 7 : -7), 11,
+            trace === lane ? "#244ed0" : "#40516b", margin - 41);
+        }
+      } else text(g, title, side + 6 * sign, mid, 12, trace ? "#244ed0" : "#40516b", margin - 41);
       g.textAlign = "center";
       const e = plan.get(p.x, p.y);
       if (e) boxes.push({ e, cx: side + (sign * (margin - 30)) / 2, cy: mid, w: margin - 26 });
@@ -608,9 +744,10 @@ function viewBox(width, height, plan, zoom = 1, pan = [0, 0], exporting = false)
   const margin = width < 620 || !plan.ports.length ? 30 : clamp(width * 0.109, 108, 135);
   const padding = exporting ? 16 : width < 620 ? 14 : 26;
   const availableHeight = height - (exporting ? 32 : 150);
+  const [left, top, right, bottom] = plan.bounds;
   const scale = Math.min(
-    (width - padding * 2) / plan.width,
-    Math.max(exporting ? 1 : 54, availableHeight) / plan.height,
+    (width - padding * 2) / (right - left),
+    Math.max(exporting ? 1 : 54, availableHeight) / (bottom - top),
   );
   const z = Math.max(0.03, scale) * zoom;
   return {
@@ -618,8 +755,8 @@ function viewBox(width, height, plan, zoom = 1, pan = [0, 0], exporting = false)
     height,
     z,
     margin,
-    x: (width - plan.width * z) / 2 + pan[0],
-    y: (height - plan.height * z) / 2 + pan[1] + (exporting ? 0 : 5),
+    x: (width - (left + right) * z) / 2 + pan[0],
+    y: (height - (top + bottom) * z) / 2 + pan[1] + (exporting ? 0 : 5),
   };
 }
 
@@ -789,6 +926,165 @@ function drawSupply(g, plan, z, hot) {
   g.restore();
 }
 
+function drawProximity(g, plan, z, trace) {
+  g.save();
+  for (const [y, lo, hi] of plan.spacing?.gaps || []) {
+    rect(g, lo, y, hi - lo, 1, "#f498251f");
+  }
+  const area = plan.remote;
+  if (area?.[2] && area[3]) {
+    const [x, y, w, h] = area;
+    const left = plan.hull.reduce((v, row) => Math.min(v, row[1]), plan.width);
+    const top = plan.hull[0]?.[0] || 0;
+    const a = x + (plan.hull.length ? left : 0);
+    rect(g, a, y + top, w, h, "#d4572836");
+    g.strokeStyle = "#c65322";
+    g.lineWidth = 1.4 / z;
+    g.strokeRect(a, y + top, w, h);
+  }
+  for (const pair of [...(plan.pattern?.rows || []), ...(plan.pattern?.columns || [])]) {
+    const [a, b] = pair.map((i) => plan.units[i]?.mark);
+    if (a && b) line(g, a[0], a[1], b[0], b[1], "#20806e9e", 1.5 / z);
+  }
+  const far = plan.separations.find((s) => !trace || trace === s.key);
+  if (far?.distance > 0) {
+    const [x, y] = far.from.mark;
+    const [a, b] = far.to.mark;
+    g.setLineDash([5 / z, 4 / z]);
+    line(g, x, y, a, b, "#893fb9", 2 / z);
+    g.setLineDash([]);
+    for (const [cx, cy, w, h] of [far.from.mark, far.to.mark]) {
+      g.strokeStyle = "#893fb9";
+      g.lineWidth = 2 / z;
+      g.strokeRect(cx - w / 2, cy - h / 2, w, h);
+    }
+    const caption = far.label + " · " + far.distance + " 格";
+    const width = (caption.length * 11 + 12) / z;
+    rect(g, (x + a - width) / 2, (y + b) / 2 - 11 / z, width, 22 / z, "#61388e", 4 / z);
+    text(g, caption, (x + a) / 2, (y + b) / 2, 12 / z, "#fff", width - 8 / z);
+  }
+  g.restore();
+}
+
+// Vertical cuts split the union of equal-radius squares into strips.
+// Each tile has one fill even if several roboports cover it.
+export function coverageBands(plan, radius) {
+  const { width, height, roboports } = plan;
+  const edges = new Set([0, width]);
+  for (const { mark: [x] } of roboports) {
+    edges.add(Math.max(0, x - radius));
+    edges.add(Math.min(width, x + radius));
+  }
+  const cuts = [...edges].sort((a, b) => a - b);
+  const bands = [];
+  for (let i = 1; i < cuts.length; ++i) {
+    const left = cuts[i - 1], w = cuts[i] - left;
+    const centers = roboports.filter(({ mark: [x] }) => x - radius <= left && left < x + radius)
+      .map(({ mark: [, y] }) => y).sort((a, b) => a - b);
+    let top = 0;
+    for (const y of centers) {
+      const a = Math.max(0, y - radius), b = Math.min(height, y + radius);
+      if (top < a) bands.push([left, top, w, a - top, false]);
+      top = Math.max(top, a);
+      if (top < b) bands.push([left, top, w, b - top, true]);
+      top = Math.max(top, b);
+    }
+    if (top < height) bands.push([left, top, w, height - top, false]);
+  }
+  return bands;
+}
+
+// Keep every other footprint fixed. Ignoring power, heat and links gives
+// a superset of legal centers, so pairwise disjoint choices certify a lower
+// bound even when the remaining construction constraints are stricter.
+const coverCache = new WeakMap();
+export function coverageWitness(plan, radius) {
+  const { width: w, height: h, roboports } = plan;
+  if (!roboports?.length || ![25, 55].includes(radius) ||
+      roboports.some(({ mark }) => mark[2] !== 4 || mark[3] !== 4)) return null;
+  const cache = coverCache.get(plan) ?? new Map();
+  coverCache.set(plan, cache);
+  if (cache.has(radius)) return cache.get(radius);
+  if (coverageBands(plan, radius).some((band) => !band[4])) {
+    cache.set(radius, null);
+    return null;
+  }
+  const blocked = new Uint8Array(w * h);
+  for (const { mark: [x, y, a, b, , name] } of plan.units) {
+    if (name === "roboport") continue;
+    const left = x - a / 2, top = y - b / 2;
+    if (!Number.isInteger(left) || !Number.isInteger(top)) return null;
+    for (let j = top; j < top + b; j++) blocked.fill(1, j * w + left, j * w + left + a);
+  }
+  const stride = w + 1, prefix = new Int32Array(stride * (h + 1));
+  const heights = new Uint8Array(w);
+  let sites = 0;
+  for (let y = 0; y < h; ++y) {
+    let run = 0;
+    for (let x = 0; x < w; ++x) {
+      heights[x] = blocked[y * w + x] ? 0 : Math.min(4, heights[x] + 1);
+      run = heights[x] === 4 ? run + 1 : 0;
+      if (run >= 4) {
+        prefix[y * stride + x] = 1;
+        ++sites;
+      }
+    }
+  }
+  for (let y = 1; y <= h; ++y) for (let i = y * stride + 1; i < (y + 1) * stride; ++i)
+    prefix[i] += prefix[i - 1] + prefix[i - stride] - prefix[i - stride - 1];
+  const overlap = (x, y, u, v) => {
+    const l = Math.max(0, Math.max(x, u) + 1 - radius);
+    const r = Math.min(w, Math.min(x, u) + 1 + radius);
+    const t = Math.max(0, Math.max(y, v) + 1 - radius) * stride;
+    const b = Math.min(h, Math.min(y, v) + 1 + radius) * stride;
+    return l >= r || t >= b ? 0 : prefix[b + r] - prefix[t + r] - prefix[b + l] + prefix[t + l];
+  };
+  // Bucket by the number of alternatives. Each selected tile excludes
+  // precisely the later tiles that could share any station with it.
+  const buckets = [];
+  for (let x = 0; x < w; ++x) for (let y = 0; y < h; ++y) {
+    const count = overlap(x, y, x, y);
+    if (!count) return null;
+    (buckets[count] ??= []).push(y * w + x);
+  }
+  let best = [];
+  for (const reverse of [false, true]) {
+    const points = [];
+    for (const bucket of buckets) {
+      if (!bucket) continue;
+      if (reverse) bucket.reverse();
+      for (const id of bucket) {
+        const x = id % w, y = Math.floor(id / w);
+        if (points.every(([u, v]) => !overlap(x, y, u, v))) points.push([x, y]);
+      }
+    }
+    if (points.length > best.length) best = points;
+    if (best.length === roboports.length) break;
+  }
+  const result = { sites, points: best };
+  cache.set(radius, result);
+  return result;
+}
+
+function drawCoverage(g, plan, z, logistics, hot) {
+  const radius = logistics ? 25 : 55;
+  const color = logistics ? "#f2a63460" : "#42b98755";
+  for (const [x, y, w, h, covered] of coverageBands(plan, radius))
+    rect(g, x, y, w, h, covered ? color : "#ef53664a");
+  g.save();
+  g.beginPath();
+  g.rect(0, 0, plan.width, plan.height);
+  g.clip();
+  for (const e of plan.roboports) {
+    const [x, y] = e.mark;
+    const active = e === hot;
+    g.strokeStyle = active ? "#1b50d0" : logistics ? "#a55815a8" : "#177b59a8";
+    g.lineWidth = (active ? 2 : 1) / z;
+    g.strokeRect(x - radius, y - radius, 2 * radius, 2 * radius);
+  }
+  g.restore();
+}
+
 function paint(g, frame, plan, options, hot, overview) {
   const { z, x, y, width, height } = frame;
   const trace = options.trace;
@@ -803,6 +1099,13 @@ function paint(g, frame, plan, options, hot, overview) {
   g.translate(x, y);
   g.scale(z, z);
   g.lineJoin = "round";
+  for (const { x, y, tile } of plan.terrain) {
+    const lava = tile.startsWith("lava");
+    rect(g, x, y, 1, 1, lava ? "#ffd29b" : tile.includes("oil") ? "#d5bbdf" : "#c4e9fc");
+    if (z > 9) text(g, "≈", x + 0.5, y + 0.5, 0.74, lava ? "#bc5617" : "#307aa7", 0.8);
+  }
+  if (options.layer === "construction" || options.layer === "logistics")
+    drawCoverage(g, plan, z, options.layer === "logistics", hot);
   drawTracks(g, plan, z, options, active, overview);
   for (const e of plan.units) {
     const [a, b, w, h] = e.mark;
@@ -825,13 +1128,24 @@ function paint(g, frame, plan, options, hot, overview) {
       drawTunnel(g, link, z, Boolean(trace), overview, options.fluidColors);
     }
   }
-  if (!overview) {
-    groupedLabels(g, plan, z, options, active);
-    drawSockets(g, plan, z, options, active);
+  if (!overview) groupedLabels(g, plan, z, options, active);
+  drawSockets(g, plan, z, options, active, overview);
+  if (options.layer === "proximity") drawProximity(g, plan, z, trace);
+  if (options.coverageProof && ["construction", "logistics"].includes(options.layer)) {
+    const proof = coverageWitness(plan, options.layer === "logistics" ? 25 : 55);
+    for (const [x, y] of proof?.points || []) {
+      g.beginPath();
+      g.arc(x + 0.5, y + 0.5, clamp(4 / z, 0.34, 1.6), 0, 2 * Math.PI);
+      g.fillStyle = "#303d99";
+      g.fill();
+      g.lineWidth = 1.2 / z;
+      g.strokeStyle = "white";
+      g.stroke();
+    }
   }
   if (options.wires) drawWires(g, plan.wires, z);
   if (options.layer === "power" && plan.grid) drawSupply(g, plan, z, hot);
-  else showDrops(g, plan, z, active, hot);
+  else if (!overview) showDrops(g, plan, z, active, hot);
   if (options.hull) {
     g.save();
     g.lineCap = "round";
@@ -874,10 +1188,25 @@ function description(e, label) {
   const items = [];
   if (e.recipe) items.push(e.name);
   if (e.supply) items.push(...electricInfo(e));
+  if (e.node) {
+    const n = e.node;
+    if (n.details?.deposit) items.push("矿床 " + label(n.details.deposit));
+    if (n.details?.technology) items.push("研究 " + label(n.details.technology));
+    if (n.details?.tile) items.push("地块 " + label(n.details.tile));
+    const rate = (q) => Number(q.toFixed(4));
+    for (const [key, qty] of Object.entries(n.inputs_s)) {
+      items.push("消耗 " + label(key) + " " + rate(qty / n.count) + (key === "heat" ? " MW" : "/秒"));
+    }
+    for (const [key, qty] of Object.entries(n.outputs_s)) {
+      items.push("产出 " + label(key) + " " + rate(qty / n.count) + (["electricity", "heat"].includes(key) ? " MW" : "/秒"));
+    }
+    if (n.load_mw) items.push("用电上限 " + rate(n.load_mw / n.count) + " MW");
+  }
   if (e.drop) items.push("出货格 (" + e.drop.join(", ") + ")");
   if (e.lane) items.push("沿带前进方向的" + e.lane);
   if (e.mark[12]) items.push("已翻转");
   if (e.port) items.push(e.port.role === "input" ? "输入" : "输出");
+  if (e.port?.lanes) items.push("左道 " + label(e.port.lanes[0]), "右道 " + label(e.port.lanes[1]));
   if (e.port?.stack_limit) items.push("堆叠上限 " + e.port.stack_limit + " 层");
   if (!e.recipe && e.flow.length) items.push(e.flow.map(label).join("、"));
   items.push(w + " × " + h + " 格", "(" + x + ", " + y + ")");
@@ -1234,6 +1563,18 @@ export function makePreview(root, label) {
     root.querySelector("#layer-text").textContent = layers.selectedOptions[0].label;
     legend.replaceChildren();
     if (!plan) return;
+    options.coverageProof = false;
+    if (["construction", "logistics"].includes(options.layer)) {
+      const proof = coverageWitness(plan, options.layer === "logistics" ? 25 : 55);
+      if (proof) {
+        const mark = document.createElement("span");
+        mark.style.setProperty("--swatch", "#303d99");
+        mark.textContent = "至少 " + proof.points.length + " 座，已放 " + plan.roboports.length + " 座";
+        mark.title = "固定其余实体，图内共有 " + proof.sites + " 个空闲 4 × 4 站位。任一站位最多覆盖一个蓝点。";
+        legend.append(mark);
+        options.coverageProof = true;
+      }
+    }
     const kinds = new Set(plan.units.filter(layer[options.layer]).map((e) => e.group));
     for (const [family, [title, color]] of Object.entries(families)) {
       if (!kinds.has(family)) continue;

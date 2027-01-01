@@ -21,6 +21,7 @@ pub(crate) use alternatives::layout_candidates;
 mod balance;
 mod equipment;
 mod job;
+pub(crate) mod nodes;
 mod network;
 pub use network::{network, payload};
 mod report;
@@ -104,6 +105,10 @@ pub struct Plan {
     pub fluid_void_s: Rates,
     #[serde(skip)]
     pub(crate) melt_threshold: u8,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<nodes::Node>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power: Option<nodes::Power>,
     pub processes: Vec<Process>,
     pub objective: f64,
     pub levels: Map<u32>,
@@ -120,7 +125,13 @@ fn solve_at(job: &Job, site: &str, layout: bool) -> Answer<(Plan, f64)> {
     if !job.recycle_overflow {
         return Ok(first);
     }
-    alternatives::sortable(job, site, layout, first)
+    // Only production draws can demand an upstream recycling branch.
+    // Price disposal after those draws and the launch contract are fixed.
+    let (mut plan, cost) = alternatives::sortable(job, site, layout, first)?;
+    if let Some(residue) = crate::salvage::account_residue(job, &plan.recycle_s) {
+        plan.solver["recovery"] = residue;
+    }
+    Ok((plan, cost))
 }
 
 fn solve_scope(mut scope: Scope<'_>, site: &str, layout: bool) -> Answer<(Plan, f64)> {
@@ -261,6 +272,8 @@ fn solve_scope(mut scope: Scope<'_>, site: &str, layout: bool) -> Answer<(Plan, 
         melt_threshold: job.overflow_threshold(),
         inputs_s: floats(&ledger.inputs),
         processes,
+        nodes: ledger.nodes.items,
+        power: ledger.nodes.power,
         objective,
         levels: job.levels.clone(),
         solver: result.proof,

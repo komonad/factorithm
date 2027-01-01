@@ -1,11 +1,12 @@
 //! Repetition is measured on equipment footprints. A belt contributes to
 //! the comparison of a machine's interfaces, never as another repeated unit.
 use crate::board::{Board,Entity,P,BEACON};
-use crate::catalog::data;
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 
 mod contacts;
+mod cadence;
+pub(crate) use cadence::pad_pairs;
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +21,9 @@ struct Pattern {
     interfaces: Vec<(Pair,f64)>,
     footprint: usize,
     covered: usize,
+    comparable_area: usize,
+    axial_area: usize,
+    pitch_area: usize,
     registered: usize,
     comparable: usize,
     mirrors: crate::regularity::arms::Mirrors,
@@ -123,16 +127,27 @@ impl Pattern {
     fn read(b:&Board)->Self{
         let mut groups=BTreeMap::<(bool,P),Vec<(P,usize)>>::new();
         let mut result=Self::default();
-        let db=data();
         for (id,e) in b.entities.iter().enumerate(){
             if e.external() {continue;}
             let tower=e.name==BEACON;
-            if tower || db.machines.contains_key(&e.name) || !e.recipe.is_empty(){
+            if tower || e.production_site(){
                 groups.entry((tower,e.size)).or_default().push((center(e),id));
             }
         }
         for ((_,size),group) in &groups{
-            result.family(group,size.area() as usize);
+            let area=size.area() as usize;
+            result.family(group,area);
+            if group.len() >= 2 {
+                result.comparable_area += area * group.len();
+                let mut aligned=BTreeSet::new();
+                for transpose in [false,true]{
+                    for row in lines(group,transpose){
+                        aligned.extend(row.into_iter().map(|(_,id)|id));
+                    }
+                }
+                result.axial_area+=area*aligned.len();
+                if group.len()>=3 {result.pitch_area+=area*group.len();}
+            }
         }
         let repeated=result.rows.iter().flatten().copied().collect::<BTreeSet<_>>();
         // Count each footprint at most once even at row crossings.
@@ -167,6 +182,16 @@ impl Pattern {
         let count=arms.count.max(1)as f64;
         sum+=arms.covered as f64/count;
         terms+=arms.adjacent as f64/count;
+        // Two sites can establish an axis. A pitch needs a third site.
+        // Unrelated singleton footprints have no alignment opportunity.
+        let opportunity=self.comparable_area+self.pitch_area;
+        let misses=opportunity-self.axial_area-self.covered;
+        let matched=if opportunity==0 {1.} else {1.-misses as f64/opportunity as f64};
+        let fidelity=matched*sum/terms;
+        let loss=self.comparable_area as f64*(1.-fidelity.clamp(0.,1.));
+        m["pattern_opportunity"]=json!(self.comparable_area);
+        m["pattern_loss"]=json!((loss*100.).round()/100.);
+        m["axis_coverage"]=json!((self.comparable_area>0).then(||percent(self.axial_area as f64/self.comparable_area as f64)));
         m["mirrored_arms"]=json!(arms.covered);
         m["adjacent_arms"]=json!(arms.adjacent);
         m["arm_symmetry"]=json!(percent(arms.covered as f64/count));
@@ -177,8 +202,11 @@ impl Pattern {
     }
 }
 
-pub(super) fn measure(b:&Board,m:&mut Value){
-    Pattern::read(b).write(m);
+pub(crate) fn measure(b:&Board,m:&mut Value){
+    let pattern=Pattern::read(b);
+    pattern.write(m);
+    cadence::local(b, &pattern.rows, m);
+    cadence::measure(b, m);
 }
 
 pub(crate) fn annotate(b:&Board,layout:&mut Value){

@@ -241,6 +241,28 @@ pub(crate) fn check(b: &Board, limit: i32) -> Answer<()> {
     Ok(())
 }
 
+/// Independent pressure zones can meet along a production seam. Check
+/// the joined network, including underground mouths and shared boxes.
+pub(crate) fn check_assembly(b:&Board,limit:i32)->Answer<()> {
+    let graph=Graph::read(b)?;
+    let mut fluids=BTreeMap::new();
+    for (name,points) in &b.pipes {
+        for &p in points{
+            if fluids.insert(p,name).is_some_and(|old|old!=name){return Err(format!("流体管口重叠 {p:?}"))}
+        }
+    }
+    for points in graph.over(0){
+        if graph.bounds(&points).extent()>limit{return Err(format!("组合管网超出 {limit} 格范围"))}
+        let mut names=points.iter().filter_map(|p|fluids.get(p));
+        if let Some(first)=names.next(){
+            if let Some(other)=names.find(|&k|k!=first){
+                return Err(format!("相邻分区流体混接 {first} / {other}"))
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Supply {
     name: String,
     feeds: Points,

@@ -7,14 +7,25 @@ use crate::plan::{Answer, Job};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
-const BUILD: i32 = 55;
-const LINK: i32 = 50;
+pub(crate) const BUILD: i32 = 55;
+pub(crate) const LOGISTICS: i32 = 25;
+
+pub(crate) fn radius(job: &Job) -> i32 {
+    if job.constraints.get("max_logistics_missing").and_then(|v|v.as_f64()) == Some(0.) {
+        LOGISTICS
+    } else {
+        BUILD
+    }
+}
+
+mod consolidate;
+pub(crate) const LINK: i32 = 50;
 const SIDE: i32 = 4;
 
-fn slices(n: i32, coords: &[i32]) -> Vec<Vec<u64>> {
+fn slices(n: i32, coords: &[i32], radius: i32) -> Vec<Vec<u64>> {
     let mut cuts = BTreeSet::from([0]);
     for &x in coords {
-        for q in [x - BUILD, x + BUILD] {
+        for q in [x - radius, x + radius] {
             if (0..n).contains(&q) {
                 cuts.insert(q);
             }
@@ -24,7 +35,7 @@ fn slices(n: i32, coords: &[i32]) -> Vec<Vec<u64>> {
     for x in cuts {
         let mut m = vec![0; coords.len().div_ceil(64)];
         for (i, &q) in coords.iter().enumerate() {
-            if q - BUILD <= x && x < q + BUILD {
+            if q - radius <= x && x < q + radius {
                 m[i / 64] |= 1u64 << (i % 64);
             }
         }
@@ -35,6 +46,7 @@ fn slices(n: i32, coords: &[i32]) -> Vec<Vec<u64>> {
 
 struct Pads {
     size: P,
+    radius: i32,
     points: Vec<P>,
     costs: Vec<i32>,
     hits: Vec<Vec<usize>>,
@@ -43,10 +55,10 @@ struct Pads {
 }
 
 impl Pads {
-    fn new(size: P, points: Vec<P>, costs: Vec<i32>) -> Option<Self> {
+    fn new(size: P, points: Vec<P>, costs: Vec<i32>, radius: i32) -> Option<Self> {
         let (x, y): (Vec<_>, Vec<_>) = points.iter().map(|p| (p.0, p.1)).unzip();
-        let xs = slices(size.0, &x);
-        let ys = slices(size.1, &y);
+        let xs = slices(size.0, &x, radius);
+        let ys = slices(size.1, &y, radius);
         let mut masks = BTreeSet::new();
         for x in xs {
             for y in &ys {
@@ -89,6 +101,7 @@ impl Pads {
         }
         Some(Self {
             size,
+            radius,
             points,
             costs,
             hits,
@@ -197,7 +210,7 @@ impl Pads {
     fn solve(&self) -> Option<Vec<P>> {
         // A single pad with full reach can be lost when nearby start sites
         // are grouped. Among equal-cost pads, maximize edge clearance.
-        if self.size.0.max(self.size.1)<=2*BUILD {
+        if self.size.0.max(self.size.1)<=2*self.radius {
             let best=self.points.iter().enumerate()
                 .filter(|(i,_)|self.hits[*i].len()==self.demands.len())
                 .min_by_key(|&(i,p)|{
@@ -249,6 +262,7 @@ pub(crate) fn place(
     critical: &BTreeSet<P>,
     avoid: &BTreeSet<P>,
     movable: bool,
+    radius: i32,
 ) -> Answer<Vec<P>> {
     let footprints = anchors
         .iter()
@@ -327,11 +341,11 @@ pub(crate) fn place(
                     .filter(|(_, c)| **c == 100)
                     .map(|(p, _)| p)
                     .collect();
-                construction_sites(size, open)
-                    .or_else(|_| construction_sites(size, pts))
+                construction_sites(size, open, radius)
+                    .or_else(|_| construction_sites(size, pts, radius))
                     .ok()
             } else {
-                Pads::new(size, pts, prices).and_then(|p| p.solve())
+                Pads::new(size, pts, prices, radius).and_then(|p| p.solve())
             };
             let Some(ports) = result else { break };
             if movable
@@ -367,9 +381,72 @@ pub(crate) fn place(
     Err("没有可连通且覆盖全部建筑的机器人平台站址".into())
 }
 
+/// Keep the routed network immutable while testing smaller covers. A
+/// replacement occupies empty, powered land and cannot claim a wire endpoint.
+pub(crate) fn shrink(board: &Board, job: &Job) -> Option<Board> {
+    if !job.connected() || !board.heat_clearance.is_empty() {return None;}
+    let (lo, hi) = board.bounds();
+    let size = hi - lo;
+    let mut ports = Vec::new();
+    for (id, e) in board.entities.iter().enumerate().filter(|(_, e)| e.name == "roboport") {
+        if board.wires.iter().any(|&[a, _, b, _]| a == id+1 || b == id+1) {
+            return None;
+        }
+        ports.push(e.pos - lo);
+    }
+    if ports.len() < 2 {return None;}
+    let supplied = super::supplied_tiles(board, job).ok()?;
+    let mut free = board.clone();
+    free.remove_unwired(&ports.iter().map(|&p|p+lo).collect());
+    let mut legal = ports.iter().map(|&p| (p, 100)).collect::<BTreeMap<_,_>>();
+    for p in rect(P(3, 2), P(size.0 - 2, size.1 - 1)) {
+        let mut powered = false;
+        if square(p + lo, SIDE).all(|q| {
+            powered |= supplied.contains(&q);
+            !free.reserved.contains(&q) && free.get(q).is_none()
+        }) && powered {
+            legal.insert(p, 100);
+        }
+    }
+    let next = consolidate::reduce(size, radius(job), ports.clone(), &legal);
+    if next.len() >= ports.len() {return None;}
+    let mut b = board.clone();
+    let gone = ports.iter().filter(|p| !next.contains(p)).map(|&p| p + lo).collect();
+    b.remove_unwired(&gone);
+    for &p in &next {
+        if !ports.contains(&p) {
+            b.add("roboport", p + lo, N, serde_json::json!({})).ok()?;
+        }
+    }
+    if b.check_belt_spans().is_err(){
+        b.finish_spans().ok()?;
+        b.check_belt_spans().ok()?;
+    }
+    super::check_consumers(&b).ok()?;
+    Some(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn removing_a_port_releases_the_belt_below_it() -> Answer<()> {
+        let job=Job::parse(r#"{"per_min":{"iron-plate":1},"constraints":{"construction":"connected"}}"#)?;
+        let mut b=Board::default();
+        b.add("substation",P(12,6),N,serde_json::json!({}))?;
+        for x in [6,18]{
+            b.add("roboport",P(x,6),N,serde_json::json!({}))?;
+            b.underground(P(x-3,6),P(x+3,6),E,1)?;
+        }
+        b.check_belt_spans()?;
+        let compact=shrink(&b,&job).unwrap();
+        compact.check_belt_spans()?;
+        assert_eq!(compact.tunnels.len(),1);
+        assert_eq!(compact.entities.iter().filter(|e|e.name=="roboport").count(),1);
+        assert_eq!(compact.entities.iter().filter(|e|e.name.ends_with("transport-belt")).count(),7);
+        Ok(())
+    }
+
     #[test]
     fn a_cold_start_uses_only_heated_construction_pads() -> Answer<()> {
         let mut b = Board::default();
@@ -378,7 +455,7 @@ mod tests {
         b.add(HEAT, warm, N, serde_json::json!({}))?;
         b.heat_clearance.extend(warm.neighbors());
         let empty = BTreeSet::new();
-        let chosen = place(&mut b, size, &empty, &empty, &empty, true)?;
+        let chosen = place(&mut b, size, &empty, &empty, &empty, true, BUILD)?;
         assert_eq!(chosen.len(), 1);
         let port = b.get(chosen[0]).unwrap();
         assert!(port.contact().any(|q| q == warm));
@@ -391,19 +468,32 @@ mod tests {
     fn a_bridge_port_is_required_even_when_the_ends_cover_every_tile() {
         let size = P(154, 105);
         let sites = vec![P(30, 53), P(78, 53), P(127, 53)];
-        let network = Pads::new(size, sites.clone(), vec![100; 3]).unwrap();
+        let network = Pads::new(size, sites.clone(), vec![100; 3], BUILD).unwrap();
         let positions = network.solve().unwrap();
         assert_eq!(positions.len(), 3);
         assert!(rect(P(0, 0), size).all(|p| positions
             .iter()
             .any(|&q| (p - q + P(55, 55)).inside(P(110, 110)))));
-        let endpoints = Pads::new(size, vec![sites[0], sites[2]], vec![100; 2]).unwrap();
+        let endpoints = Pads::new(size, vec![sites[0], sites[2]], vec![100; 2], BUILD).unwrap();
         assert!(endpoints.solve().is_none());
     }
+    #[test]
+    fn logistics_coverage_uses_the_smaller_radius_at_every_boundary() {
+        let size = P(100, 50);
+        let sites = vec![P(25, 25), P(50, 25), P(75, 25)];
+        let solve = |radius| Pads::new(size, sites.clone(), vec![100; 3], radius).unwrap().solve().unwrap();
+        assert_eq!(solve(BUILD), [P(50, 25)]);
+        let chosen = solve(LOGISTICS);
+        assert_eq!(chosen.len(), 2);
+        assert!(rect(P(0, 0), size).all(|p| chosen.iter().any(|&q|
+            (p - q + P(25, 25)).inside(P(50, 50)))));
+        assert!(Pads::new(size, vec![P(25, 25), P(76, 25)], vec![1, 1], LOGISTICS).is_none());
+    }
+
     #[test]
     fn a_missing_strip_between_projection_boundaries_is_detected() {
         let size = P(113, 80);
         let sites = vec![P(1, 40), P(112, 40)];
-        assert!(Pads::new(size, sites, vec![1, 1]).is_none());
+        assert!(Pads::new(size, sites, vec![1, 1], BUILD).is_none());
     }
 }

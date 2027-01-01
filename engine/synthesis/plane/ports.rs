@@ -128,7 +128,7 @@ fn requests<'a>(plan: &Plan, a: &'a Allocation, policy: &Policy) -> Option<Vec<R
     let total = a.units[..a.outputs].iter().map(|u| u.rate).sum::<f64>();
     let half = data().belt_rate(&a.units[0].item) * 0.5;
     let mut remaining = total * 0.5;
-    let split = total / a.outputs as f64 * a.outputs.div_ceil(2) as f64 > half + EPS;
+    let split = a.outputs>0 && total / a.outputs as f64 * a.outputs.div_ceil(2) as f64 > half + EPS;
     for (owner, u) in a.units.iter().enumerate() {
         let size = data().machines[&plan.processes[u.step].machine].size_at(0);
         let side = size.0.max(size.1) as usize;

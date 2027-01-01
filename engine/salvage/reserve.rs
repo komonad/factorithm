@@ -1,6 +1,7 @@
 //! A finite recovery run can exhaust a rare ingredient while the expected
 //! material balance holds. Only charge an additional beacon to the feed if
 //! every new recipient processes that feed and has useful throughput left.
+mod shared;
 use super::production::Network;
 use crate::board::{square, Board, BEACON, P};
 use crate::plan::{Answer, Job, Plan, EPS};
@@ -121,6 +122,9 @@ pub(crate) fn catch_up(
         .unwrap_or_else(|| crate::towers::margin(job));
     if margin <= 0. || !job.beacons || !job.expected || !job.recycle_overflow {
         return Ok(0);
+    }
+    if job.floor.get("recovery_pack").is_some_and(|v|v==true) && !plan.nodes.is_empty() {
+        return shared::share(job,plan,result);
     }
     let net = Network::new(plan)?;
     let ops = net

@@ -86,6 +86,9 @@ pub(crate) struct Request {
     pub through: Vec<(usize,u8)>,
     pub merges: Vec<Merge>,
     pub hull: Vec<u8>,
+    pub cohesive: bool,
+    /// Half-open bounds of the equipment and the price of opening a tile.
+    pub outline: Option<([i32;4],i32)>,
 }
 
 fn heap<T>(v: &Vec<T>) -> usize {

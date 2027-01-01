@@ -3,7 +3,7 @@
 use crate::{board::Board, catalog::Rates};
 use serde_json::{json, Value};
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Dispatch {
     pub runs_s: f64,
     pub fresh_s: Rates,

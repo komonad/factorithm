@@ -76,7 +76,16 @@ impl Builder {
         }
     }
 
-    pub(super) fn external(&mut self, policy: &Policy) -> Answer<()> {
+    pub(super) fn external(&mut self, policy: &Policy,plan:&Plan) -> Answer<()> {
+        // Keep both lanes attached to the same contact until the manifold
+        // allocates its physical branches. A fork cannot take just one lane.
+        let paired=crate::placement::lanes::Pair::from_endpoints(
+            &self.g,plan,self.pending.values().flatten().copied(),None
+        );
+        self.g.external.extend(paired.keys().copied());
+        for endpoints in self.pending.values_mut() {
+            endpoints.retain(|p|!paired.contains_key(p));
+        }
         let mut requests = std::mem::take(&mut self.pending)
             .into_iter()
             .collect::<Vec<_>>();

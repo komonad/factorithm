@@ -45,6 +45,16 @@ impl Service {
         let mut total = vec![0.; work.len()];
         let mut minimum = vec![0.; work.len()];
         for (i, g) in work.iter().enumerate() {
+            if let Some((node,required))=g.node{
+                let p=g.positions[0];
+                let id=*b.occ.get(&p)?;
+                let hits=super::coverage_on(b,p,b.entities[id].size);
+                let machine=Machine{row:i,hits,rate:plan.nodes[node].profile.as_ref()?.capacity.clone()};
+                total[i]=machine.capacity(hits);
+                minimum[i]=total[i].min(required*(1.+margin));
+                if machines.insert(id,machine).is_some(){return None}
+                continue;
+            }
             let [(step, _)] = g.rates.as_slice() else {
                 continue;
             };
@@ -315,12 +325,13 @@ impl Window<'_> {
         {
             return false;
         }
-        let grid = &self.effects[&m.remove[0]].grids;
+        let Some(reference)=self.effects.get(&m.remove[0])else{return false};
+        let grid = &reference.grids;
         let mut affected = Sites::new();
         let mut change = BTreeMap::new();
         for (group, sign) in [(&m.remove, -1), (&m.add, 1)] {
             for &p in group {
-                let f = &self.effects[&p];
+                let Some(f)=self.effects.get(&p)else{return false};
                 if &f.grids != grid {
                     return false;
                 }
@@ -530,6 +541,7 @@ mod tests {
         };
         let row = super::super::allocation::Row {
             lines: vec![vec![0, 1], vec![2, 3]],
+            ceilings:vec![],
             branch: None,
         };
         service.pool(vec![row], 0.03);

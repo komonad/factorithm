@@ -130,6 +130,12 @@ pub(crate) fn summarize(
         "minimum_us":ticks.iter().copied().fold(f64::INFINITY,f64::min),"maximum_us":ticks.iter().copied().fold(0.,f64::max),
         "p95_us":median(column("wholeUpdate","p95_us")?),"entity_us":median(column("entityUpdate","mean_us")?),
         "transport_us":median(column("transportLinesUpdate","mean_us")?)});
+    result["tick_blocks_us"] = json!(ticks);
+    if ticks.len() > 1 && time > 0. {
+        let mean=ticks.iter().sum::<f64>() / ticks.len() as f64;
+        let variance=ticks.iter().map(|v| (v-mean).powi(2)).sum::<f64>() / (ticks.len()-1) as f64;
+        result["tick_cv"] = json!(variance.sqrt()/mean);
+    }
     if copies > 0 {
         result["gross_per_copy_us"] = json!(time / copies as f64);
         if !empty.is_empty() {
@@ -143,7 +149,10 @@ pub(crate) fn summarize(
         }
     }
     if profile {
-        for key in ["Inserter", "AssemblingMachine"] {
+        for key in ["Inserter", "AssemblingMachine", "Furnace", "Loader", "electricNetworkUpdate", "fluidFlowUpdate", "scriptUpdate"] {
+            if group.iter().any(|r| r["timing"][key].is_null()) {
+                continue;
+            }
             result[format!("{key}_us")] = json!(median(column(key, "mean_us")?));
         }
     }

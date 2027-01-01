@@ -1,0 +1,53 @@
+{
+  "surface": "fulgora",
+  "raw": [
+    "scrap",
+    "heavy-oil"
+  ],
+  "planner": "auto",
+  "objective": "inputs",
+  "levels": {
+    "asteroid": 10,
+    "low-density-structure": 10,
+    "plastic-bar": 10,
+    "processing-unit": 10,
+    "rocket-fuel": 10,
+    "rocket-part": 10,
+    "scrap-recycling": 10,
+    "steel-plate": 10
+  },
+  "expected": true,
+  "byproducts": true,
+  "recycle_overflow": true,
+  "constraints": {
+    "construction": "connected"
+  },
+  "surplus_strategy": "manufacture",
+  "seed": 0,
+  "attempts": 1,
+  "keep": 1,
+  "period": 1,
+  "warmup": 1800,
+  "seconds": 1200,
+  "sinks": [
+    {
+      "entity": "rocket-silo",
+      "productivity_modules": 4,
+      "cargo_per_min": {
+        "electromagnetic-science-pack": 14400
+      },
+      "quality": "legendary"
+    }
+  ],
+  "quality": {
+    "machines": "legendary",
+    "modules": "legendary",
+    "beacons": "legendary",
+    "heating_towers": "legendary",
+    "inserters": "legendary"
+  },
+  "power": {
+    "quality": "legendary",
+    "pole": "substation"
+  }
+}

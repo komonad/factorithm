@@ -201,7 +201,7 @@ fn secondary_recovery_gates_each_face_independently() {
                 let branch = production::Branch::size(op, load);
                 for sign in branch.orientations() {
                     let mut b = Board::default();
-                    array::process(&mut b, P(0, 0), op, k, branch, sign).unwrap();
+                    array::process(&mut b, P(0, 0), op, k, branch, sign, false).unwrap();
                     assert_bin_circuits(&b, op, branch.sides, branch.contacts, 1);
                 }
             }
@@ -460,4 +460,30 @@ fn capacity_owned_by_the_recovery_graph_does_not_create_manufacturing_loads() {
     machine.recipe = "scrap-recycling".into();
     b.cell.board.insert(machine).unwrap();
     assert!(b.cell.demands().is_empty());
+}
+
+#[test]
+fn recycling_faces_can_read_inventory_without_a_storage_relay() {
+    use crate::board::{Board,P};
+    let job=Job::parse(r#"{"surface":"fulgora","raw":["scrap"],"per_min":{"holmium-ore":240},
+        "recycle_overflow":true,"planner":"auto"}"#).unwrap();
+    let plan=solve(&job).unwrap();
+    let op=&plan.processes[0];
+    let mut b=Board::default();
+    stacks::extract(&mut b,P(0,0),op,"scrap",2,None).unwrap();
+    assert!(!b.entities.iter().any(|e|e.name=="steel-chest"));
+    let mut faces=0;
+    for e in b.entities.iter().filter(|e|e.name=="recycler") {
+        let receiver=b.get(e.recycler_drop()).unwrap();
+        assert!(receiver.stroke().is_some());
+        let db=crate::catalog::data();
+        let arms=crate::contacts::recycling::extractions(&b,e,&db.recipes[&e.recipe],None).unwrap();
+        assert_eq!(arms.len(),3);
+        assert_eq!(arms.iter().map(|a|a.products.len()).sum::<usize>(),op.outputs.len());
+        faces+=1;
+    }
+    assert_eq!(faces,2);
+    b.wires.retain(|w|w[1]!=2);
+    let e=b.entities.iter().find(|e|e.name=="recycler").unwrap();
+    assert!(!crate::contacts::recycling::fixed_contact(&b,e,b.get(e.recycler_drop()).unwrap()));
 }

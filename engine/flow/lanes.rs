@@ -9,14 +9,64 @@ fn pickup_skew(board: &Board, flow: &Flow) -> f64 {
     let pickup = |side: u8| {
         let d = (pin.d + side) % 4;
         [1, 2].into_iter().any(|reach| {
-            board.get(pin.p.step(d, reach)).is_some_and(|arm| {
-                arm.stroke().is_some_and(|s|s.pickup.tile==pin.p)
-            })
+            board
+                .get(pin.p.step(d, reach))
+                .is_some_and(|arm| arm.stroke().is_some_and(|s| s.pickup.tile == pin.p))
         })
     };
     let sign = i32::from(pickup(3)) - i32::from(pickup(1));
     let spare = (data().belt_rate(&flow.name) - flow.rate).max(0.);
     f64::from(sign) * flow.rate.min(spare)
+}
+
+/// A transverse join puts each supplier on a distinct lane. Follow its
+/// outlet to the pickup row to determine which supplier can be drained
+/// ahead of its assigned share. Bends preserve left and right.
+pub(super) fn excess(board: &Board, fixed: &[Link], draw: &Flow) -> Option<f64> {
+    let pin = draw.pin;
+    let tile = board.get(pin.p)?;
+    if !tile.name.ends_with("transport-belt") || pin.d % 2 == tile.d % 2 {
+        return None;
+    }
+    let other = fixed
+        .iter()
+        .find(|l| l.to.p == pin.p && l.to.d == pin.d ^ 2 && l.item == draw.name)?;
+    let link = fixed
+        .iter()
+        .find(|l| l.from.p == pin.p && l.from.d == tile.d && l.item == draw.name)?;
+    if (other.rate + draw.rate - link.rate).abs() > EPS {
+        return None;
+    }
+    let receiver = Flow {
+        name: draw.name.clone(),
+        pin: link.to,
+        rate: link.rate,
+    };
+    let delta = pickup_skew(board, &receiver);
+    if delta.abs() <= EPS {
+        return None;
+    }
+    let at_left = pin.d == (tile.d + 1) % 4;
+    let upper = (link.rate + if at_left { delta } else { -delta }) * 0.5;
+    Some((upper - draw.rate).max(0.))
+}
+
+/// The competing local line supplies half a fair merge while both
+/// inlets are active. Only the remainder competes at the upstream fork.
+pub(super) fn shared_draw(board: &Board, fixed: &[Link], draw: &Flow) -> Option<f64> {
+    let here = draw.pin.p;
+    let mixer = board.get(here)?;
+    if !mixer.name.ends_with("splitter")
+        || mixer.attrs.get("input_priority").is_some()
+        || mixer.attrs.get("filter").is_some()
+    {
+        return None;
+    }
+    let peer = fixed.iter().find(|link| {
+        link.item == draw.name && link.to.p != here && link.to.d == draw.pin.d
+            && board.occ.get(&link.to.p) == board.occ.get(&here)
+    })?;
+    Some(draw.rate.max((draw.rate + peer.rate) * 0.5))
 }
 
 struct Merge {

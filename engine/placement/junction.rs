@@ -124,12 +124,38 @@ impl Neighbors {
     }
 }
 
+/// For a boundary fork there is no fixed producer row. Within the
+/// interval between the two consumers all positions have equal total
+/// vertical wire length. Prefer an aligned end outside other intakes.
+fn approach(target:&mut [Pin],busy:&BTreeSet<P>,height:i32,phase:usize)->Option<i32>{
+    let [source,a,b]=target else{return None};
+    if source.p.0!=0 || a.p.1==b.p.1{return None}
+    let lo=a.p.1.min(b.p.1);
+    let hi=a.p.1.max(b.p.1);
+    let width=a.p.0.min(b.p.0).max(2);
+    let mut prices=vec![0;height as usize];
+    for &P(x,y) in busy{
+        if x>width{continue}
+        for row in (y-1).max(0)..=(y+1).min(height-1){
+            prices[row as usize]+=width-x+1;
+        }
+    }
+    let y=(lo.max(0)..=hi.min(height-1)).min_by_key(|&y|{
+        let turn=(y-lo).min(hi-y);
+        let tie=if phase%2==0 {y}else{-y};
+        (prices[y as usize]+turn,tie)
+    })?;
+    source.p.1=y;
+    Some(y)
+}
+
 struct Space<'a> {
     size: P,
     busy: &'a BTreeSet<P>,
     board: &'a Board,
     thermal: Clearance,
     escape: f64,
+    edge:bool,
 }
 
 impl Space<'_> {
@@ -168,7 +194,11 @@ impl Space<'_> {
                 axis[j] = v.d;
                 distance += estimate(here, end);
             }
-            if !self.free(contacts[j]) {
+            let at=contacts[j];
+            let entry=self.edge && at.0==1 && at.inside(self.size)
+                && !self.board.occ.contains_key(&at) && !self.board.reserved.contains(&at)
+                && !self.busy.contains(&at);
+            if !entry && !self.free(at) {
                 return None;
             }
         }
@@ -379,7 +409,14 @@ pub(super) fn place(
     for id in order {
         let block = &t.g.blocks[id];
         let fork = block.kind == "fork";
-        let targets = neighbors[id].targets(cells, offsets, &pending);
+        let mut targets = neighbors[id].targets(cells, offsets, &pending);
+        let entry=fork && neighbors[id].input.iter().all(Option::is_none)
+            && neighbors[id].output.iter().all(|dest|dest.is_some_and(|p|!pending[p.owner]));
+        if let Some(phase)=f.inlet_phase.filter(|_|entry) {
+            if let Some(y)=approach(&mut targets,&guard,size.1,phase){
+                offsets[id].1=y;
+            }
+        }
         let priority = block.details["provider"].as_u64();
         let patterns = &choices[if priority.is_some() {
             2
@@ -392,6 +429,7 @@ pub(super) fn place(
             board: b,
             thermal: Clearance::new(b, size, &guard),
             escape: f.escape,
+            edge: entry && f.inlet_phase.is_some(),
         };
         let ns = &neighbors[id];
         let fixed = ns
@@ -412,7 +450,7 @@ pub(super) fn place(
         if fork || priority.is_some() {
             let P(u, v) = shape.body[1];
             let mut attrs = json!({});
-            if let Some(first) = priority {
+            if let Some(first) = priority.filter(|_| block.details["alternate_inputs"] != true) {
                 attrs["input_priority"] = json!(input_side(shape, first as usize));
             }
             if let Some(filter) = block.details["filter"].as_str() {
@@ -470,4 +508,15 @@ fn rotated_mergers_reserve_the_unused_exit_and_keep_provider_order() {
             assert_eq!(input_side(&merger, i), if right { "left" } else { "right" });
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_boundary_fork_can_follow_a_free_consumer_row() {
+    let target=[Pin::new(P(0,10),E),Pin::new(P(10,2),E),Pin::new(P(5,18),E)];
+    let mut pins=target;
+    let busy=BTreeSet::from([P(3,2),P(4,10)]);
+    assert_eq!(approach(&mut pins,&busy,20,0),Some(18));
+    assert_eq!(pins[0],Pin::new(P(0,18),E));
+    assert_eq!(&pins[1..],&target[1..]);
 }

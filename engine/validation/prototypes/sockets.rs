@@ -56,11 +56,11 @@ fn tasks(rules: &Value) -> Result<Vec<Value>> {
     Ok(jobs)
 }
 
-fn same_probe(script: &Path, tasks: &Value) -> bool {
+pub(super) fn same_probe(script: &Path, tasks: &Value, control: &str) -> bool {
     let Ok(lua) = fs::read_to_string(script.join("control.lua")) else {
         return false;
     };
-    if lua.replace("\r\n", "\n").trim_end() != CONTROL.replace("\r\n", "\n").trim_end() {
+    if lua.replace("\r\n", "\n").trim_end() != control.replace("\r\n", "\n").trim_end() {
         return false;
     }
     let Ok(config) = fs::read_to_string(script.join("cases.lua")) else {
@@ -81,7 +81,7 @@ fn results(jobs: &Value, game: &str, refresh: bool) -> Result<(Value, bool)> {
     if !refresh && data.is_file() {
         let _lock = lab::lock(&root)?;
         let script = root.join("mods").join(format!("{}_0.1.0", lab::PROBE));
-        if same_probe(&script, jobs) && version(&root.join("benchmark.log"))? == game {
+        if same_probe(&script, jobs, CONTROL) && version(&root.join("benchmark.log"))? == game {
             return Ok((read(&data)?, true));
         }
     }

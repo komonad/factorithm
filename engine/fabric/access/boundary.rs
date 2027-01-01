@@ -290,7 +290,7 @@ fn build(
     }
     if powered
         && !b.entities.iter().any(|e| e.name == POWER)
-        && crate::power::external_source(&b).is_none()
+        && !b.generates_power() && crate::power::external_source(&b).is_none()
     {
         return None;
     }

@@ -93,6 +93,17 @@ pub fn survey_grid(request: &str) -> Answer<String> {
                     labelled.insert((origin+P(x.floor()as i32,y.floor()as i32),name),k);
                 }
             }
+            for row in req["recovery"]["manufacturing"].as_array().into_iter().flatten() {
+                let (Some(x),Some(y))=(row["x"].as_f64(),row["y"].as_f64()) else{continue};
+                let p=origin+P(x.floor()as i32,y.floor()as i32);
+                let id=*b.occ.get(&p).ok_or("余料处理设备位置无效")?;
+                let e=&mut b.entities[id];
+                if e.pos!=p || row["recipe"]!=e.recipe || row["machine"]!=e.name {
+                    return Err("余料处理设备与蓝图不符".into());
+                }
+                let stage=serde_json::from_value(row.clone()).map_err(|e|format!("余料处理参数无效 · {e}"))?;
+                e.recovery=Some(std::sync::Arc::new(crate::salvage::Role::Assembly(stage)));
+            }
             for e in &mut b.entities {
                 if !e.recipe.is_empty() || !(e.name=="recycler" ||
                     crate::catalog::data().machines.get(&e.name).is_some_and(|m|m.automatic)) {continue;}

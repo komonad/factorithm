@@ -61,6 +61,8 @@
   `floor.recovery_contacts` 设置二次回收与制造工序之间的接触方式。`belt` 使用传送带，`chute` 允许直接向生产设备送入原料，`pickup` 从回收机输出库存取料，`hybrid` 组合直送和机械臂分流。按配方检查所有产物是否有去路。覆盖出料口时，各直取臂负责的物品集合必须互斥且完整。
 
   复现跨排进料的候选时，`floor.recovery_columns` 记录每列对数 `pairs` 和塔数 `beacons`。`through_feeds` 允许原料带跨过混料收集带，`balance_feeds` 按入口可供量与出料负载分配速度插件。指定配方的插件配置保持不变。`output_arms` 让加长臂和集装臂分别投向远近两条带。`split_banks` 可用从零开始的列号选择其中几列，其余列自动出料。`common_output` 使全阵列共用一条收料带，配合 `dominant_output` 时单独收集平均产量最大的物品。
+
+  回收库存可设置 `floor.recovery_storage` 为 `silo` 或 `wagon`。静止货运车厢按产物过滤货格，允许多台回收机共用接料端。该选项用于指定回收单元的排布方式。
   开启 `trunks` 后，`separation` 中的 `collector` 表示在汇流带起点放置筛选分流器。它适用于多个混料带共用同一物料出口、各排均由多只机械臂取料、无计划余量且峰值之和不超过单车道容量的分拣口。中间各排仍用机械臂向地下带出口放料。实际余量受随机产出和成品背压影响，需单独验证交付和恢复。
 
   `floor.recovery_reserve` 是相对期望值的非负产能余量，例如 `0.03` 表示额外预留 3%。搜索可按计量时长与随机产物的方差估算余量。整数插件、进料带和臂速会限制实际可达到的处理能力。最终取货和积压情况需要在游戏中核对。
@@ -247,7 +249,7 @@
 | `max_depth` | 从输入到输出的横向本体长度上限 |
 | `max_area`、`max_aspect_ratio` | 本体包围盒面积上限、长边除以短边的上限 |
 | `minimum_input_belts` | 各种固体的输入带数量都等于物料平衡算出的下界 |
-| `construction` | `connected` 生成联网的机器人平台并覆盖全部建造区域。`perimeter` 只检查外缘平台能否覆盖内部。省略时不生成平台，也不约束覆盖范围 |
+| `construction` | `connected` 生成联网的机器人平台并覆盖全部建造区域。同时配置 `"max_logistics_missing": 0` 时按较小的物流范围布站。`perimeter` 只检查外缘平台能否覆盖内部。省略时不生成平台，也不约束覆盖范围 |
 | `heat_network` | 低温地表的供热管连通要求。`connected` 要求所有热源连通，`stackable` 还要求上、下边缘同列有热管，可等宽纵向拼接。省略时，自产燃料的工厂在可布线时合并热网。 |
 | `switches` | 是否允许尝试共享机器切换配方 |
 | `max_splitters`、`max_belt_entities` | 分流器数、带类实体数上限 |
@@ -324,6 +326,8 @@
 | 设备 | `machines`、`beacons`、`arms`、`entities` | 越少越好 |
 | 费用 | `cost`、`inputs`、`input_belts` | 越小越好 |
 | 排列 | `parallel_columns`、`beacon_stagger`、`double_beacon_span`、`diagonal_wires` | 越少越好 |
+| 内聚布局 | `cohesion_cost` | 越小越好，按格计价 |
+| 局部留空与失配 | `edge_recess_tiles`、`detached_site_tiles`、`row_mismatch_tiles` | 越小越好 |
 | 排布规律度 | `pattern_score` | 越高越好，0 到 100 分 |
 | 成排 | `alignment`、`row_score`、`beacon_run_score`、`machine_run_score`、`arm_run_score` | 越高越好 |
 | 共享 | `direct`、`shared_rows`、`beacon_joins` | 越多越好 |
@@ -332,6 +336,16 @@
 传送带总长 `belts`（`belt_tiles`）与管道总长 `pipes`（`pipe_tiles`）相加得到 `wiring`（`routing_tiles`）。两类线路都按实际经过的格数计量，包含地下段和两端，跨层交叉分别计数。共用段只计一次。分流器和泵各计两格，阀门计一格。永续接口和热管单独统计。
 
 [指标表](../engine/plan/job.rs) 同时定义可以加 `max_` 或 `min_` 前缀的硬约束。计时缺少匹配的重复试验时，不利用单轮耗时淘汰候选。性能测量见[验收与计时](measurement.md)。
+
+### 内聚布局
+
+`cohesion_cost` 在占地与物流合计 `compact` 上加收设备间空隙、最大连续间隙、未成组设备占地、接收排间隙、塔阵失配面积和以下三项。各项独立计价，数值之和可以超过主体面积。均衡目标也纳入这三项。单独优化面积时，占地较小的合格解优先。
+
+- `edge_recess_tiles` 衡量生产区边缘缺口。对生产设备外扩两格作为机械臂和物流操作空间，沿生产区四边寻找能贴边放入的空正方形。每边扣掉该侧通常的留边厚度（中位数），角落重叠时按并集计量。`edge_recess_by_side` 按上、右、下、左给出各边独立计数。
+- `detached_site_tiles` 统计最大相连生产组以外的生产设备占地。外扩后的操作空间相接即算同组。电杆、箱子和插件塔不连接生产组。
+- `row_mismatch_tiles` 统计同种重复工位周围无法按平移、交替重复或镜像匹配的塔、机械臂、管道和带段。共享设施按占地计一次。
+
+[轨道交付 54,000 冶金科技包](../examples/facilities/orbital-metallurgy-54000.json)以普通火箭发射井接收成品，设置 70 格接口上限，同时要求建造和物流全覆盖。井数、供料分段、冶炼排序和回收方向由搜索确定。验收可用 `--warmup 900 --seconds 1200 --period continuous`，查看 `construction.missing`、`construction.logistics_missing` 及轨道装载和接收计数。
 
 ### 排布规律度
 

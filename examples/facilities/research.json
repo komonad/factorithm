@@ -1,0 +1,25 @@
+{
+  "sinks": [
+    {
+      "entity": "lab",
+      "technology": "mining-productivity-1",
+      "per_min": 90
+    }
+  ],
+  "raw": [
+    "iron-plate",
+    "copper-plate"
+  ],
+  "levels": {
+    "research-speed": 2
+  },
+  "beacons": false,
+  "machine_modules": false,
+  "belts": {
+    "allowed": [
+      "basic",
+      "fast"
+    ]
+  },
+  "belt_stack_size": 1
+}

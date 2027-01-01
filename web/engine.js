@@ -111,7 +111,7 @@ export function initialize(index, notify) {
       downloaded = await inflateAsset(bundle.wasmGzip, bundle.wasmBytes);
     } else if (!bundle && !downloaded) {
       downloaded = await download(new URL("./fbg.wasm", import.meta.url), index.wasmBytes,
-        (state) => notify({ label: "下载生成器", ...state }));
+        (state) => notify({ label: "加载求解器", decoded: true, ...state }));
     }
     notify({ label: "启动计算线程" });
     const startup = new AbortController();

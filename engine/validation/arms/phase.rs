@@ -92,6 +92,7 @@ fn mount(
         let metrics = report::metrics(&b);
         let mut doc = report::Candidate {
             compaction_sites: None,
+            dispatch: None,
             b,
             metrics,
             trial: 0,

@@ -54,7 +54,7 @@ fn receive(b: &Board, p: P, d: u8) -> bool {
     })
 }
 
-pub(super) fn protected(b: &Board) -> BTreeSet<P> {
+pub(crate) fn protected(b: &Board) -> BTreeSet<P> {
     Contacts::new(b).fixed
 }
 

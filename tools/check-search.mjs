@@ -7,7 +7,7 @@ import { searchSession } from "../web/search.js";
 import { exampleDraft } from "../web/effort.js";
 
 if (!isMainThread) {
-  const api = new WebAssembly.Instance(workerData, {}).exports;
+  const api = new WebAssembly.Instance(workerData, { env: { fbg_event() {} } }).exports;
   parentPort.on("message", ([op, value]) => {
     if (value != null) {
       const input = Buffer.from(JSON.stringify(value));

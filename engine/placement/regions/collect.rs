@@ -109,7 +109,7 @@ impl Runs {
         Ok(Self { items, offsets })
     }
     pub fn room(&self) -> i32 {
-        4 + self.offsets.last().copied().unwrap_or(0)
+        self.offsets.last().map_or(0,|x|4+x)
     }
     pub fn build(
         &self,

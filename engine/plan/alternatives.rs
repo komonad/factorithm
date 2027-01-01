@@ -196,6 +196,7 @@ pub(crate) fn layout_candidates(job: &Job, limit: usize) -> Answer<Vec<Plan>> {
         }
     }
     let first = for_layout(job)?;
+    if !first.nodes.is_empty(){return Ok(vec![first])}
     if limit == 1 || job.equipment.is_empty() {
         return Ok(vec![first]);
     }

@@ -250,6 +250,35 @@ impl Front {
         }
     }
 
+    /// Keep a fixed transfer pitch while pairing lateral fluid sockets.
+    /// Mirroring across the row makes each gap serve a single fluid.
+    pub fn lateral(op: &Process, pitch: i32, count: usize) -> Option<Self> {
+        let size = data().machines[&op.machine].size;
+        let states = poses(op).ok()?;
+        let wet = |s: &&State| !s.ports.is_empty()
+            && s.ports.iter().all(|p| matches!(p.direction, E | W));
+        let (a, b) = states.iter().filter(wet).flat_map(|a| {
+            states.iter().filter(wet).map(move |b| (a,b))
+        }).filter_map(|(a,b)| {
+            let first = a.step(b,size);
+            let second = b.step(a,size);
+            if count > 1 && (first.pitch > pitch || second.pitch > pitch) {
+                return None;
+            }
+            Some((first.joins + second.joins, a.pose, b.pose))
+        }).min_by_key(|&(joins, a, b)| (Reverse(joins), a, b)).map(|(_,a,b)| (a,b))?;
+        Some(Self {
+            stations: (0..count).map(|j| (j as i32 * pitch, [a,b][j%2])).collect(),
+            crossings: Vec::new(),
+        })
+    }
+
+    pub fn separate_groups(&mut self, machines: usize, extra: i32) {
+        for (i, station) in self.stations.iter_mut().enumerate() {
+            station.0 += (i / machines) as i32 * extra;
+        }
+    }
+
     pub fn starts(&self) -> impl Iterator<Item = i32> + '_ {
         self.stations.iter().map(|s| s.0)
     }
@@ -456,6 +485,25 @@ mod tests {
         let mut others = board.entities;
         others[1].attrs["mirror"] = others[0].attrs["mirror"].clone();
         assert_eq!(circuits(&others).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn opposed_fluids_share_an_accessible_gap_at_fixed_pitch() {
+        let job = Job::parse(
+            &json!({
+                "per_min":{"electromagnetic-science-pack":1200}, "surface":"fulgora",
+                "raw":["accumulator","electrolyte","holmium-solution","supercapacitor"]
+            }).to_string()
+        ).unwrap();
+        let plan = plan::for_layout(&job).unwrap();
+        let op = &plan.processes[0];
+        let front = Front::lateral(op,5,4).unwrap();
+        assert_eq!(front.width(4), 19);
+        let mut board=Board::default();
+        front.install(&mut board,op,0,false).unwrap();
+        assert_eq!(board.faces.len(),8);
+        assert_eq!(board.pipes.values().map(Vec::len).sum::<usize>(),5);
+        assert!(Front::lateral(op,4,4).is_none());
     }
 
     #[test]

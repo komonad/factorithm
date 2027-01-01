@@ -124,7 +124,13 @@ impl Layout<'_> {
                 global.extend(rows);
             }
         }
-        Model::from_groups(b, clearances, self.size, links, self.plan, global)
+        let mut model = Model::from_groups(b, clearances, self.size, links, self.plan, global);
+        let coupled = self.job.allocation.get("regular").and_then(|v| v.as_bool())
+            .unwrap_or_else(|| self.job.design.get("shared_bank").is_some_and(|v| v == true));
+        if coupled && !model.sites.is_empty() {
+            model.pad_pairs = crate::report::pattern::pad_pairs(b, model.sites.iter().map(|s| s.pos));
+        }
+        model
     }
 
     fn propose(
@@ -241,6 +247,7 @@ impl Layout<'_> {
                 &candidate.critical,
                 &avoid,
                 true,
+                crate::power::ports::radius(self.job),
             )?;
             let actual = self.electrify(&mut trial, rows, costs, &candidate)?;
             if actual.valid() {
@@ -502,14 +509,15 @@ impl Layout<'_> {
             Some((b, self.links)),
         );
         let count = rows.len();
-        let first = self.route_rows(b, model, rows);
+        let mut seed=BTreeSet::new();
+        let first = self.route_rows(b, model, rows,&mut seed);
         if first.is_ok() || !pool {
             return first;
         }
         // Independent station targets give margin against uneven feeding.
         // Relax them only when the common outlet can carry the pooled rate.
         let model = self.model(b, self.links);
-        let pooled = solve::rows(
+        let mut pooled = solve::rows(
             &model,
             self.cells,
             self.offsets,
@@ -517,10 +525,13 @@ impl Layout<'_> {
             true,
             Some((b, self.links)),
         );
+        let before=pooled.len();
+        super::delivery::pool(&mut pooled,&model,self.cells,self.offsets,self.plan);
+        if pooled.len()==before{seed.clear();}
         if pooled.len() >= count {
             return first;
         }
-        self.route_rows(b, model, pooled)
+        self.route_rows(b, model, pooled,&mut seed)
     }
 
     fn preferences(&self, model: &Model) -> BTreeMap<P, f64> {
@@ -545,7 +556,10 @@ impl Layout<'_> {
         costs
     }
 
-    fn route_rows(&self, b: &mut Board, mut model: Model, rows: Vec<Row>) -> Answer<usize> {
+    // The probe and the committed route use the same service reservations
+    // and the same set of candidate tower pads.
+    fn prepare(&self,b:&Board,mut model:Model,rows:&[Row],seed:&mut BTreeSet<P>) ->
+        Answer<(Board,Model,Solution,BTreeMap<P,f64>)>{
         let cfg = &self.settings;
         let mut costs = self.preferences(&model);
         let none = Pads {
@@ -554,13 +568,16 @@ impl Layout<'_> {
         };
         let mut planned = solve::solve(
             &model,
-            &rows,
+            rows,
             &costs,
             &none,
             cfg.margin,
             0,
-            &BTreeSet::new(),
+            seed,
         );
+        // Independent chains give a useful starting point even when
+        // a single stage falls short of an equal share of the demand.
+        seed.clone_from(&planned.anchors);
         let mut base = b.clone();
         let sites = guard::protect(
             &mut base,
@@ -574,7 +591,7 @@ impl Layout<'_> {
             model = self.model(&base, self.links);
             planned = solve::solve(
                 &model,
-                &rows,
+                rows,
                 &costs,
                 &none,
                 cfg.margin,
@@ -586,7 +603,7 @@ impl Layout<'_> {
             let clearance = Clearance::salvage(&base, Some(self.links));
             if let Some(other) = self.reclaim(
                 &mut base,
-                &rows,
+                rows,
                 &costs,
                 &planned,
                 clearance,
@@ -621,13 +638,14 @@ impl Layout<'_> {
                 &planned.critical,
                 &BTreeSet::new(),
                 false,
+                crate::power::ports::radius(self.job),
             )
             .is_ok()
             {
                 trial.reserved = base.reserved.clone();
                 let next = self.model(&trial, self.links);
                 let plan =
-                    solve::solve(&next, &rows, &costs, &none, cfg.margin, 0, &planned.anchors);
+                    solve::solve(&next, rows, &costs, &none, cfg.margin, 0, &planned.anchors);
                 if plan.valid() {
                     base = trial;
                     model = next;
@@ -635,11 +653,11 @@ impl Layout<'_> {
                 }
             }
         }
-        planned = self.propose(&base, &model, &rows, &costs, planned);
+        planned = self.propose(&base, &model, rows, &costs, planned);
         if cfg.lines {
             if let Some(ordered) =
                 super::lines::forecast(&base, &model, &planned.anchors, self.job, self.plan)
-                    .and_then(|sites| solve::check_anchors(&model, &rows, &sites, cfg.margin))
+                    .and_then(|sites| solve::check_anchors(&model, rows, &sites, cfg.margin))
             {
                 for &p in &ordered.anchors {
                     let price = costs.entry(p).or_default();
@@ -648,6 +666,44 @@ impl Layout<'_> {
                 planned = ordered;
             }
         }
+        Ok((base,model,planned,costs))
+    }
+
+    /// Make the pads of a deficient service a placement constraint on the
+    /// next complete route. An endpoint of a frozen neighbouring path may
+    /// need to move before a local cut can be reconnected.
+    fn protect_rows(
+        &self,base:&Board,model:&Model,rows:&[Row],costs:&BTreeMap<P,f64>,
+        planned:&Solution,failed:&Solution,penalty:&BTreeMap<P,i32>,
+    )->Option<(Board,usize)>{
+        if !self.job.floor.get("recovery_pack").is_some_and(|v|v==true)
+            || self.settings.repairs==0 || failed.weak.is_empty()
+            || (failed.weak.len()>2 && failed.minimum<0.8){return None;}
+        let mut reserve=BTreeSet::new();
+        for s in &model.sites {
+            if planned.anchors.contains(&s.pos) &&
+              s.ids.iter().any(|&id|failed.weak.contains(&model.clients[id].group)){
+                reserve.extend(square(s.pos,3));
+            }
+        }
+        if reserve.is_empty(){return None;}
+        let mut draft=base.clone();
+        draft.reserved.extend(&reserve);
+        let seed=self.settings.seed.wrapping_add(self.settings.repairs as u32).wrapping_add(1);
+        let cost=fees(planned,costs,self.settings.price,false,penalty);
+        let rounds=fabric::negotiated(&mut draft,self.size,self.links,seed,&cost,self.job).ok()?;
+        draft.reserved.retain(|q|!reserve.contains(q) || base.reserved.contains(q));
+        let mut result=self.finish(&mut draft,rows,costs,planned).ok()?;
+        if !result.valid(){
+            let clearance=Clearance::new(&draft);
+            result=self.reclaim(&mut draft,rows,costs,&result,clearance,None).ok()??;
+        }
+        result.valid().then_some((draft,rounds))
+    }
+
+    fn route_rows(&self, b: &mut Board, model: Model, rows: Vec<Row>, seed:&mut BTreeSet<P>) -> Answer<usize> {
+        let cfg=&self.settings;
+        let (base,model,planned,costs)=self.prepare(b,model,&rows,seed)?;
         let mut penalty = BTreeMap::new();
         let mut rounds = 0;
         let mut last = String::new();
@@ -711,6 +767,10 @@ impl Layout<'_> {
                     *b = draft;
                     return Ok(rounds);
                 }
+                if let Some((repaired,extra))=self.protect_rows(&base,&model,&rows,&costs,&planned,&result,&penalty){
+                    *b=repaired;
+                    return Ok(rounds+extra);
+                }
                 break;
             }
         }
@@ -725,8 +785,7 @@ impl Layout<'_> {
         );
         for &k in &actual.weak {
             let group = &m.groups[k];
-            let (step, _) = group.rates[0];
-            let recipe = &self.plan.processes[step].recipe;
+            let recipe=group.name(self.plan);
             let mut available = 0.;
             for (j, c) in m.clients.iter().enumerate().filter(|(_, c)| c.group == k) {
                 let n = c.sites().filter(|p| actual.anchors.contains(p)).count() + m.fixed[j];
@@ -823,16 +882,27 @@ pub(crate) fn project(job:&Job, plan:&Plan, trial:usize, g:&crate::synthesis::Gr
     let cells = g.blocks.iter().map(|b| b.cell.clone()).collect::<Vec<_>>();
     let env = Layout { size:p.size, links:&p.links, job, plan, cells:&cells, offsets:&p.offsets, settings:Settings::new(job,trial) };
     let cfg=&env.settings;
-    let (model,plan)=env.preview(&p.b);
-    let costs=env.preferences(&model);
+    let staged;
+    let (board,model,plan,costs)=if job.floor.get("recovery_pack").is_some_and(|v|v==true) {
+        let model=env.model(&p.b,&p.links);
+        let pool=job.design.get("pool_capacity").and_then(|v|v.as_bool()).unwrap_or(true);
+        let rows=solve::rows(&model,&cells,&p.offsets,pool,false,Some((&p.b,&p.links)));
+        let (base,m,planned,costs)=env.prepare(&p.b,model,&rows,&mut BTreeSet::new())?;
+        staged=base;
+        (&staged,m,planned,costs)
+    } else {
+        let (model,plan)=env.preview(&p.b);
+        let costs=env.preferences(&model);
+        (&p.b,model,plan,costs)
+    };
     let prices=fees(&plan,&costs,cfg.price,false,&BTreeMap::new());
-    let routes=fabric::priced_probe(&p.b,p.size,&p.links,cfg.seed,job,&prices)?;
+    let routes=fabric::priced_probe(board,p.size,&p.links,cfg.seed,job,&prices)?;
     let lost=plan.anchors.iter().filter(|&&a|square(a,3).any(|q|routes.occupied.contains(&q))).copied().collect::<Vec<_>>();
     let initial=plan.minimum;
     let (model,solution)=if lost.is_empty(){
         (model,plan)
     } else {
-        let mut draft=p.b.clone();
+        let mut draft=board.clone();
         draft.reserved.extend(&routes.occupied);
         env.preview(&draft)
     };
@@ -905,8 +975,8 @@ pub(crate) fn quote(
         served[c.group].push(json!([c.pos.0, c.pos.1, n, c.limit]));
     }
     let groups=model.groups.iter().enumerate().map(|(i,g)|{
-        let (step,_)=g.rates[0];
-        json!({"owner":owners.get(&g.positions[0]),"recipe":plan.processes[step].recipe,"positions":served[i],"rate":totals[i],"need":model.demand[i],"weak":result.weak.contains(&i)})
+        let recipe=g.name(plan);
+        json!({"owner":owners.get(&g.positions[0]),"recipe":recipe,"positions":served[i],"rate":totals[i],"need":model.demand[i],"weak":result.weak.contains(&i)})
     }).collect::<Vec<_>>();
     let sites = model
         .sites

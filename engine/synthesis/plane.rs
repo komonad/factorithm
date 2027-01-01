@@ -6,6 +6,7 @@ use std::cmp::Reverse;
 use upstream::Allocation;
 
 pub(super) mod derive;
+pub(super) mod banks;
 mod ports;
 pub(super) use ports::terminals;
 mod pose;
@@ -96,6 +97,30 @@ fn machines(plan: &Plan, policy: &Policy, a: &Allocation, p: &pose::Pose) -> Opt
     Some(b)
 }
 
+/// A receiver owns the terminal contacts. Only the remaining ingredients
+/// participate in the belt assignment.
+pub(super) fn receiving(
+    plan:&Plan, policy:&Policy, allocation:&Allocation, centers:&[P],
+    finish:impl FnOnce(&mut Block)->Option<()>
+)->Option<Block>{
+    let pose=pose::fixed(plan,allocation,policy,centers)?;
+    let mut b=machines(plan,policy,allocation,&pose)?;
+    b.kind="node";
+    finish(&mut b)?;
+    Some(b)
+}
+
+pub(super) fn ingress(
+    mut b:Block,plan:&Plan,policy:&Policy,allocation:&Allocation,centers:&[P],phase:usize,
+)->Option<Block>{
+    let pose=pose::Pose{centers:centers.to_vec(),transfers:vec![]};
+    ports::fluids(&mut b.cell.board,plan,allocation,&pose,phase)?;
+    let mut work=allocation.clone();
+    work.outputs=0;
+    let runs=ports::place(&mut b,plan,policy,&work,&pose,phase)?;
+    route::connect(b,plan,runs,phase,2.*policy.lane).map(|pair|pair.0)
+}
+
 fn construct(
     plan: &Plan,
     policy: &Policy,
@@ -153,6 +178,10 @@ fn score(
         .filter(|e| e.name.ends_with("inserter"))
         .count();
     let towers = b.details["towers"].as_u64().unwrap_or(0) as usize;
+    if policy.objective == "ups" {
+        return (Reverse(b.details["depth"].as_u64().unwrap_or(0)), false,
+            crate::report::update_work(&c.board), c.inputs.len(), arms, area);
+    }
     if policy.island_depth>0 {
         let (lo,hi)=c.board.bounds();
         let hull=crate::report::hull::area(&c.board,lo,hi) as usize;

@@ -539,3 +539,39 @@ fn surface_pipes_cannot_bridge_domains_or_cross_a_valve() -> Answer<()> {
     assert_eq!(expose(&mut b,&job),0);
     Ok(())
 }
+
+#[test]
+fn clearing_a_fluid_leaf_reopens_its_belt_atomically() -> Answer<()> {
+    let mut b = line()?;
+    b.pipe(P(6, 3), "water")?;
+    b.pipe(P(6, 4), "water")?;
+    b.underground(P(4, 4), P(8, 4), E, 1)?;
+    for p in [P(4, 4), P(8, 4)] {
+        b.tag(p, "iron-plate");
+    }
+    let (next, n) = resolved(&b).unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(b.get(P(6, 4)).unwrap().name, "pipe");
+    for x in 4..=8 {
+        let tile = next.get(P(x, 4)).unwrap();
+        assert_eq!((tile.name.as_str(), tile.d), (TURBO, E));
+        assert_eq!(tile.cargo, ["iron-plate"]);
+    }
+    assert!(next.get(P(6, 3)).is_none());
+    assert!(!next.terminals["water"].contains(&P(6, 4)));
+    assert!(resolved(&next).is_none());
+    next.check_belt_spans()
+}
+
+#[test]
+fn deleting_a_crossed_pipe_preserves_an_active_lane_filter() -> Answer<()> {
+    let mut b = line()?;
+    b.pipe(P(6, 3), "water")?;
+    b.underground(P(4, 3), P(8, 3), E, 1)?;
+    b.belt(P(4, 4), N)?;
+    let (next, n) = resolved(&b).unwrap();
+    assert_eq!(n, 1);
+    assert!(next.get(P(6, 3)).is_none());
+    assert!(next.tunnels.iter().any(|t| t.layer == 1 && next.filters_lanes(t)));
+    next.check_belt_spans()
+}

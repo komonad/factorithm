@@ -1,0 +1,55 @@
+{
+  "surface": "vulcanus",
+  "raw": [
+    "coal",
+    "calcite",
+    "lava",
+    "sulfuric-acid",
+    "tungsten-ore"
+  ],
+  "seed": 5,
+  "power": {
+    "quality": "legendary",
+    "pole": "medium-electric-pole"
+  },
+  "utilization": 0.9,
+  "objective": "area",
+  "constraints": {
+    "construction": "connected",
+    "minimum_input_belts": true,
+    "max_interface_width": 46
+  },
+  "attempts": 1,
+  "keep": 1,
+  "period": 1,
+  "warmup": 1800,
+  "seconds": 1200,
+  "sinks": [
+    {
+      "entity": "rocket-silo",
+      "productivity_modules": 4,
+      "cargo_per_min": {
+        "metallurgic-science-pack": 14400
+      },
+      "quality": "legendary"
+    }
+  ],
+  "towers": 9,
+  "quality": {
+    "machines": "legendary",
+    "modules": "legendary",
+    "beacons": "legendary",
+    "heating_towers": "legendary",
+    "inserters": "legendary"
+  },
+  "levels": {
+    "asteroid": 10,
+    "low-density-structure": 10,
+    "plastic-bar": 10,
+    "processing-unit": 10,
+    "rocket-fuel": 10,
+    "rocket-part": 10,
+    "scrap-recycling": 10,
+    "steel-plate": 10
+  }
+}

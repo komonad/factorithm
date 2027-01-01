@@ -1,4 +1,5 @@
 import { $, button, displayRate, element, plannedMachines, quantity, showDialog, worlds } from "./controls.js";
+import { facilityLines, facilitySummary } from "./facilities.js";
 import { networkEditor } from "./network.js";
 
 const defaults = {
@@ -45,12 +46,10 @@ function updatePlannerFields() {
 }
 
 function fillSingle(cfg, label) {
-  $("single-goals").textContent =
-    worlds[cfg.surface] +
-    " · 每分钟 " +
-    Object.entries(cfg.per_min)
-      .map(([k, n]) => label(k) + " × " + displayRate(quantity(n)))
-      .join("、");
+  const goods = Object.entries(cfg.per_min)
+    .map(([k, n]) => label(k) + " × " + displayRate(quantity(n))).join("、");
+  $("single-goals").textContent = [worlds[cfg.surface], goods && "每分钟 " + goods,
+    ...facilitySummary(cfg, label)].filter(Boolean).join(" · ");
   for (const [k, d] of Object.entries(defaults)) {
     const value = cfg[k] ?? d;
     if (typeof d === "boolean") {
@@ -173,6 +172,9 @@ function renderSingle(block, plan, label) {
         (lower_bound ? " · 面积下界 " + lower_bound.area + " 格" : ""),
     ),
   );
+  for (const line of facilityLines(s, label)) block.append(element("p", "plan-note", line));
+  const shipments = Object.entries(s.orbital_exports_s || {}).map(([k, rate]) => [label(k), displayRate(rate * 60)]);
+  if (shipments.length) block.append(table(["轨道货物", "计划每分钟交付"], shipments));
   for (const [recipe, inputs] of Object.entries(s.startup_blocked || {})) {
     const items = Object.entries(inputs).map(([k, v]) => label(k) + " × " + displayRate(v));
     block.append(element("p", "plan-note", label(recipe) + " · 每台设备启动还需 " + items.join("、")));
@@ -193,7 +195,7 @@ function renderSingle(block, plan, label) {
     displayRate(op.crafts_s),
     counts?.[key] ?? op.minimum_machines,
   ]);
-  block.append(table(["配方", "设备", "产能 / 速度插件", "合成 / 秒", "台数"], operations));
+  if (operations.length) block.append(table(["配方", "设备", "产能 / 速度插件", "合成 / 秒", "台数"], operations));
   for (const line of surplusLines(plan, label)) block.append(element("p", "plan-note", line));
   const recovery = plan.recovery;
   if (recovery?.unavailable) {

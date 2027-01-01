@@ -2,6 +2,47 @@
 //! Move only runs between fixed contacts, leaving live poles and meters in place.
 use super::*;
 
+/// Resolve the last pipe branches after service placement has settled.
+/// Receiver capacity, lane access and coverage belong to the final surface.
+pub(super) fn finish_pipes(job: &Job, plan: &Plan, result: &mut Candidate) {
+    if data().heating.contains(&plan.surface) || result.b.pipes.is_empty() {
+        return;
+    }
+    let Some((mut b, count)) = crate::normalize::pipes::resolved(&result.b) else { return; };
+    if data().lightning.contains_key(&plan.surface) {
+        let size = b.bounds().1;
+        if power::extend_lightning(&mut b, size, job, &plan.surface).is_err() {
+            return;
+        }
+    }
+    let mut next = Candidate { b, ..result.clone() };
+    let mut physical = report::estimate(&next.b, job, plan, &result.heating);
+    let (Some(row), Some(values)) = (next.metrics.as_object_mut(), physical.as_object_mut()) else { return; };
+    row.append(values);
+    if next.metrics.get("connected_supply").is_some() {
+        let Some(bound) = crate::placement::adaptive::supply::coverage(&next.b, plan) else { return; };
+        if bound + crate::plan::EPS < result.metrics["connected_supply"].as_f64().unwrap_or(0.).min(1.) {
+            return;
+        }
+        next.metrics["connected_supply"] = json!(bound);
+    }
+    if next.metrics["construction_missing"].as_i64() > result.metrics["construction_missing"].as_i64()
+        || next.metrics["routing_tiles"].as_i64() > result.metrics["routing_tiles"].as_i64()
+        || next.check_step(result, job, plan).is_err()
+    {
+        return;
+    }
+    if next.metrics["post_optimization"].is_object() {
+        let final_size = crate::placement::envelope::summary(&next.metrics);
+        let post = &mut next.metrics["post_optimization"];
+        if let Some(steps) = post["steps"].as_array_mut() {
+            steps.push(json!({"trimmed_pipes": count, "size":final_size}));
+        }
+        post["after"] = final_size;
+    }
+    *result = next;
+}
+
 fn eligible(before: &Value, after: &Value) -> bool {
     [
         "area",
@@ -130,7 +171,7 @@ fn evaluate(
     {
         return None;
     }
-    next.check(job, plan).ok()?;
+    next.check_step(result, job, plan).ok()?;
     Some(next)
 }
 
@@ -151,7 +192,7 @@ pub(super) fn delay_merges(result: &mut Candidate, job: &Job, plan: &Plan) {
         {
             row.append(values);
         }
-        if next.check(job, plan).is_ok()
+        if next.check_step(result, job, plan).is_ok()
             && select_metrics(job, &[&result.metrics, &next.metrics])
                 .ok()
                 .flatten()
@@ -194,7 +235,7 @@ pub(super) fn shorten(result: &mut Candidate, job: &Job, plan: &Plan) {
         {
             row.append(values);
         }
-        if next.check(job, plan).is_err() {
+        if next.check_step(result, job, plan).is_err() {
             return;
         }
         if !job.optimize.is_empty()
@@ -293,7 +334,7 @@ pub(super) fn bypass(result: &mut Candidate, job: &Job, plan: &Plan) {
             row.append(values);
         }
         if !eligible(&result.metrics, &next.metrics)
-            || next.check(job, plan).is_err()
+            || next.check_step(result, job, plan).is_err()
             || select_metrics(job, &[&result.metrics, &next.metrics]) != Ok(Some(1))
         {
             continue;

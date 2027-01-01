@@ -64,6 +64,11 @@ fn bounds(b: &Board, plan: &Plan, graph: &[Vec<usize>], upstream: bool, streams:
         }
     }
     for (i, e) in b.entities.iter().enumerate() {
+        if !upstream {
+            if let Some(target)=e.ejection().and_then(|p|b.occ.get(&p.tile)).filter(|&&t|conveyor(&b.entities[t])) {
+                starts.entry(i).or_default().push(*target);
+            }
+        }
         if e.name == LOAD && (e.attrs["type"] == "input") == upstream {
             starts.insert(i, vec![i]);
         }
@@ -78,6 +83,14 @@ fn bounds(b: &Board, plan: &Plan, graph: &[Vec<usize>], upstream: bool, streams:
             for (name, &amount) in loads {
                 if !crate::catalog::data().is_fluid(name) {
                     rates.push((name.as_str(), amount * op.capacity(towers)));
+                }
+            }
+        } else if let Some(node)=machine.attrs["tags"]["factorithm_node"].as_str()
+            .and_then(|id|plan.nodes.iter().find(|n|n.id==id)) {
+            let loads=if upstream{&node.inputs_s}else{&node.outputs_s};
+            for (k,&rate) in loads{
+                if !crate::catalog::data().is_fluid(k) && !crate::plan::nodes::utility(k) {
+                    rates.push((k.as_str(),rate*node.capacity_s/node.rate_s));
                 }
             }
         } else if machine.name == LOAD && upstream {

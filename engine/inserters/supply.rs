@@ -109,6 +109,14 @@ fn install<R>(plan: &Plan, lean: bool, f: impl FnOnce() -> Answer<R>) -> Answer<
     for k in plan.outputs_s.keys() {
         active.interfaces.insert(k.clone(), plan.belts.output);
     }
+    scoped(active, f)
+}
+
+pub(crate) fn with_tiers<R>(tiers:Tiers,f:impl FnOnce()->R)->R{
+    scoped(Supply{tiers,..Supply::default()},f)
+}
+
+fn scoped<R>(active:Supply,f:impl FnOnce()->R)->R{
     struct Restore(Supply);
     impl Drop for Restore {
         fn drop(&mut self) {

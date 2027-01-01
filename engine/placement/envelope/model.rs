@@ -8,6 +8,7 @@ struct Model<'a> {
     radius:i32,
     pins:&'a Contacts,
     mobile:bool,
+    wire:i64,
     g:Cut,
 }
 
@@ -17,7 +18,7 @@ impl Model<'_> {
         if a!=b && room<2*self.radius { self.g.separate(a,b,room); }
     }
 
-    fn order(&mut self) {
+    fn order(&mut self, rim:bool) {
         let axis=self.axis;
         let mut rows=BTreeMap::<i32,Vec<(i32,usize)>>::new();
         for (&p,&i) in &self.b.occ {
@@ -25,6 +26,29 @@ impl Model<'_> {
         }
         for row in rows.values_mut() {
             row.sort_unstable();
+            if rim {
+                // One marginal cost per exposed cross section, even when
+                // the outside trunk has several parallel surface tracks.
+                let route=|i:usize| {
+                    let e=&self.b.entities[i];
+                    !e.external() && (contacts::carrier(e)
+                        || matches!(e.name.as_str(),"pipe"|"pipe-to-ground"))
+                };
+                for reverse in [false,true] {
+                    for n in 1..row.len() {
+                        let at=if reverse {row.len()-n} else {n-1};
+                        let next=if reverse {at-1} else {at+1};
+                        let (x,i)=row[at];
+                        let (y,j)=row[next];
+                        if !route(i) {break;}
+                        if (y-x).abs()<=1 && route(j){continue;}
+                        let weight=if reverse {-WIRE/2} else {WIRE/2};
+                        self.g.price(self.pins.groups[i],-weight);
+                        self.g.price(self.pins.groups[j],weight);
+                        break;
+                    }
+                }
+            }
             for window in row.windows(2) {
                 let ((x,i),(y,j))=(window[0],window[1]);
                 if i==j {continue}
@@ -34,8 +58,8 @@ impl Model<'_> {
                 if removable || can_grow {
                     self.separate(i,j,i32::from(removable));
                     if !can_grow { self.separate(j,i,0); }
-                    self.g.price(self.pins.groups[i],-WIRE);
-                    self.g.price(self.pins.groups[j],WIRE);
+                    self.g.price(self.pins.groups[i],-self.wire);
+                    self.g.price(self.pins.groups[j],self.wire);
                 } else {
                     self.separate(i,j,free);
                 }
@@ -63,8 +87,8 @@ impl Model<'_> {
                     (reach-span).max(0)
                 } else {0};
                 self.separate(z,a,spare);
-                self.g.price(self.pins.groups[a],-WIRE);
-                self.g.price(self.pins.groups[z],WIRE);
+                self.g.price(self.pins.groups[a],-self.wire);
+                self.g.price(self.pins.groups[z],self.wire);
                 continue
             }
             let mut support=None;
@@ -89,7 +113,11 @@ impl Model<'_> {
                 }
             }
             if t.layer!=3 {
-                let (_,k,left,right)=support?;
+                let Some((_,k,left,right))=support else {
+                    if !b.filters_lanes(t){return None}
+                    self.g.restrict(self.pins.groups[a],0,0);
+                    continue
+                };
                 self.separate(k,a,left);
                 self.separate(a,k,right);
             }
@@ -206,13 +234,22 @@ pub(super) fn translate(job:&Job,b:&Board,axis:Axis,radius:i32,mobile:bool) -> O
 }
 
 pub(super) fn change(job:&Job,b:&Board,axis:Axis,radius:i32,mobile:bool,tracks:bool) -> Option<Board> {
-    let pins=if tracks {Contacts::build(b,axis,radius,true,true)?}
+    displace(job,b,axis,radius,mobile,tracks,false)
+}
+
+pub(super) fn release(job:&Job,b:&Board,axis:Axis,radius:i32) -> Option<Board> {
+    displace(job,b,axis,radius,true,true,true)
+}
+
+fn displace(job:&Job,b:&Board,axis:Axis,radius:i32,mobile:bool,tracks:bool,elastic:bool) -> Option<Board> {
+    let pins=if elastic {Contacts::components(b,axis,radius,true,true,true)?}
+        else if tracks {Contacts::build(b,axis,radius,true,true)?}
         else if mobile {Contacts::with_inventory_slack(b,axis,radius,true)?}
         else {Contacts::read(b,axis,radius)?};
     let profile=Profile::new(b,axis,&pins.groups);
     let mut g=Cut::new(pins.count+profile.variables(),radius);
     for i in 0..pins.count {g.net(&[(Some(i),0),(None,0)],1);}
-    let density = job.objective == "non_routing_occupancy"
+    let density = elastic || job.objective == "non_routing_occupancy"
         || job.constraints.contains_key("min_non_routing_occupancy")
         || mobile && job.objective == "area" && job.optimize.is_empty();
     let bounds=profile.constrain(&mut g,pins.count,radius,density,1<<16)?;
@@ -236,13 +273,18 @@ pub(super) fn change(job:&Job,b:&Board,axis:Axis,radius:i32,mobile:bool,tracks:b
             }
         }
     }
-    let mut model=Model{b,axis,pins:&pins,radius,g,mobile};
-    model.order();
+    let mut model=Model{b,axis,pins:&pins,radius,g,mobile,wire:WIRE};
+    model.order(mobile && (job.objective=="cohesion_cost" ||
+        job.floor.get("recovery_pack").is_some_and(|v|v==true)));
     model.bores()?;
     model.services(job)?;
     model.alignment();
     if tracks {model.faces();}
     let solution=model.g.solve()?;
+    apply(b,axis,pins,solution)
+}
+
+fn apply(b:&Board,axis:Axis,pins:Contacts,solution:Vec<i32>)->Option<Board>{
     let delta=pins.groups.iter().map(|&group| axis.delta(solution[group])).collect::<Vec<_>>();
     if delta.iter().all(|&d|d==P(0,0)) { return None }
     let mut removed=BTreeSet::new();
@@ -252,4 +294,116 @@ pub(super) fn change(job:&Job,b:&Board,axis:Axis,radius:i32,mobile:bool,tracks:b
         }
     }
     super::rebuild::translate(b,&delta,&removed,&pins.extend)
+}
+
+/// Minimize the bounding interval of a routed board while holding all
+/// inventories and their services fixed. The secondary objective moves
+/// as few tiles as possible, independent of the number of undergrounds.
+pub(super) fn contract_tracks(b:&Board,axis:Axis)->Option<Board>{
+    let (lo,hi)=b.bounds();
+    let (start,end)=(axis.along(lo),axis.along(hi)-1);
+    let limits=|e:&Entity|{
+        let width=axis.along(e.size);
+        let left=axis.along(e.pos)-width/2;
+        (left,left+width-1)
+    };
+    let mobile=|e:&Entity|BeltTier::by_name(&e.name).is_some() &&
+        e.attrs.get("control_behavior").is_none();
+    let mut fixed=(end,start);
+    for e in b.entities.iter().filter(|e|!mobile(e)){
+        let (l,r)=limits(e);
+        fixed=(fixed.0.min(l),fixed.1.max(r));
+    }
+    let radius=(fixed.0-start).max(end-fixed.1).min(8);
+    if radius<=0 || fixed.0>fixed.1{return None}
+    let pins=Contacts::read(b,axis,radius)?;
+    let (a,z)=(pins.count,pins.count+1);
+    let mut g=Cut::new(pins.count+2,radius);
+    g.restrict(a,0,radius.min(fixed.0-start));
+    g.restrict(z,-radius.min(end-fixed.1),0);
+    let price=1+i64::from(radius)*b.entities.len()as i64;
+    g.price(a,-price);
+    g.price(z,price);
+    for (i,e) in b.entities.iter().enumerate(){
+        let id=pins.groups[i];
+        if !mobile(e){g.restrict(id,0,0);continue}
+        let (left,right)=limits(e);
+        g.separate(a,id,left-start);
+        g.separate(id,z,end-right);
+        g.net(&[(Some(id),0),(None,0)],1);
+    }
+    let mut model=Model{b,axis,pins:&pins,radius,g,mobile:false,wire:0};
+    model.order(false);
+    model.bores()?;
+    let solution=model.g.solve()?;
+    if solution[a]==solution[z]{return None}
+    apply(b,axis,pins,solution)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pipe_seams_preserve_tees_and_indices_on_both_axes() {
+        let mut b=Board::default();
+        for x in 0..11 {b.pipe(P(x,0),"water").unwrap();}
+        b.pipe(P(5,1),"water").unwrap();
+        for axis in [Axis::X,Axis::Y] {
+            let pins=Contacts::build(&b,axis,5,true,true).unwrap();
+            let mut model=Model{b:&b,axis,pins:&pins,radius:5,
+                g:Cut::new(pins.count,5),mobile:true,wire:WIRE};
+            model.order(true);
+            let solution=model.g.solve().unwrap();
+            let next=apply(&b,axis,pins,solution).unwrap();
+            assert_eq!(next.entities.len(),4);
+            for points in [&next.terminals["water"],&next.pipes["water"]] {
+                assert_eq!(points.len(),4);
+                assert!(points.iter().all(|p|next.get(*p).is_some()));
+            }
+            assert!(next.occ.keys().any(|p|p.neighbors().into_iter().filter(|q|next.get(*q).is_some()).count()==3));
+            b.rotate_cw();
+        }
+    }
+
+    fn loopback() -> Board {
+        let mut b=Board::default();
+        for at in [P(1,4),P(9,4),P(5,7),P(5,0)] {
+            b.add("steel-chest",at,N,json!({})).unwrap();
+        }
+        b.underground(P(1,0),P(1,9),S,1).unwrap();
+        for x in 1..9 { b.belt(P(x,10),E).unwrap(); }
+        for y in 8..=10 { b.belt(P(9,y),N).unwrap(); }
+        b.underground(P(9,7),P(9,0),N,1).unwrap();
+        b
+    }
+
+    #[test]
+    fn a_whole_run_moves_between_variable_length_approaches() {
+        let mut b=loopback();
+        for axis in [Axis::Y,Axis::X,Axis::Y,Axis::X] {
+            let next=contract_tracks(&b,axis).unwrap();
+            let (lo,hi)=next.bounds();
+            assert_eq!(axis.along(hi-lo),9);
+            assert_eq!(b.entities.len()-next.entities.len(),2);
+            for e in b.entities.iter().filter(|e|e.name=="steel-chest") {
+                assert_eq!(next.get(e.pos).unwrap().name,e.name);
+            }
+            assert_eq!(next.tunnels.len(),2);
+            assert!(next.tunnels.iter().all(|t|t.a.distance(t.b)==7));
+            next.check_belt_spans().unwrap();
+            assert!(contract_tracks(&next,axis).is_none());
+            b.rotate_cw();
+        }
+    }
+
+    #[test]
+    fn a_wired_segment_cannot_be_removed() {
+        let mut b=loopback();
+        let i=b.occ[&P(9,8)];
+        b.entities[i].attrs["control_behavior"]=json!({"circuit_read_hand_contents":true});
+        // Both remaining seam candidates touch the observed tile.
+        assert!(contract_tracks(&b,Axis::Y).is_none());
+    }
 }

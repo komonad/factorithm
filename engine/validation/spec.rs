@@ -83,7 +83,7 @@ fn outlets(layout: &Value, b: &Board, active: &BTreeSet<&str>) -> Result<Vec<Val
         .filter(|e| is_output(e))
         .collect::<Vec<_>>();
     physical.sort_by_key(|e| e.pos.1);
-    if physical.len() != rates.len() || rates.is_empty() {
+    if physical.len() != rates.len() || (rates.is_empty() && !layout["nodes"].is_array()) {
         return Err("输出端口与蓝图不一致".into());
     }
     let mut liquids = BTreeSet::new();
@@ -121,7 +121,9 @@ fn outlets(layout: &Value, b: &Board, active: &BTreeSet<&str>) -> Result<Vec<Val
                     );
                 }
             }
-            if products.is_empty() {
+            let device=layout["nodes"].as_array().is_some_and(|v|v.iter().any(|n|n["outputs_s"].get(&item).is_some()));
+            if device{port["device"]=json!(true);}
+            if products.is_empty() && !device {
                 return Err(format!("找不到流体生产设备 · {item}"));
             }
             port["fluid_products"] = json!(products);
@@ -449,13 +451,15 @@ impl Spec {
             }
         }
         let mut power = power(&b)?;
+        let devices=super::nodes::bind(layout,&b)?;
+        let isolated=devices.is_some()&&(layout["power"].is_object() || !b.entities.iter().any(Entity::electrical));
         let external = !b.entities.iter().any(|e| e.name == POWER);
         if external && site == "space-platform" {
             if !b.entities.iter().any(|e| e.is_pole()) {
                 power = json!({});
             }
             power["external"] = json!({"name":POWER, "position":{"x":lo.0-2,"y":lo.1+1}});
-        } else if external {
+        } else if external && !isolated {
             let p = crate::power::validation_source(&b, site).ok_or("厂外没有同时满足供电和避雷条件的测试电源位置")?;
             power["external"] = json!({"name":POWER,"position":{"x":p.0,"y":p.1}});
         }
@@ -479,7 +483,10 @@ impl Spec {
             min_x = min_x.min(x);
             min_y = min_y.min(y);
             let machine = db.machines.contains_key(&e.name);
-            let expected = if e.name == "pump"
+            let node=super::nodes::member(layout,e);
+            let expected = if let Some(n)=node{
+                text(&n["quality"])?
+            }else if e.name == "pump"
                 && e.attrs["quality"].is_string()
                 && e.attrs["control_behavior"]["circuit_enabled"] == true
             {
@@ -502,6 +509,9 @@ impl Spec {
             }
             let (mut prod, mut speed) = (0, 0);
             for entry in e.attrs["items"].as_array().into_iter().flatten() {
+                if node.is_some() && entry["items"]["in_inventory"][0]["inventory"]==1{
+                    continue;
+                }
                 let mut total = 0u64;
                 for slot in entry["items"]["in_inventory"]
                     .as_array()
@@ -514,10 +524,10 @@ impl Spec {
                         .ok_or("插件数量错误")?;
                 }
                 let name = text(&entry["id"]["name"])?;
-                let grade = if machine && name == settings.productivity_id() {
+                let grade = if (machine||node.is_some()) && name == settings.productivity_id() {
                     prod += total;
                     settings.productivity.quality
-                } else if machine && name == settings.speed_id() {
+                } else if (machine||node.is_some()) && name == settings.speed_id() {
                     speed += total;
                     settings.speed.quality
                 } else if e.name == BEACON && name == settings.beacon_id() {
@@ -545,6 +555,11 @@ impl Spec {
                 circulation =
                     circulation.max((cycles * db.recipes[&e.recipe].time / speed).ceil() as u64);
             }
+            if let Some(node)=node{
+                if node["productivity_modules"]!=prod || node["speed_modules"]!=speed {
+                    return Err(format!("{} 插件与设备计划不符",e.name))
+                }
+            }
             if machine {
                 *loadouts.entry((&e.name, prod, speed)).or_default() += 1;
             }
@@ -570,6 +585,13 @@ impl Spec {
             "sinks":outlets(layout,&b,&active)?,"heating":heat,"lightning":lightning(&b,site)?,
             "bonuses":db.bonus,"catalyst_limits":limits,"hidden_products":hidden,"regulators":[]
         });
+        if let Some((lo, hi)) = b.body_bounds() {
+            raw["body_area"] = json!((hi - lo).area());
+        }
+        if layout["metrics"]["roboports"].as_u64().unwrap_or(0) > 0
+            && layout["metrics"]["logistics_missing"].as_u64() == Some(0) {
+            raw["logistics_required"] = json!(true);
+        }
         if let Some(area) = construction_area(layout, &doc, site)? {
             raw["construction_area"] = area;
         }
@@ -619,6 +641,23 @@ impl Spec {
         if external && site == "space-platform" {
             raw["native"] = json!(true);
         }
+        let mut lanes=Vec::new();
+        for e in b.entities.iter().filter(|e|e.name==LOAD&&!is_output(e)){
+            let filters=&e.attrs["filters"];
+            let a=text(&filters[0]["name"])?;
+            let z=text(&filters[1]["name"])?;
+            if a!=z{
+                let (x,y)=e.center();
+                lanes.push(json!({"x":x,"y":y,"left":a,"right":z}));
+            }
+        }
+        if !lanes.is_empty(){raw["lane_inputs"]=json!(lanes)}
+        let mut startup=startup.max(circulation);
+        if let Some(devices)=devices{
+            let result=raw.as_object_mut().unwrap();
+            result.extend(devices);
+            startup=startup.max(super::nodes::startup(&raw));
+        }
         let checksum = digest(encoded.as_bytes());
         if layout
             .get("blueprint_sha256")
@@ -629,7 +668,7 @@ impl Spec {
         Ok(Self {
             raw,
             checksum,
-            startup: startup.max(circulation),
+            startup,
             equipment: json!(equipment),
             counts: json!(counts),
             belts: b

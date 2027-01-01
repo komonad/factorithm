@@ -75,6 +75,19 @@ fn with_supply(contacts: &[Contact<'_>], rates: &Rates, adjustable: bool, drops:
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
+    // Disjoint filter assignments have a closed-form bound. A shared
+    // selector spends the sum of its item-specific service times.
+    if drops.is_empty() {
+        let mut utilization=vec![0.;hands.len()];
+        let mut partition=true;
+        for (i,(_,qty)) in items.iter().enumerate(){
+            let mut owners=hands.iter().enumerate().filter(|(_,values)|values[i]>0.);
+            let Some((hand,values))=owners.next() else {return 0.};
+            if owners.next().is_some(){partition=false;break;}
+            utilization[hand]+=**qty/values[i];
+        }
+        if partition {return 1./utilization.into_iter().fold(0.,f64::max);}
+    }
     let mut bound = f64::INFINITY;
     for subset in 1..1usize << items.len() {
         let mut demand = 0.;
@@ -108,6 +121,15 @@ pub(super) fn limit(b: &Board, pos: P, op: &Process, commissioned: bool) -> f64 
     let mut drops = Rates::new();
     for p in tiles(pos, machine.size + P(4, 4)) {
         let Some(arm) = b.get(p) else { continue };
+        if let Some(drop)=arm.ejection().filter(|_|data().drills.contains_key(&arm.name)){
+            if p==drop.tile.step(arm.d ^ 2,1) && b.get(drop.tile).is_some_and(|e|e.pos==pos){
+                let meta=&arm.attrs["tags"];
+                if let (Some(k),Some(rate))=(meta["product"].as_str(),meta["output_per_second"].as_f64()){
+                    if op.inputs.contains_key(k){*drops.entry(k.into()).or_default()+=rate;}
+                }
+            }
+            continue;
+        }
         if arm.name == "recycler" {
             // Count the outlet once, at the edge tile behind the chute.
             let drop = arm.recycler_drop();
@@ -264,7 +286,7 @@ mod tests {
             feed: true,
         };
         let speed = throughput("inserter", "direct");
-        assert_eq!(service(&[shared], &rates, false), speed / 3.);
+        assert!((service(&[shared], &rates, false) - speed / 3.).abs() < EPS);
         picker.attrs = json!({"use_filters":true,"filters":[{"name":"iron-plate"}]});
         let reserved = Contact {
             arm: &picker,

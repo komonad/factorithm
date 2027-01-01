@@ -18,7 +18,8 @@ local function bind_liquids(c)
     end
     local row={rule=rule,ticks=0,active_ticks=0,pumped=0,minimum=25000,maximum=0}
     c.liquid_log[i]=row
-    c.liquid_refs[i]={pump=pump,tank=tank,row=row}
+    local receiver=rule.receiver and assert(at(rule.receiver.name,rule.receiver.position))
+    c.liquid_refs[i]={pump=pump,tank=tank,row=row,receiver=receiver}
   end
 end
 
@@ -26,13 +27,17 @@ local function track_liquids(c)
   if not c.liquid_refs then return end
   for _,ref in ipairs(c.liquid_refs) do
     local pump,tank,row=ref.pump,ref.tank,ref.row
-    if row.ticks==0 then
+    -- A dry recipe temporarily removes the receiving fluid box.
+    if row.ticks==0 or (ref.receiver and not row.connected) then
       local ports={}
       for _,link in pairs(pump.get_fluid_box_pipe_connections(1) or {}) do
         ports[link.flow_direction]=link.target
       end
       local side=row.rule.mode=="overflow" and "input" or "output"
-      if ports[side]~=tank or not ports.input or not ports.output then
+      if ref.receiver and ports.output==ref.receiver then row.connected=true end
+      local waiting=ref.receiver and not ports.output and row.ticks+1<cfg.seconds*60
+      if ports[side]~=tank or not ports.input or
+          (not waiting and (not ports.output or ref.receiver and not row.connected)) then
         fail(c,"liquid connection "..detail(c,pump))
       end
     end

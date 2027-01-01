@@ -13,6 +13,10 @@ import {
   worlds,
 } from "./controls.js";
 import { configurePlanner, plannerTitle, recoveryLoads, recoveryPanel } from "./planner.js";
+import { densityRows, patternRows } from "./density.js";
+import {
+  editFacilities, facilityError, facilityLines, facilitySummary, hasFacilities, localProducts, normalizeFacilities,
+} from "./facilities.js";
 import { editOrder, orderSummary, readOrder } from "./objectives.js";
 import { configEditor } from "./configs.js";
 import { layoutError, renderLayoutSearch, setupLayoutSearch } from "./layout-search.js";
@@ -72,8 +76,10 @@ function label(key) {
 const rateValue = (n) =>
   Number.isFinite(n) ? Number((n / (perSecond ? 60 : 1)).toPrecision(12)) : "";
 const unit = () => (perSecond ? "每秒" : "每分钟");
-const supported = (item, site) =>
-  !item.surfaces || (site === "auto" ? item.surfaces.length > 0 : item.surfaces.includes(site));
+const localItems = (cfg) => data.nodes && cfg?.sources?.length ? localProducts(cfg, data.nodes) : new Set();
+const supported = (item, site, cfg = draft) =>
+  !item.surfaces || (site === "auto" ? item.surfaces.length > 0 : item.surfaces.includes(site)) ||
+  localItems(cfg).has(item.name);
 const products = () => Object.keys(draft.per_min);
 
 function toast(text) {
@@ -108,7 +114,7 @@ function assetStatus(id, state) {
   } else if (size) {
     const scale = size >= 1e6 ? 1e6 : 1e3;
     const format = (n) => (n / scale).toFixed(scale === 1e6 ? 2 : 0);
-    amount.textContent = format(bytes) + " / " + format(size) + (scale === 1e6 ? " MB" : " KB") +
+    amount.textContent = (state.decoded ? "解压后 " : "") + format(bytes) + " / " + format(size) + (scale === 1e6 ? " MB" : " KB") +
       " · " + Math.floor((bytes * 100) / size) + "%";
     progress.max = size;
     progress.value = bytes;
@@ -239,6 +245,7 @@ function normalized(source) {
     cfg.per_min = Object.fromEntries(sixPacks.map((k) => [k, cfg.spm]));
     delete cfg.spm;
   }
+  normalizeFacilities(cfg);
   if (!cfg.per_min || Array.isArray(cfg.per_min) || typeof cfg.per_min !== "object")
     throw new Error("需要在 per_min 中指定目标产量。");
   if (cfg.raw != null && (!Array.isArray(cfg.raw) || cfg.raw.some((k) => typeof k !== "string")))
@@ -350,7 +357,8 @@ function renderOptions() {
   $("best-effort").checked = draft.best_effort;
   renderBelts(draft);
   renderEffort();
-  $("construction").value = draft.constraints?.construction ?? "";
+  $("construction").value = draft.constraints?.construction === "connected" &&
+    draft.constraints?.max_logistics_missing === 0 ? "logistics" : draft.constraints?.construction ?? "";
   $("heat-network-field").hidden =
     draft.surface !== "auto" && !data.heating.includes(draft.surface);
   $("heat_network").value = draft.constraints?.heat_network ?? "";
@@ -398,7 +406,14 @@ function setupOptions() {
     const field = $(key);
     field.onchange = () => {
       const value = field.value === "minimum" ? true : field.value || undefined;
-      modifyOption("constraints", key, value);
+      if (key === "construction" && value === "logistics") {
+        modifyOption("constraints", key, "connected");
+        modifyOption("constraints", "max_logistics_missing", 0);
+      } else {
+        if (key === "construction" && draft.constraints?.construction === "connected" &&
+            draft.constraints.max_logistics_missing === 0) modifyOption("constraints", "max_logistics_missing", undefined);
+        modifyOption("constraints", key, value);
+      }
       summarizeOptions();
       changed();
     };
@@ -432,17 +447,19 @@ function setupOptions() {
 function invalid(cfg) {
   const problem = budgetError(cfg) || optionError(cfg);
   if (problem) return problem;
-  const goals = Object.entries(cfg.per_min);
-  if (!goals.length) return "请添加至少一种目标产物。";
+  const issue = facilityError(cfg, data.nodes);
+  if (issue) return issue;
+  const goals = Object.entries(cfg.per_min ?? {});
+  if (!goals.length && !hasFacilities(cfg)) return "请添加目标产物、图内用料设备或供电目标。";
   if (!Number.isInteger(cfg.seed) || cfg.seed < 0 || cfg.seed > 2147483647)
     return "布局种子需为 0 到 2147483647 的整数。";
   for (const [name, n] of goals) {
     if (!Number.isFinite(quantity(n)) || quantity(n) <= 0) return label(name) + "的产量应大于 0。";
-    if (!supported(items.get(name), cfg.surface))
+    if (!supported(items.get(name), cfg.surface, cfg))
       return label(name) + "在此地无法生产，请更换地点或产物。";
     if (cfg.raw?.includes(name)) return label(name) + "同时出现在产物和外部输入中。";
   }
-  if (cfg.raw?.length === 0) return "请指定允许外供的物料，或选择自动输入。";
+  if (cfg.raw?.length === 0 && !hasFacilities(cfg)) return "请指定允许外供的物料，或选择自动输入。";
   if (cfg.raw && new Set(cfg.raw).size !== cfg.raw.length) return "自选输入中有重复物料。";
 }
 
@@ -475,13 +492,13 @@ function indicate() {
   if (!$("copy").classList.contains("done")) $("copy").replaceChildren(icon("copy"), copyLabel());
   $("download-text").replaceChildren(icon("save"), construction ? "下载施工图 " : "下载蓝图串 ", Object.assign(document.createElement("small"), { textContent: "TXT" }));
   $("stale").hidden = !stale;
-  $("verification").hidden = !result || stale || Boolean(redrawSession?.after);
+  $("verification").hidden = !result?.value.verified || stale || Boolean(redrawSession?.after);
   const misses = result?.value.search?.violations;
   const warning = $("layout-warning");
   warning.hidden = stale || !misses?.length || Boolean(redrawSession?.after);
   if (!warning.hidden) {
     warning.textContent = layoutWarning(misses, bounds);
-    if (result.value.metrics?.connected_supply < 1 - 1e-7)
+    if (Number.isFinite(result.value.metrics?.connected_supply) && result.value.metrics.connected_supply < 1 - 1e-7)
       warning.textContent += " ｜ 已连通的供料线路可能无法满足目标产量";
   }
   badge.hidden = !result;
@@ -502,7 +519,8 @@ function indicate() {
       : result.sample
         ? "sample"
         : "generated";
-  const limited = result.value.metrics?.connected_supply < 1 - 1e-7;
+  const fraction = result.value.metrics?.connected_supply;
+  const limited = Number.isFinite(fraction) && fraction < 1 - 1e-7;
   badge.textContent = stale ? "待重新生成" : labels[origin] || (result.sample ? "示例" : limited ? "供料风险" : "静态通过");
   $("download-layout").hidden = Boolean(labels[origin]);
   badge.title = stale
@@ -510,7 +528,7 @@ function indicate() {
     : badge.dataset.state === "generated"
       ? limited
         ? "分开计算各条供料线路后，估算产能低于目标。"
-        : "网页已检查布局和理论产能，实际交付需在游戏中测试。"
+        : "已检查空间布局、物流连接和理论产能。"
       : "";
 }
 
@@ -631,12 +649,14 @@ function directInputs() {
     const item = items.get(name);
     return item.raw_by_surface?.[draft.surface] || item.default_raw || [];
   });
-  return [...new Set(materials)].filter((k) => items.has(k) && !Object.hasOwn(draft.per_min, k));
+  const local = localItems(draft);
+  return [...new Set(materials)].filter((k) => items.has(k) && !local.has(k) && !Object.hasOwn(draft.per_min, k));
 }
 
 function surfaceInputs() {
+  const local = localItems(draft);
   return (data.surface_raw?.[draft.surface] || []).filter(
-    (k) => items.has(k) && !Object.hasOwn(draft.per_min, k),
+    (k) => items.has(k) && !local.has(k) && !Object.hasOwn(draft.per_min, k),
   );
 }
 
@@ -647,7 +667,7 @@ function recommendedInputs() {
   const direct = directInputs();
   return direct.length
     ? direct
-    : (data.base_raw || []).filter((k) => !Object.hasOwn(draft.per_min, k));
+    : (data.base_raw || []).filter((k) => !localItems(draft).has(k) && !Object.hasOwn(draft.per_min, k));
 }
 
 function renderMaterials() {
@@ -767,8 +787,9 @@ function pick(replace = null, raw = false, context) {
   $("picker-title").textContent =
     context?.title || (raw ? "选择外部输入" : replace ? "更换产物" : "添加产物");
   $("confirm-raw").hidden = !raw;
+  const local = localItems(draft);
   const records = data.items
-    .filter((i) => (context ? context.accept(i) : raw || supported(i, draft.surface)))
+    .filter((i) => (context ? context.accept(i) : raw ? !local.has(i.name) : supported(i, draft.surface)))
     .map((item) => {
       const name = item.name;
       const reason = context
@@ -903,6 +924,10 @@ function renderObjective() {
 }
 
 function drawForm() {
+  const summary = facilitySummary(draft, label);
+  $("facility-count").textContent = summary.length ? summary.length + " 项" : "设置";
+  $("facility-summary").hidden = !summary.length;
+  $("facility-summary").replaceChildren(...summary.map((s) => element("span", "", s)));
   $("plan-method").textContent = plannerTitle(draft);
   $("surface").value = draft.surface;
   $("surface-text").textContent = worlds[draft.surface] || draft.surface;
@@ -923,7 +948,7 @@ function replaceExampleLink(id, compare = false) {
   if (id) url.searchParams.set("example", id);
   else url.searchParams.delete("example");
   if (compare) url.searchParams.set("gallery", "layouts");
-  else if (url.searchParams.get("gallery") === "layouts") url.searchParams.delete("gallery");
+  else if (["layouts", "all"].includes(url.searchParams.get("gallery"))) url.searchParams.delete("gallery");
   if (url.href === location.href) return;
   try {
     history.replaceState(history.state, "", url);
@@ -1035,8 +1060,9 @@ async function inspectBlueprint(archive) {
   }
 }
 
-function exampleRates(perMinute) {
-  const entries = Object.entries(perMinute);
+function exampleRates(config) {
+  const entries = Object.entries(config.per_min);
+  if (!entries.length) return facilitySummary(config, label).join(" · ");
   const show = (rate) => displayRate(rateValue(quantity(rate)));
   const common = entries[0][1];
   if (entries.every(([, rate]) => quantity(rate) === quantity(common)))
@@ -1044,7 +1070,7 @@ function exampleRates(perMinute) {
   return unit() + " " + entries.map(([key, rate]) => label(key) + " " + show(rate)).join("、");
 }
 
-const measurements = { strict: "逐秒达标", demand: "按需交付", mean: "平均达标" };
+const measurements = { strict: "逐秒达标", demand: "按需交付", mean: "平均达标", orbit: "轨道实收" };
 const thumbnails = new WeakMap();
 const layoutTab = "布局对照";
 let galleryTab = "全部";
@@ -1084,7 +1110,7 @@ function openExamples() {
       labelLine.append(element("small", "", width + " × " + height + " 格"));
     }
     if (current) labelLine.append(icon("check"));
-    text.append(labelLine, element("strong", "", title), element("small", "example-rates", exampleRates(saved.per_min)));
+    text.append(labelLine, element("strong", "", title), element("small", "example-rates", exampleRates(saved)));
     if (source.comparison && dimensions) {
       const { width, height, belt_tiles, pipe_tiles } = dimensions;
       const lengths = ["占地 " + number.format(width * height) + " 格", "带长 " + number.format(belt_tiles) + " 格"];
@@ -1127,7 +1153,7 @@ function openExamples() {
       const key = source.comparison;
       if (!comparisons.has(key)) {
         const head = element("h3", "comparison-title", key);
-        head.append(element("small", "", exampleRates(saved.per_min)));
+        head.append(element("small", "", exampleRates(saved)));
         comparisons.set(key, [head]);
       }
       comparisons.get(key).push(preset);
@@ -1156,6 +1182,7 @@ function openExamples() {
     filter.onclick = () => selectTab(key);
     filters.append(filter);
   }
+  if (![...filters.children].some((b) => b.textContent === galleryTab)) galleryTab = "全部";
   selectTab(galleryTab);
   showDialog("library");
   if (galleryTab === layoutTab) list.querySelector('button[aria-current="true"]:not([hidden])')?.scrollIntoView({ block: "nearest" });
@@ -1244,6 +1271,12 @@ function setupEditor() {
     renderTargets();
     if (result) renderFlows(result.value);
   };
+  $("edit-facilities").hidden = !data.nodes;
+  $("edit-facilities").onclick = () => editFacilities(data, draft, label, (next) => {
+    draft = normalized(next);
+    replaceExampleLink();
+    drawForm();
+  });
   $("add-target").onclick = () => pick();
   $("reset").onclick = () => {
     if (configs.confirmSwitch()) restore(original);
@@ -1300,10 +1333,15 @@ function setupEditor() {
   };
 }
 
-function renderOverview({ metrics: m, layout, initial_stock: stock }) {
+function renderOverview(value) {
+  const { metrics: m, layout, initial_stock: stock } = value;
+  const densities = densityRows(value, label);
+  const primary = densities.filter((d) => d.actual === densities[0]?.actual);
+  const single = primary.length === 1 ? primary[0] : null;
   const envelope = ["manhattan_hull", "non_routing_occupancy"].includes($("objective").value);
-  const occupancy = envelope ? m.non_routing_occupancy : m.machine_occupancy;
-  const tiles = envelope ? m.non_routing_tiles : m.machine_tiles;
+  const structure = $("objective").value !== "machine_occupancy" && Number.isFinite(m.non_routing_occupancy);
+  const occupancy = structure ? m.non_routing_occupancy : m.machine_occupancy;
+  const tiles = structure ? m.non_routing_tiles : m.machine_tiles;
   const details = [
     [
       "进深 × 宽度",
@@ -1316,12 +1354,15 @@ function renderOverview({ metrics: m, layout, initial_stock: stock }) {
         "矩形占地 " + number.format(m.area) + " 格，凸包外 " + number.format(m.area - m.manhattan_hull) + " 格"]
       : ["占地面积", number.format(m.area), "格"],
     [
-      envelope ? "非管带占地率" : "生产建筑占地率",
+      structure ? "非管带占地率" : "生产建筑占地率",
       Number.isFinite(occupancy) ? (occupancy * 100).toFixed(1) : "—",
       "%",
       Number.isFinite(tiles) ? number.format(tiles) + " / " + number.format(m.area) + " 格" : "",
     ],
-    ["生产机器", number.format(m.machines), "台"],
+    single
+      ? [(single.actual ? "实测" : "计划") + "每百格", displayRate(single.rate), single.unit,
+        single.role + " · " + single.name + " · 主体每 100 格，按占地矩形计算"]
+      : ["生产机器", number.format(m.machines), "台"],
     ["传送带总长", Number.isFinite(m.belt_tiles) ? number.format(m.belt_tiles) : "—", "格"],
     stock
       ? ["启动用" + label(stock.item), number.format(stock.total), "个", "每台离心机放入 " + stock.per_machine + " 个，回流库存充足后自动出料。"]
@@ -1343,16 +1384,18 @@ function locate(key) {
   preview.trace($("material").value === key ? "" : key);
 }
 
-function renderFlows({ inputs_s, outputs_s, recycle_s, fluid_void_s, evidence, ports, initial_stock: stock, recovery, measurement }) {
+function renderFlows(value) {
+  const { inputs_s, outputs_s, orbital_exports_s, recycle_s, fluid_void_s, evidence, ports, initial_stock: stock, recovery, measurement } = value;
   const lists = [
     [inputs_s, evidence ? "实测消耗" : "外部输入"],
     [outputs_s, evidence ? "实测输出" : "计划输出"],
+    [orbital_exports_s, "轨道计划交付"],
     [recycle_s && Object.keys(recycle_s).length ? recycle_s : null, "计划回收"],
     [fluid_void_s, "切配方销毁"],
-  ].filter(([rates]) => rates);
-  document.querySelector('[aria-controls="flows"]').hidden = !lists.length;
+  ].filter(([rates]) => rates && Object.keys(rates).length);
+  const notes = facilityLines(value, label).map((s) => element("p", "stock-note", s));
+  document.querySelector('[aria-controls="flows"]').hidden = !lists.length && !notes.length;
   const feed = recovery?.feed;
-  const notes = [];
   if (!evidence && feed && inputs_s?.[feed] > 0) {
     const rate = n => displayRate(n * (perSecond ? 1 : 60)) + (perSecond ? " / 秒" : " / 分");
     const belts = ports?.filter(p => p.role === "input" && p.item === feed).length;
@@ -1397,18 +1440,24 @@ function renderMeasurement({ products, mode, window_s, warmup_s, game, period_s 
   $("evidence-title").textContent = "示例实测 · Factorio " + game;
   $("delivery-title").textContent = measurements[mode];
   const demand = mode === "demand";
-  $("delivery-expected").textContent = demand ? "应取总量" : "最低 / 秒";
-  $("delivery-actual").textContent = demand ? "实取总量" : "平均 / 秒";
+  const orbit = mode === "orbit";
+  $("delivery-expected").textContent = orbit ? "目标总量" : demand ? "应取总量" : "最低 / 秒";
+  $("delivery-actual").textContent = orbit ? "轨道实收" : demand ? "实取总量" : "平均 / 秒";
   $("delivery-run").textContent =
     "预热 " + warmup_s + " 秒，连续测量 " + window_s + " 秒。" +
-    (demand ? "每 " + period_s + " 秒核对一次各出口的累计取货量。" : "按物料汇总各出口的到货量。");
+    (orbit ? "" : demand ? "每 " + period_s + " 秒核对一次各出口的累计取货量。" : "按物料汇总各出口的到货量。");
+  for (const p of products.filter((row) => row.channel === "orbit")) {
+    $("delivery-run").textContent += label(p.product) + "净生产 " + number.format(p.net_produced) +
+      "，装载 " + number.format(p.loaded) + "，轨道收到 " + number.format(p.arrivals) +
+      " 批，平均 " + displayRate(p.total * 60 / window_s) + " / 分。";
+  }
   if (recovery) {
     $("delivery-run").textContent += "实测消耗 " + number.format(recovery.consumed) + " " +
       label(recovery.feed) + "，平均 " + number.format(recovery.consumed / window_s) + " / 秒。";
   }
-  $("delivery-data").replaceChildren(...products.map(({ product, target, minimum, total, withdrawn }) => {
+  $("delivery-data").replaceChildren(...products.map(({ product, target, minimum, total, withdrawn, channel }) => {
     const row = element("tr");
-    const values = demand ? [target, target * window_s, withdrawn] : [target, minimum, total / window_s];
+    const values = channel === "orbit" ? [target, target * window_s, total] : demand ? [target, target * window_s, withdrawn] : [target, minimum, total / window_s];
     row.append(element("th", "", shortName(product, label(product))),
       ...values.map((v) => element("td", "", number.format(v))));
     return row;
@@ -1418,6 +1467,7 @@ function renderMeasurement({ products, mode, window_s, warmup_s, game, period_s 
     strict: "不限速取货，每个出口每秒都达到目标。",
     demand: "按目标速率定时取货。每个出口在每个周期结束时都要交齐应取数量，出口缓存可以吸收生产波动。",
     mean: "不限速取货，按整个测量窗口内各出口的平均产量验收。",
+    orbit: "按测量时段核对净生产量、装载量和平台接收量，三项都须达到目标。",
   }[mode];
 }
 
@@ -1455,11 +1505,16 @@ function renderEvidence({ products, copies, warmup_s, window_s, outputs_s, tick_
     " 毫秒 / 刻。此值包含整份存档的更新开销，受测试硬件影响。";
 }
 
-function renderDetails({ layout, metrics: m, surface, search, heating, belts, belt_stack_size }) {
+function renderDetails(value) {
+  const { layout, metrics: m, surface, search, heating, belts, belt_stack_size, power } = value;
   const ports = belts && beltSettings({ belts, belt_stack_size });
   const rows = [
     ["生产地点", worlds[surface] || surface],
     ["放置尺寸（含接口）", layout.width + " × " + layout.height + " 格"],
+    ...densityRows(value, label).map((d) => [
+      d.name + " · " + d.role + (d.actual ? "实测" : "计划") + "每百格", d.rate, d.unit.trim(),
+    ]),
+    ["生产机器", m.machines, "台"],
     ["生产建筑占地", m.machine_tiles, "格"],
     ["生产建筑占地率", Number.isFinite(m.machine_occupancy) ? 100 * m.machine_occupancy : null, "%"],
     ["非管带占地", m.non_routing_tiles, "格"],
@@ -1469,10 +1524,30 @@ function renderDetails({ layout, metrics: m, surface, search, heating, belts, be
     ["地面利用率", Number.isFinite(m.occupancy) ? 100 * m.occupancy : null, "%"],
     ["主体占用", m.used, "格"],
     ["主体空地", m.empty_tiles ?? (m.used == null ? null : m.area - m.used), "格"],
+    ["传送带地表占地", m.surface_belt_tiles, "格"],
+    ["管道地表占地", m.surface_pipe_tiles, "格"],
+    ["输入分段缺口", m.input_breaks, "处"],
+    ["合并同料入口的最小横移", m.input_gather_length, "格"],
+    ...patternRows(m),
     ["本体造价指数", m.cost_index],
     ["本体实体数", m.entities],
     ["插件塔", m.beacons, "座"],
     ["连续成排的插件塔", m.regularity?.in_run, "座"],
+    ["塔阵规则度", m.beacon_order, "%"],
+    ["等距或成对重复的塔", m.beacon_supported, "座"],
+    ["最大设备间隙", m.largest_equipment_gap, "格"],
+    ["生产设备间最大留空", m.production_gap, "格"],
+    ["生产区边缘缺口", m.edge_recess_tiles, "格"],
+    ["外围管带内侧空隙", m.route_gap_tiles, "格"],
+    ["最长连续空隙", m.longest_route_gap, "格"],
+    ["离群设备占地", m.detached_site_tiles, "格"],
+    ["重复排局部失配", m.row_mismatch_tiles, "格"],
+    ["内聚排布代价", m.cohesion_cost, "格"],
+    ["UPS 估算代价", m.ups, ""],
+    ["生产设备、机械臂和分流器合计", m.ups_entities, "个"],
+    ["机械臂接带端点", m.belt_hand_contacts, "个"],
+    ["可容纳 3 × 3 设备的空地", m.open_area_3, "格"],
+    ["同排接收设备间隙", m.receiver_gap_tiles, "格"],
     ["错位塔对", m.beacon_stagger, "对"],
     ["背靠背塔排重叠", m.double_beacon_span, "格"],
     ["布局复杂度（越低越好）", m.layout_complexity],
@@ -1506,7 +1581,7 @@ function renderDetails({ layout, metrics: m, surface, search, heating, belts, be
       label(recipe) + " · 混带限流",
       "(" + pickup.join(", ") + ") 每次最多 " + batch + " 件",
     ]),
-    ["分支供料上限估计", m.connected_supply < 1 - 1e-7 ? 100 * m.connected_supply : null, "%"],
+    ["分支供料上限估计", Number.isFinite(m.connected_supply) && m.connected_supply < 1 - 1e-7 ? 100 * m.connected_supply : null, "%"],
     ["走线总长", m.routing_tiles, "格"],
     ["占地与物流合计", m.compact, "格"],
     ["物流用量", m.logistics_tiles, "格"],
@@ -1528,8 +1603,9 @@ function renderDetails({ layout, metrics: m, surface, search, heating, belts, be
           ["建造", "平台自动建造"],
         ]
       : [
-          ["供电", layout.entities.some((e) => e[5] === "ee-infinity-accumulator-primary-output") ? "图内有测试电源" : "需接入外部电网"],
+          ["供电", power ? "图内发电" : layout.entities.some((e) => e[5] === "ee-infinity-accumulator-primary-output") ? "图内有测试电源" : "需接入外部电网"],
           ["机器人平台", m.roboports, "座"],
+          ...(m.roboports ? [["建造未覆盖", m.construction_missing, "格"], ["物流未覆盖", m.logistics_missing, "格"]] : []),
           ["斜向电线", m.diagonal_wires, "条"],
         ]),
     ["供热塔", m.heat_sources, "座"],
@@ -1741,16 +1817,17 @@ function display(value, title, sample, refresh = false) {
         ? "factorithm-preview"
         : value.evidence
           ? "factorithm-compact"
-          : "factorithm-" + draft.surface + "-" + products()[0],
+          : "factorithm-" + draft.surface + "-" + (products()[0] || draft.sinks?.[0]?.entity || "electricity"),
   };
-  $("name").textContent = title || productNames(products());
+  const name = productNames(products()) || facilitySummary(draft, label).join(" · ");
+  $("name").textContent = title || name;
   if (draft.surface === "auto" && worlds[value.surface]) {
     $("name").textContent += " · " + worlds[value.surface];
     renderInfrastructure(value.surface);
   }
-  $("name").title = title || products().map(label).join(" · ");
+  $("name").title = title || name;
   $("verification").dataset.checked = String(Boolean(value.verified));
-  $("verification").textContent = value.verified ? "游戏实测" : "未经游戏实测";
+  $("verification").textContent = "游戏实测";
   if (value.measurement) renderMeasurement(value.measurement);
   else if (value.evidence) renderEvidence(value.evidence);
   preview.set(value, refresh);
@@ -1904,19 +1981,22 @@ function updateSearch(state) {
     configs.update();
     indicate();
   }
-  if (state.layout) {
+  const candidate = state.layout ?? state.preview;
+  if (candidate) {
     const match = data.examples.find(({ result: saved }) =>
-      saved?.measurement && saved.blueprint === state.layout.blueprint &&
-      saved.surface === state.layout.surface &&
-      JSON.stringify(saved.levels) === JSON.stringify(state.layout.levels) &&
-      JSON.stringify(saved.outputs_s) === JSON.stringify(state.layout.outputs_s));
+      saved?.measurement && saved.blueprint === candidate.blueprint &&
+      saved.surface === candidate.surface &&
+      JSON.stringify(saved.levels) === JSON.stringify(candidate.levels) &&
+      JSON.stringify(saved.outputs_s) === JSON.stringify(candidate.outputs_s) &&
+      JSON.stringify(saved.orbital_exports_s) === JSON.stringify(candidate.orbital_exports_s));
     if (match) {
-      state.layout.measurement = match.result.measurement;
-      state.layout.verified = true;
+      candidate.measurement = match.result.measurement;
+      candidate.verified = true;
     }
-    display(state.layout, null, false, Boolean(session.best));
+    display(candidate, null, false, Boolean(session.best));
+    if (!session.best) progress.first(session.elapsed + (session.started == null ? 0 : performance.now() - session.started));
     session.best = result;
-  } else if (session.best) {
+  } else if (session.best && !state.previewed) {
     const stats = session.best.value.search;
     stats.attempts = state.step;
     stats.solved = state.solved;
@@ -2022,9 +2102,9 @@ async function start() {
       validate: invalid,
       describe(cfg) {
         const names = Object.keys(cfg.per_min ?? {});
-        if (!names.length) return worlds[cfg.surface] ?? "";
+        if (!names.length) return [worlds[cfg.surface], ...facilitySummary(cfg, label)].filter(Boolean).join(" · ");
         const goal = names.length === 1 ? label(names[0]) : names.length + " 种产物";
-        return [worlds[cfg.surface], goal, exampleRates(cfg.per_min)].join(" · ");
+        return [worlds[cfg.surface], goal, exampleRates(cfg)].join(" · ");
       },
       open: (entry) => restore(localSource(entry)),
       saved(entry) {
@@ -2108,8 +2188,8 @@ async function start() {
     }
     editor.onsubmit = solve;
     busy(null);
-    if (params.get("gallery") === "layouts") {
-      galleryTab = layoutTab;
+    if (["layouts", "all"].includes(params.get("gallery"))) {
+      galleryTab = params.get("gallery") === "layouts" ? layoutTab : "全部";
       openExamples();
     }
   } catch (error) {

@@ -324,6 +324,20 @@ pub(in crate::synthesis) fn candidates(
     .expand(step, item, q, depth)
 }
 
+/// Continue a particular contact allocation. Another layer may combine
+/// paired local demands that are individually too small for a full machine.
+pub(in crate::synthesis) fn shared_input(plan:&Plan,policy:&Policy,g:&Allocation,ends:[usize;2])->Vec<Allocation>{
+    let search=Search{plan,towers:policy.towers,margin:policy.margin,share:true};
+    let mut graphs=Vec::new();
+    for offer in search.offers(g,g.outputs){
+        if offer.requests.len()!=2 || offer.total>offer.capacity+EPS ||
+            !offer.requests.iter().all(|(i,_)|ends.contains(i)){continue}
+        let mut next=g.clone();
+        if offer.attach(plan,&mut next,Dispatch::Pair).is_some(){graphs.push(next)}
+    }
+    graphs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

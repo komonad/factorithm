@@ -1,6 +1,12 @@
 //! The recovery floor and manufacturing cells share one routing and power graph.
 
 mod mixed;
+mod pocket;
+mod floor;
+mod ports;
+mod locality;
+mod screen;
+pub(crate) use screen::candidates;
 mod frontier;
 pub(super) use frontier::select as frontier;
 use super::{array::Plant, junction::feed, production::Network};
@@ -14,7 +20,7 @@ use crate::{
 pub(crate) use mixed::independent;
 use serde_json::{json, Value};
 
-fn intake(b: &mut Board, plant: &Plant<'_>, fluid_row: i32, slots: &[i32], independent: bool) -> Answer<i32> {
+fn intake(b: &mut Board, plant: &Plant<'_>, fluid_row: i32, slots: &[i32], independent: bool, grouped:bool) -> Answer<i32> {
     let n = slots.len() as i32;
     let start = (slots[0] + slots[slots.len() - 1] + 1 - n) / 2;
     let k = plant.net.feed;
@@ -27,7 +33,7 @@ fn intake(b: &mut Board, plant: &Plant<'_>, fluid_row: i32, slots: &[i32], indep
         }
         2
     } else {
-        feed(b, slots, source, k, plant.net.root.runs_s)?
+        feed(b, slots, source, k, plant.net.root.runs_s, grouped)?
     };
     for (i, liquid) in plant
         .net
@@ -90,7 +96,7 @@ fn station(
         (lanes + 2).max(4)
     }
     .max(fluid_row + 2);
-    let clearance = if job.floor.contains_key("recovery_columns") {
+    let clearance = if plant.rack.shared && lateral {fluid_row+1} else if job.floor.contains_key("recovery_columns") {
         let (lo, hi) = plant.rack.board.bounds();
         (job.max_interface.unwrap_or(hi.1 - lo.1 + 2) - (hi.1 - lo.1)).clamp(0, 2)
     } else if lateral && job.floor.contains_key("recovery_rows") {
@@ -128,7 +134,13 @@ fn mount(
         return mixed::place(job, plant, graph, trial);
     }
     let placed=attach(plant,&mut graph,job,false)?;
-    position(job,plant,graph,&placed,trial,lateral,None)
+    let guided=lateral && job.floor.get("route_feedback").is_some_and(|v|v==true);
+    let pressure=if guided {
+        let (g,p,_)=position(job,plant,graph.clone(),&placed,trial,lateral,None,None)?;
+        let probe=crate::towers::project(job,&plant.net.factory,trial,&g,&p)?;
+        Some(floor::Pressure{hot:probe.routes.hot,lost:probe.lost})
+    }else{None};
+    position(job,plant,graph,&placed,trial,lateral,None,pressure.as_ref())
 }
 
 fn position(
@@ -139,15 +151,30 @@ fn position(
     trial:usize,
     lateral:bool,
     clearance_limit: Option<&mut i32>,
+    pressure: Option<&floor::Pressure>,
 ) -> Answer<(crate::synthesis::Graph, crate::placement::Placement, P)> {
     let Station {
         top,
-        sources,
+        mut sources,
         clearance,
         fluid_row,
         overlap,
     } = station(plant, trial, lateral,job)?;
-    let mut p = crate::placement::open(job, placed, &mut graph, trial, sources)?;
+    crate::progress::stage("组合生产区与回收区");
+    let interleave = lateral && plant.rack.shared && job.floor.get("recovery_pack").is_some_and(|v|v==true);
+    let spatial = job.floor.get("spatial_inputs").is_some_and(|v|v==true);
+    if spatial || job.floor.get("balanced_inputs").is_some_and(|v|v==true) {
+        locality::expose(&mut graph, placed)?;
+    }
+    let first_drain=graph.blocks.len();
+    for unit in &plant.rack.drains {
+        let mut block=crate::synthesis::Block::new("drain",0);
+        block.cell.board=unit.board.clone();
+        graph.blocks.push(block.finish()?);
+    }
+    let fixed=if interleave{None}else{pocket::fit(plant,&mut graph,&mut sources,job,trial)};
+    let scope=if fixed.is_some(){&plant.net.factory}else{placed};
+    let mut p = crate::placement::open(job, scope, &mut graph, trial, sources)?;
     let height = p.size.1 + top;
     let mut b = Board::default();
     if !lateral && !job.floor.contains_key("recovery_columns") {
@@ -166,9 +193,19 @@ fn position(
         if lateral { fluid_row } else { height / 2 },
         &slots,
         job.floor.get("recovery_columns").is_some_and(|s| s["independent"] == true || s["through_feeds"] == true),
+        !job.allocation.get("group_inputs").is_some_and(|v| v == false),
     )?;
-    let shift = P(start, line);
-    b.append(&rack.board, shift)?;
+    let nested=if interleave && job.floor.get("nest_inputs").is_some_and(|v|v==true){
+        super::junction::leading::nest(&b,&rack.board,&rack.slots,plant.net.feed,start,line)
+    }else{None};
+    let start=if let Some((joined,x))=nested{
+        b=joined;
+        x
+    }else{
+        b.append(&rack.board,P(start,line))?;
+        start
+    };
+    let shift=P(start,line);
     let right = if lateral {
         start + rack.width + 1 + p.size.0
     } else {
@@ -185,6 +222,13 @@ fn position(
     {
         return Err("回收区占据了生产区的预留接口".into());
     }
+    let packed=if interleave {
+        floor::arrange(job,placed,&mut p,&mut graph,rack,&b,shift,by,size,trial,pressure)?
+    } else {None};
+    let size=if let Some((board,span))=packed {
+        b=board;
+        span
+    } else {
     b.append(&p.b, by)?;
     for offset in &mut p.offsets {
         *offset = *offset + by;
@@ -193,7 +237,30 @@ fn position(
         link.from = link.from.shift(by);
         link.to = link.to.shift(by);
     }
+    size
+    };
+    for (index,unit) in rack.drains.iter().enumerate(){
+        let mut l=unit.transfer.clone();
+        l.from=l.from.shift(shift);
+        l.to=l.to.shift(p.offsets[first_drain+index]);
+        p.links.push(l);
+    }
+    for arc in &rack.transfers {
+        let mut link=arc.clone();
+        link.from=link.from.shift(shift);
+        link.to=link.to.shift(shift);
+        p.links.push(link);
+    }
+    if let Some(part)=fixed{part.install(&mut b,&mut graph,&mut p.offsets,shift)?;}
+    if let Some(mode)=job.floor.get("output_ends").and_then(Value::as_str) {
+        let mut draft=crate::floor::Draft{b,size,links:p.links,offsets:p.offsets};
+        crate::fabric::lanes::terminal::orient_outputs(&mut draft,mode=="longest");
+        b=draft.b;
+        p.offsets=draft.offsets;
+        p.links=draft.links;
+    }
     let mut bus = Bus {
+        spatial_inputs:spatial,
         draw_limits: plant.draw_limits.clone(),
         separate_draws: job
             .floor
@@ -201,9 +268,7 @@ fn position(
             .is_some_and(|v| v == "separate" || v == "pooled"),
         ..Bus::default()
     };
-    for &z in &graph.external {
-        bus.add(graph.sink(z).clone(), p.offsets[z.owner], false)
-    }
+    bus.add_consumers(&graph, &p.offsets);
     for &a in &graph.supply {
         bus.add(graph.source(a).clone(), p.offsets[a.owner], true);
     }
@@ -212,13 +277,22 @@ fn position(
             .sinks
             .get(k)
             .ok_or_else(|| format!("缺少 {k} 的消耗端"))?;
-        let q = sinks.iter().map(|v| v.rate).sum::<f64>() / points.len() as f64;
+        let required = sinks.iter().map(|v| v.rate).sum::<f64>();
+        let local = bus.sources.get(k).into_iter().flatten().map(|v|v.rate).sum::<f64>();
+        let q = (required-local)/points.len() as f64;
+        if q <= crate::plan::EPS || q > data().belt_rate(k) + crate::plan::EPS {
+            return Err(format!("{k} 的分拣输出与下游需求不匹配"));
+        }
         for &pos in points {
-            bus.add(Flow::new(k, q, pos, N), shift, true);
+            let dir=if rack.shared {rack.board.get(pos).ok_or("分拣出料点缺少输送带")?.d}else{N};
+            bus.add(Flow::new(k, q, pos, dir), shift, true);
         }
     }
     let routes = flow::distributed(bus, &mut b, size, &p.links)?;
     p.links.extend(routes);
+    if rack.shared && job.floor.get("sort_ports").is_some_and(|v|v==true){
+        ports::reorder(&mut b,&mut p.links);
+    }
     p.b = b;
     p.size = size;
     Ok((graph, p, by))
@@ -254,16 +328,23 @@ fn assembly<'a>(
     trial: usize,
     detached: bool,
 ) -> Answer<(Job, crate::synthesis::Graph, Plant<'a>)> {
+    crate::progress::stage("分析回收产物");
     let net = Network::new(plan)?;
     let mut local = job.clone();
     local.raw = Some(net.factory.inputs_s.keys().cloned().collect());
     local.recycle_overflow = false;
+    crate::progress::stage("匹配生产单元与消费设备");
     if !local.design.contains_key("choices") {
-        let choices = crate::synthesis::paired_rows(&local, &net.factory, trial)?;
+        // Group indices describe the graph after paired faces are chosen.
+        // Applying the counts to the sizing probe would resize them twice.
+        let mut probe = local.clone();
+        probe.design.remove("machine_counts");
+        let choices = crate::synthesis::paired_rows(&probe, &net.factory, trial)?;
         local.design.insert("choices".into(), Value::Array(choices));
     }
     let mut graph = crate::synthesis::unfed(&local, &net.factory, trial)?;
     crate::discharge::stage(&mut graph, &local, &net.factory)?;
+    crate::progress::stage("分配回收与分拣线路");
     let plant = if detached {
         Plant::create(job, net, &graph, trial, true)
     } else {
@@ -362,10 +443,10 @@ fn place_family(job:&Job,plan:&Plan,trial:usize,local:&Job,graph:&crate::synthes
     let fixed = if crate::placement::joint::free(job) || job.floor.contains_key("recovery_overlap") {
         Some(false)
     } else {
-        job.floor
+        job.floor.get("recovery_lateral").and_then(Value::as_bool).or_else(|| job.floor
             .get("assignment")
             .and_then(|v| v.get("lateral"))
-            .and_then(Value::as_bool)
+            .and_then(Value::as_bool))
     };
     let compare =
         job.max_interface.is_some() || job.placement == crate::plan::PlacementMode::Adaptive;
@@ -419,11 +500,13 @@ fn place_family(job:&Job,plan:&Plan,trial:usize,local:&Job,graph:&crate::synthes
         || job.floor.contains_key("recovery_supply")
         || job.floor.contains_key("recovery_links")
         || job.floor.contains_key("recovery_contacts")
+        || job.floor.contains_key("recovery_storage")
         || job.floor.contains_key("recovery_capacity")
         || job.floor.contains_key("recovery_overlap")
         || job.floor.contains_key("recovery_sort")
         || job.floor.contains_key("recovery_band")
         || job.floor.contains_key("recovery_rows")
+        || job.floor.contains_key("recovery_lateral")
         || job.floor.contains_key("recovery_columns")
         || job.floor.contains_key("recovery_reserve")
     {
@@ -458,7 +541,9 @@ pub(crate) fn estimate(job: &Job, plan: &Plan) -> Answer<Value> {
             plant.processors(&mut graph, &mut demand.inputs_s,Some((job,false)))?;
         }
         let boards =
-            std::iter::once(&plant.rack.board).chain(graph.blocks.iter().map(|b| &b.cell.board));
+            std::iter::once(&plant.rack.board)
+            .chain(plant.rack.drains.iter().map(|d|&d.board))
+            .chain(graph.blocks.iter().map(|b| &b.cell.board));
         let mut report = super::manifest(boards, &plan.recycle_s, false);
         report["variant"] = json!(trial);
         report["rows"] = json!(plant.rows);
