@@ -220,7 +220,10 @@ pub(super) fn evaluate(
         if let Some(trace)=provision(&mut batch,&mut validate){
             adaptive.get_or_insert_with(||serde_json::json!({}))["reserve"]=trace;
         }
-        let adjustments = batch.leader().map(|c| super::banks::aisles(job, &c.replay, steps)).unwrap_or_default();
+        let mut adjustments = batch.leader().map(|c| super::banks::aisles(job, &c.replay, steps)).unwrap_or_default();
+        if let Some(c) = batch.leader() {
+            adjustments.extend(super::banks::seams(job, &c.replay, round, steps));
+        }
         if !adjustments.is_empty() {
             let parent=batch.leader().map(|c|c.replay.clone());
             let mut history = Vec::new();
@@ -232,6 +235,9 @@ pub(super) fn evaluate(
                     "aisle":proposal.floor.get("aisle"),"border":proposal.floor.get("border"),
                     "buried_feeds":proposal.design.get("buried_feeds")
                 });
+                if let Some(refit) = proposal.floor.get("refit") {
+                    stats["shrink"] = refit["shrink"].clone();
+                }
                 match &candidate {
                     Ok(c) => for key in ["area","routing_tiles","empty_tiles","remote_tiles"] {
                         stats[key] = c.metrics[key].clone();

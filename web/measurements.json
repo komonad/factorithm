@@ -1824,8 +1824,8 @@
     ]
   },
   "vulcanus-orbit": {
-    "blueprint_sha256": "44583f5c984b61a4e64f4fa58840f0f0d8ca68850926024a530da56ac2c25b28",
-    "construction_sha256": "fdbafb8065eb2d92adfc9fed3146005a51c35f2414a1d5e641a3336abc6c432f",
+    "blueprint_sha256": "3fe6f4d28662acdec67af550068e4ee856f010c75d8a4148ddf4b7584040fd70",
+    "construction_sha256": "5e4247b942a2553410b2243d8d77a37f03e3d140ddd409600b2503f6ecb4d9a4",
     "levels": {
       "asteroid": 10,
       "low-density-structure": 10,
@@ -1846,10 +1846,10 @@
         "product": "metallurgic-science-pack",
         "target": 240,
         "channel": "orbit",
-        "total": 295000,
+        "total": 294000,
         "loaded": 295000,
-        "net_produced": 294637,
-        "arrivals": 295
+        "net_produced": 294689,
+        "arrivals": 294
       }
     ]
   }

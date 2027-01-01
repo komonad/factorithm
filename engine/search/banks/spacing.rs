@@ -58,6 +58,57 @@ pub(in crate::search) fn aisles(base: &Job, replay: &Value, steps: usize) -> Vec
     variants
 }
 
+/// A routed floor can have different amounts of slack along each row.
+/// Rank the alternative margins at each cut before paying for a full route.
+pub(in crate::search) fn seams(base: &Job, replay: &Value, round: usize, steps: usize) -> Vec<Job> {
+    if steps == 0
+        || !base.floor.is_empty()
+        || base.joint_compaction == Some(false)
+        || base.recycle_overflow
+        || !replay["floor"].is_object()
+        || ["assignment", "refit", "regions", "sequence"]
+            .iter()
+            .any(|k| !replay["floor"][k].is_null())
+    {
+        return vec![];
+    }
+    let Ok(cfg) = super::super::resolve(base, replay) else {
+        return vec![];
+    };
+    let Ok(plan) = plan::for_layout(&cfg) else {
+        return vec![];
+    };
+    let Ok(trial) = super::super::variant(&cfg, 0) else {
+        return vec![];
+    };
+    cfg.inserters
+        .scope(|| {
+            cfg.quality.build(cfg.modules, || {
+                crate::inserters::dispatch(&cfg, &plan, || {
+                    let groups =
+                        crate::placement::density::seams(&cfg, &plan, trial, round, steps)?;
+                    let count = groups.len();
+                    let mut choices = Vec::new();
+                    for (i, group) in groups.into_iter().enumerate() {
+                        crate::progress::batch("比较生产排边界", i + 1, count);
+                        let best = group
+                            .into_iter()
+                            .filter_map(|job| {
+                                let (rank, _) = super::payload::quote(&job, &plan, trial).ok()?;
+                                Some((rank, job))
+                            })
+                            .min_by_key(|(rank, _)| *rank);
+                        if let Some((_, job)) = best {
+                            choices.push(job);
+                        }
+                    }
+                    Ok(choices)
+                })
+            })
+        })
+        .unwrap_or_default()
+}
+
 /// Move one aisle of routing space to the ends of a bank. Closing both
 /// gaps is a separate proposal: perpendicular pipes can still pass under
 /// a receiver when the adjacent feed uses buried spans.

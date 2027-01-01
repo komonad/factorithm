@@ -7,6 +7,9 @@ use crate::board::{E, N, S, W};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+mod boundary;
+pub(crate) use boundary::seams;
+
 const MOTION: i32 = 11;
 const R: i32 = 2 * MOTION;
 const STRIDE: i32 = 2 * R + 1;
@@ -380,14 +383,18 @@ impl Offer {
     }
 
     fn setting(&self, ids: &[usize]) -> Value {
-        let moves = ids
-            .iter()
-            .zip(&self.shifts)
-            .filter(|(_, p)| **p != P(0, 0))
-            .map(|(&id, p)| (id, p.0, p.1))
-            .collect::<Vec<_>>();
-        json!({"moves":moves,"shrink":[self.shrink.0,self.shrink.1]})
+        refit_value(ids, &self.shifts, self.shrink)
     }
+}
+
+fn refit_value(ids: &[usize], shifts: &[P], shrink: P) -> Value {
+    let moves = ids
+        .iter()
+        .zip(shifts)
+        .filter(|(_, p)| **p != P(0, 0))
+        .map(|(&id, p)| (id, p.0, p.1))
+        .collect::<Vec<_>>();
+    json!({"moves":moves,"shrink":[shrink.0,shrink.1]})
 }
 
 // Keep several different outlines in contention. A wider field can need
@@ -591,7 +598,7 @@ pub(crate) fn proposals(job: &Job, plan: &Plan, trial: usize, seed: u32) -> Vec<
 mod tests {
     use super::*;
 
-    fn pad(lo: P, hi: P) -> Shape {
+    pub(super) fn pad(lo: P, hi: P) -> Shape {
         let fixed = (lo.0..=hi.0)
             .flat_map(|x| (lo.1..=hi.1).map(move |y| P(x, y)))
             .collect::<BTreeSet<_>>();

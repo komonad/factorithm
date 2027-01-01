@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 mod chains;
 mod payload;
 mod spacing;
-pub(super) use spacing::aisles;
+pub(super) use spacing::{aisles, seams};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Bank {

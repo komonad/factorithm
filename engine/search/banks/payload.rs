@@ -33,7 +33,7 @@ fn populations(job: &Job, plan: &Plan, product: usize) -> Vec<u32> {
     sizes
 }
 
-fn quote(cfg: &Job, plan: &Plan, trial: usize) -> Answer<(Rank, [i32; 2])> {
+pub(super) fn quote(cfg: &Job, plan: &Plan, trial: usize) -> Answer<(Rank, [i32; 2])> {
     let mut g = crate::synthesis::lower(cfg, plan, trial)?;
     crate::placement::adaptive::apply(cfg, &mut g)?;
     let p = crate::placement::layout(cfg, plan, &mut g, trial)?;
