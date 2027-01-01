@@ -144,6 +144,11 @@ fn jobs(job: &Job, plan: &Plan, trial: usize, steps: usize) -> Answer<Vec<Job>> 
     };
     let shapes = shapes(job, plan, step);
     let mut output = chains::offers(job, plan, item, step, trial, steps);
+    if job.first_route.is_some() {
+        let mut paired = payload::offers(job, plan, item, step, trial, steps);
+        paired.append(&mut output);
+        return Ok(paired);
+    }
     if steps > 1 {
         let mut shapes = BTreeSet::new();
         let alternatives = output

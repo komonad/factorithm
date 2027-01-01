@@ -44,6 +44,7 @@ pub(super) fn evaluate(
     plans: &[Plan],
     trial: usize,
     branch: Option<&super::Branch>,
+    stream: bool,
 ) -> (Outcome, Option<Candidate>) {
     let _routes=crate::router::batch();
     let mut timer=super::telemetry::Timer::start(trial);
@@ -51,7 +52,7 @@ pub(super) fn evaluate(
     let parent=branch.and_then(|p|p.step.as_ref());
     let mut next = None;
     let mut near_miss = None;
-    crate::progress::stage("排布生产单元");
+    crate::progress::phase(crate::progress::Phase::Place, "排布生产单元");
     let mut validate = |mut v: Candidate| {
         if v.dispatch.is_none(){super::services(&mut v, job, plan);}
         // A terminal compaction can shift both rails by one tile.
@@ -64,8 +65,25 @@ pub(super) fn evaluate(
         }
         Ok(v)
     };
+    let first = job.effort == Some(crate::plan::Effort::First);
+    let mut batch = Offers::new(job, trial, if stream { plans } else { &[] });
+    // All proposal families share the same stopping point. An admitted size
+    // miss is eligible for best effort, a known supply deficit is not.
+    macro_rules! submit_or_finish {
+        ($offer:expr) => {{
+            batch.submit($offer);
+            if first && batch.ready() {
+                let (result, peers, cached) = batch.finish();
+                return (Outcome { result, next, adaptive: None, near_miss, peers }, cached);
+            }
+        }};
+    }
+    if job.first_route.is_none() && (first || trial == 0 && job.effort.is_some() && job.attempts.is_none()) {
+        if let Some(v) = super::opening::solve(job, plan, trial / plans.len()) {
+            submit_or_finish!(Ok(v));
+        }
+    }
     if !plan.nodes.is_empty() {
-        let mut batch=Offers::new(job, trial, plans);
         let mut adaptive=None;
         let steps=if job.recycle_overflow {0}else{job.joint_search_steps.unwrap_or(2)};
         let proposals=if job.recycle_overflow {Vec::new()}else{super::banks::offers(job,plan,trial,steps)};
@@ -96,10 +114,9 @@ pub(super) fn evaluate(
                 }
                 details.push(info);
                 let viable = proposal.as_ref().is_ok_and(|v| !selection::supply_deficit(&v.metrics));
-                batch.submit(proposal);
+                submit_or_finish!(proposal);
                 if batch.target().is_some_and(|v| !selection::supply_deficit(&v.metrics))
                     && (job.joint_search_steps == Some(1)
-                        || job.effort == Some(crate::plan::Effort::First)
                         || index > 0 && (!opening || viable || index >= job.joint_search_steps.unwrap_or(3)))
                 {
                     break;
@@ -119,7 +136,7 @@ pub(super) fn evaluate(
         let fallback_allowed=if job.best_effort {batch.leader()}else{batch.target()};
         if !alternate && (!screened || (incumbent.is_none() && fallback_allowed.is_none_or(|v|selection::supply_deficit(&v.metrics)))) {
             crate::progress::batch("布置独立生产排",1,1);
-            batch.submit(attempt(job,plan,trial).and_then(&mut validate));
+            submit_or_finish!(attempt(job,plan,trial).and_then(&mut validate));
         }
         if !alternate && !plan.processes.is_empty() && steps>0 && job.floor.is_empty() {
             crate::progress::batch("匹配相邻生产排",1,1);
@@ -144,7 +161,7 @@ pub(super) fn evaluate(
                         Err(reason)=>row["reason"]=serde_json::json!(reason),
                     }
                     details.push(row);
-                    batch.submit(proposal);
+                    submit_or_finish!(proposal);
                 },
                 Err(reason)=>details.push(serde_json::json!({"reason":reason})),
             }
@@ -188,7 +205,7 @@ pub(super) fn evaluate(
                 Err(e)=>stats["reason"]=serde_json::json!(e),
             }
             banks.push(stats);
-            batch.submit(proposal);
+            submit_or_finish!(proposal);
         }
         if let Some(mut cfg)=fallback.filter(|_|batch.leader().is_none()){
             cfg.allocation.insert("group_inputs".into(),serde_json::json!(false));
@@ -199,10 +216,10 @@ pub(super) fn evaluate(
                 Err(e)=>stats["reason"]=serde_json::json!(e),
             }
             banks.push(stats);
-            batch.submit(proposal);
+            submit_or_finish!(proposal);
         }
         if alternate && batch.leader().is_none() {
-            batch.submit(attempt(job,plan,trial).and_then(&mut validate));
+            submit_or_finish!(attempt(job,plan,trial).and_then(&mut validate));
         }
         if !banks.is_empty(){
             adaptive.get_or_insert_with(||serde_json::json!({}))["banks"]=Value::Array(banks);
@@ -248,7 +265,7 @@ pub(super) fn evaluate(
                     },
                     Err(reason) => stats["reason"] = serde_json::json!(reason),
                 }
-                batch.submit(candidate);
+                submit_or_finish!(candidate);
                 history.push(stats);
             }
             adaptive.get_or_insert_with(||serde_json::json!({}))["aisles"]=Value::Array(history);
@@ -260,6 +277,7 @@ pub(super) fn evaluate(
                 }
             }
         }
+        batch.retry_limits(plan, round, &mut validate);
         let (result,peers,cached)=batch.finish();
         return (Outcome{result,next:None,adaptive,near_miss,peers},cached);
     }
@@ -269,8 +287,7 @@ pub(super) fn evaluate(
         let mut proposal = job.clone();
         proposal.floor.remove("resolved");
         proposal.service_allocation = None;
-        let mut batch = Offers::new(job, trial, plans);
-        batch.submit(attempt(&proposal, plan, 0).and_then(&mut validate));
+        submit_or_finish!(attempt(&proposal, plan, 0).and_then(&mut validate));
         let (result, peers, cached) = batch.finish();
         return (
             Outcome { result, next: None, adaptive: None, near_miss, peers },
@@ -355,6 +372,7 @@ pub(super) fn evaluate(
     let incumbent = parent.and_then(|p| p.refit.as_ref());
     let offers = incumbent
         .or_else(|| raw.as_ref().ok().map(|v| &v.replay))
+        .filter(|_| !first)
         .map(|replay| super::lines::density(job, plan, replay, trial / plans.len()))
         .unwrap_or_default();
     let mut compact = None;
@@ -401,14 +419,7 @@ pub(super) fn evaluate(
     if let Some(child) = &mut next {
         child.refit = closest.or_else(|| incumbent.cloned());
     }
-    let mut batch = Offers::new(job, trial, plans);
-    batch.submit(result);
-    if job.effort == Some(crate::plan::Effort::First)
-        && batch.target().is_some_and(|c| !selection::supply_deficit(&c.metrics))
-    {
-        let (result, peers, cached) = batch.finish();
-        return (Outcome { result, next, adaptive: None, near_miss, peers }, cached);
-    }
+    submit_or_finish!(result);
     // A mixed intake competes against a fully routed independent supply.
     // It can change both the upstream fan-out and the required hand speeds.
     if (trial/plans.len())%4==1 && job.joint_search_steps!=Some(0) && job.floor.is_empty()
@@ -418,7 +429,7 @@ pub(super) fn evaluate(
     {
         let mut cfg=job.clone();
         cfg.design.insert("mixed_inlets".into(),Value::Bool(true));
-        batch.submit(attempt(&cfg,plan,trial/plans.len()).and_then(&mut validate));
+        submit_or_finish!(attempt(&cfg,plan,trial/plans.len()).and_then(&mut validate));
     }
     let mut adaptive = None;
     let mut spare = None;
@@ -454,7 +465,7 @@ pub(super) fn evaluate(
                 .floor
                 .insert("route_focus".into(), serde_json::json!(!focused));
             let other = attempt(&sibling, plan, round).and_then(&mut validate);
-            batch.submit(other);
+            submit_or_finish!(other);
         }
     }
     if job.recycle_overflow
@@ -467,7 +478,7 @@ pub(super) fn evaluate(
         let mut peer = job.clone();
         peer.floor
             .insert("recovery_links".into(), serde_json::json!(mode));
-        batch.submit(attempt(&peer, plan, round).and_then(&mut validate));
+        submit_or_finish!(attempt(&peer, plan, round).and_then(&mut validate));
         let mut columns = Vec::new();
         let (candidates, screen) = crate::salvage::opposed(job, plan, round);
         if !screen.is_null() {
@@ -492,7 +503,7 @@ pub(super) fn evaluate(
                 Err(e) => trace["reason"] = serde_json::json!(e),
             }
             columns.push(trace);
-            batch.submit(outcome);
+            submit_or_finish!(outcome);
         }
         if !columns.is_empty() {
             adaptive.get_or_insert_with(|| serde_json::json!({}))["recovery_columns"] = Value::Array(columns);
@@ -505,15 +516,15 @@ pub(super) fn evaluate(
                 Err(e) => serde_json::json!({"rows":2, "reason":e}),
             };
             adaptive.get_or_insert_with(|| serde_json::json!({}))["common_sorter"] = trace;
-            batch.submit(outcome);
+            submit_or_finish!(outcome);
         }
     }
     if let Some(sibling) = super::lines::end_fed(job, plan, trial / plans.len()) {
-        batch.submit(attempt(&sibling, plan, 0).and_then(&mut validate));
+        submit_or_finish!(attempt(&sibling, plan, 0).and_then(&mut validate));
     }
     if let Some(sibling) = super::lines::proposal(job, plan, trial / plans.len(), batch.target()) {
         let other = attempt(&sibling, plan, 0).and_then(&mut validate);
-        batch.submit(other);
+        submit_or_finish!(other);
     }
     timer.record("targets");
     if crate::placement::adaptive::enabled(job, plan, batch.target()) {
@@ -537,9 +548,9 @@ pub(super) fn evaluate(
             Err(error) => serde_json::json!({"reason":error}),
         };
         details["standard"] = serde_json::json!(batch.target().is_some());
-        batch.submit(alternative);
+        submit_or_finish!(alternative);
         if let Some(alt) = spare {
-            batch.submit(validate(alt));
+            submit_or_finish!(validate(alt));
         }
         adaptive = Some(details);
     }
@@ -550,14 +561,14 @@ pub(super) fn evaluate(
                 .as_ref()
                 .is_ok_and(|v| super::lines::reclaims(&base.metrics, &v.metrics))
             {
-                batch.submit(other);
+                submit_or_finish!(other);
             }
         }
     }
     if let Some(base) = batch.target() {
         for sibling in super::lines::collectors(job, plan, base) {
             let other = attempt(&sibling, plan, 0).and_then(&mut validate);
-            batch.submit(other);
+            submit_or_finish!(other);
         }
     }
     timer.record("adaptive");
@@ -581,7 +592,7 @@ pub(super) fn evaluate(
                 Err(e)=>serde_json::json!({"reason":e}),
             };
             reports.push(report);
-            batch.submit(attempt);
+            submit_or_finish!(attempt);
         }
         adaptive.get_or_insert_with(||serde_json::json!({}))[name]=serde_json::json!({
             "proposals":trace,"routed":reports,"settings":settings});
@@ -608,7 +619,7 @@ pub(super) fn evaluate(
                 Err(e)=>detail["reason"]=Value::String(e.clone()),
             }
             records.push(detail);
-            batch.submit(result);
+            submit_or_finish!(result);
             if batch.target().is_some() && records.len()>=job.joint_search_steps.unwrap_or(6).div_ceil(2){break;}
         }
         if !records.is_empty(){
@@ -664,8 +675,8 @@ pub(super) fn evaluate(
         }
         for values in others.into_iter().chain([other]){
             match values {
-                Ok(candidates)=>for c in candidates {batch.submit(validate(c));},
-                Err(reason)=>batch.submit(Err(reason)),
+                Ok(candidates)=>for c in candidates {submit_or_finish!(validate(c));},
+                Err(reason)=>submit_or_finish!(Err(reason)),
             }
         }
         trace["baseline"] = serde_json::json!(previous.is_some());
@@ -676,14 +687,14 @@ pub(super) fn evaluate(
     }
     timer.record("joint");
     if let Some((trace,offers))=super::neighborhood::explore(job,plan,trial/plans.len(),batch.leader()) {
-        for candidate in offers {batch.submit(validate(candidate));}
+        for candidate in offers {submit_or_finish!(validate(candidate));}
         adaptive.get_or_insert_with(||serde_json::json!({}))["repack"]=trace;
     }
     timer.record("neighborhood");
     if super::population::enabled(job,plan) {
         let round=trial/plans.len();
         let (trace,offspring)=super::population::explore(job,plan,round,branch,batch.growth_seed());
-        for v in offspring {batch.submit(validate(v));}
+        for v in offspring {submit_or_finish!(validate(v));}
         adaptive.get_or_insert_with(||serde_json::json!({}))["evolution"]=trace;
     }
     timer.record("population");
@@ -692,7 +703,7 @@ pub(super) fn evaluate(
         for proposal in alternatives{
             let checked=validate(proposal);
             admitted+=usize::from(checked.is_ok());
-            batch.submit(checked);
+            submit_or_finish!(checked);
         }
         trace["admitted"]=serde_json::json!(admitted);
         adaptive.get_or_insert_with(||serde_json::json!({}))["assembly"]=trace;
@@ -745,7 +756,7 @@ pub(super) fn evaluate(
                 represented.insert(family);
             }
             admitted+=1;
-            batch.submit(Ok(v));
+            submit_or_finish!(Ok(v));
         }
     }
     if explored>0 || !surveys.is_empty(){
@@ -767,7 +778,7 @@ pub(super) fn evaluate(
         let routed=report["routed"].as_u64().unwrap_or_default() as usize;
         remaining=remaining.saturating_sub(if routed==0 {width}else{routed});
         cuts.push(report);
-        for child in children {batch.submit(validate(child));}
+        for child in children {submit_or_finish!(validate(child));}
     }
     if !cuts.is_empty(){
         adaptive.get_or_insert_with(||serde_json::json!({}))["adjacent_envelopes"]=serde_json::Value::Array(cuts);
@@ -783,7 +794,7 @@ pub(super) fn evaluate(
             }
             Err(reason)=>trace["reason"]=serde_json::json!(reason),
         }
-        batch.submit(proposal);
+        submit_or_finish!(proposal);
         adaptive.get_or_insert_with(||serde_json::json!({}))["redistribution"]=trace;
     }
     timer.record("redistribution");
@@ -802,9 +813,15 @@ pub(super) fn evaluate(
             Err(reason)=>trace["reason"]=serde_json::json!(reason),
         }
         rerouted.push(trace);
-        batch.submit(proposal);
+        submit_or_finish!(proposal);
     }
-    let terminals=batch.leader().map(|p|super::transport::terminals(job,plan,p)).unwrap_or_default();
+    let mut terminals = batch.leader()
+        .map(|p| super::transport::terminals(job, plan, p)).unwrap_or_default();
+    // A tolerance can favor a different floor once growth has finished.
+    // Release its inlet and pickup choices as well as the minimum-area seed.
+    if let Some(preferred) = batch.preferred_floor() {
+        terminals.extend(super::transport::terminals(job, plan, preferred));
+    }
     for settings in terminals{
         let mut trace=serde_json::json!({"movable_inputs":settings.allocation.contains_key("movable_inputs"),
             "inventory_contacts":settings.allocation.contains_key("inventory_contacts")});
@@ -819,58 +836,22 @@ pub(super) fn evaluate(
             Err(reason)=>trace["reason"]=serde_json::json!(reason),
         }
         rerouted.push(trace);
-        batch.submit(proposal);
+        submit_or_finish!(proposal);
     }
     if let Some((trace,children))=batch.leader().and_then(|v|super::reopen::distribute(job,plan,v,trial/plans.len())){
-        for v in children {batch.submit(validate(v));}
+        for v in children {submit_or_finish!(validate(v));}
         adaptive.get_or_insert_with(||serde_json::json!({}))["supply_layouts"]=trace;
     }
     if !rerouted.is_empty() {
         adaptive.get_or_insert_with(||serde_json::json!({}))["routing"]=Value::Array(rerouted);
     }
     timer.record("routing");
-    // Some floor builders apply the size target before they can route anything.
-    // Reopen those placements without changing the production or equipment plan.
-    if super::limits::active(job)
-        && batch
-            .leader()
-            .is_none_or(|v| super::limits::penalty(job, &v.metrics).0 > 0.)
-    {
-        let round = trial / plans.len();
-        let both = job.max_depth.is_some() && job.max_interface.is_some();
-        let mut last = None;
-        for keep in [Some("max_depth"), Some("max_interface_width"), None] {
-            if !both && keep.is_some() {
-                continue;
-            }
-            let other = super::limits::fallback(job, plan, round, keep).and_then(&mut validate);
-            if let Err(e) = &other {
-                last = Some(e.clone());
-            }
-            batch.submit(other);
-            if batch
-                .leader()
-                .is_some_and(|v| super::limits::penalty(job, &v.metrics).0 == 0.)
-            {
-                break;
-            }
-        }
-        if batch.leader().is_none() {
-            if let Some(reason) = last {
-                let scope = if both {
-                    "已分别保留进深、保留接口边长，再放宽全部布局指标"
-                } else {
-                    "已放宽布局指标重试"
-                };
-                batch.error = Some(format!("{reason}。{scope}，仍未完成布局"));
-            }
-        }
-    }
+    batch.retry_limits(plan, trial / plans.len(), &mut validate);
     timer.record("fallback");
     // A different tap can change a whole collector. Compare complete routes
     // after recording the parent moves so a tie cannot erase their descendants.
     for proposal in super::lines::perimeter_taps(job, plan, trial / plans.len()) {
-        batch.submit(attempt(&proposal, plan, 0).and_then(&mut validate));
+        submit_or_finish!(attempt(&proposal, plan, 0).and_then(&mut validate));
     }
     timer.record("perimeter_taps");
     if job.update_priority() && job.design.is_empty() && job.floor.is_empty()
@@ -905,7 +886,7 @@ pub(super) fn evaluate(
                         } else if let Err(e)=&result {row["reason"]=serde_json::json!(e);}
                         attempts.push(row);
                         let done=result.is_ok();
-                        batch.submit(result);
+                        submit_or_finish!(result);
                         if done {break}
                     }
                     trace["routed"]=Value::Array(attempts);
@@ -1062,6 +1043,17 @@ impl<'a> Offers<'a> {
         self.candidates.get(self.incumbent).map(|(v, _)| v)
     }
 
+    fn preferred_floor(&self) -> Option<&Candidate> {
+        if !selection::needs_peers(self.job) || self.candidates.len() < 2 {
+            return None;
+        }
+        let metrics = self.candidates.iter().map(|(v, _)| &v.metrics).collect::<Vec<_>>();
+        let best = selection::select_metrics(self.job, &metrics).ok()??;
+        let candidate = &self.candidates[best].0;
+        (best != self.incumbent && placement_key(&candidate.replay) != placement_key(&self.leader()?.replay))
+            .then_some(candidate)
+    }
+
     /// The final area tolerance applies after shrinking. Within a set of
     /// independent floors start the next assignment from the tightest frame.
     fn growth_seed(&self) -> Option<&Candidate> {
@@ -1085,18 +1077,70 @@ impl<'a> Offers<'a> {
             .filter(|v| super::limits::penalty(self.job, &v.metrics).0 == 0.)
     }
 
+    fn ready(&self) -> bool {
+        self.leader().is_some_and(|v| !selection::supply_deficit(&v.metrics))
+    }
+
+    fn retry_limits(
+        &mut self,
+        plan: &Plan,
+        round: usize,
+        validate: &mut dyn FnMut(Candidate) -> Answer<Candidate>,
+    ) {
+        let job = self.job;
+        // Some floor builders apply the size target before they can route anything.
+        // Reopen those placements without changing the production or equipment plan.
+        if super::limits::active(job)
+            && self
+                .leader()
+                .is_none_or(|v| super::limits::penalty(job, &v.metrics).0 > 0.)
+        {
+            let both = job.max_depth.is_some() && job.max_interface.is_some();
+            let mut last = None;
+            for keep in [Some("max_depth"), Some("max_interface_width"), None] {
+                if !both && keep.is_some() {
+                    continue;
+                }
+                crate::progress::stage(match keep {
+                    Some("max_depth") => "保留进深上限重新排布",
+                    Some(_) => "保留接口宽度重新排布",
+                    None => "放宽布局指标重新排布",
+                });
+                let other = super::limits::fallback(job, plan, round, keep).and_then(&mut *validate);
+                if let Err(e) = &other {
+                    last = Some(e.clone());
+                }
+                self.submit(other);
+                if self.ready() && (job.effort == Some(crate::plan::Effort::First) || self.target().is_some())
+                {
+                    break;
+                }
+            }
+            if self.leader().is_none() {
+                if let Some(reason) = last {
+                    let scope = if both {
+                        "已分别保留进深、保留接口边长，再放宽全部布局指标"
+                    } else {
+                        "已放宽布局指标重试"
+                    };
+                    self.error = Some(format!("{reason}。{scope}，仍未完成布局"));
+                }
+            }
+        }
+    }
+
     // The coordinator commits trials. A worker can expose a complete
     // incumbent without advancing counters or rerunning its placement.
     #[cfg(target_arch = "wasm32")]
     fn show_leader(&mut self) {
         let (candidate, fingerprint) = &self.candidates[self.incumbent];
-        if self.trial != 0 || self.preview == Some(*fingerprint)
-            || candidate.b.entities.len() < 128 || self.plans.is_empty()
+        if self.preview == Some(*fingerprint) || self.plans.is_empty()
+            || selection::supply_deficit(&candidate.metrics)
         {
             return;
         }
         self.preview = Some(*fingerprint);
-        crate::progress::preview(super::Search::describe(self.job, self.plans, candidate, 1, 1));
+        crate::progress::preview(super::Search::describe(self.job, self.plans, candidate, self.trial + 1, 1));
     }
 
     fn submit(&mut self, offer: Answer<Candidate>) {
@@ -1111,6 +1155,10 @@ impl<'a> Offers<'a> {
         let signature = super::telemetry::fingerprint(&v.b);
         if !self.signatures.insert(signature) {
             return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if v.replay["first_route"].is_null() || self.job.first_route.is_some() {
+            crate::progress::candidate(&super::telemetry::row(self.job, &v, signature));
         }
         self.candidates.push((v, signature));
         if self.candidates.len() == 1 {
@@ -1196,6 +1244,29 @@ mod tests {
             expanded.push(placement_key(replay));
         }
         assert!(batch.compaction_parent(&expanded).is_none());
+    }
+
+    #[test]
+    fn pattern_tolerance_can_reopen_a_distinct_floor_for_compaction() {
+        let cfg = r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"],"optimize":[{"area":0.1},"pattern_score"]}"#;
+        let job = Job::parse(cfg).unwrap();
+        let plan = crate::plan::for_layout(&job).unwrap();
+        let mut batch = Offers::new(&job, 0, &[]);
+        for (area, pattern, x) in [(100, 70, 1), (106, 88, 2), (117, 99, 3)] {
+            let mut v = attempt(&job, &plan, 0).unwrap();
+            let b = std::mem::take(&mut v.b);
+            v.b.append(&b, P(x, 0)).unwrap();
+            v.metrics["area"] = json!(area);
+            v.metrics["pattern_score"] = json!(pattern);
+            v.replay = json!({"floor":{"assignment":{"sites":[[0,0,x,0]]}}});
+            batch.submit(Ok(v));
+        }
+        assert_eq!(batch.leader().unwrap().metrics["area"], 100);
+        assert_eq!(batch.preferred_floor().unwrap().metrics["area"], 106);
+        batch.candidates[1].0.replay = batch.leader().unwrap().replay.clone();
+        batch.candidates[1].0.replay["allocation"] = json!({"movable_inputs":true});
+        batch.candidates[0].0.replay["allocation"] = json!({});
+        assert!(batch.preferred_floor().is_none());
     }
 
     #[test]

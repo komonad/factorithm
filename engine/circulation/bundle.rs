@@ -283,7 +283,9 @@ pub(super) fn try_place(
     // machine anchors. Every retry starts before placing the supply pieces.
     let mut excluded = BTreeSet::new();
     let mut first = None;
-    for retry in 0..4 {
+    // The opening varies the entire bank before revisiting fuel anchors.
+    let retries = if c.job.first_route.is_some() { 1 } else { 4 };
+    for retry in 0..retries {
         let mut candidate = b.clone();
         match connect(
             &mut candidate,

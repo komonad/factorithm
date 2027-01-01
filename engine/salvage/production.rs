@@ -199,17 +199,30 @@ impl<'a> Network<'a> {
     /// origins can use one lane group per row without further fan-out.
     pub fn inlets(&self, job: &Job, rows: i32, banks: i32) -> i32 {
         let minimum = self.input_belts();
-        if !unstacked()
-            || job
-                .constraints
-                .get("minimum_input_belts")
-                .is_some_and(|v| v == true)
-        {
+        if !unstacked() || job.constraints.get("minimum_input_belts").is_some_and(|v| v == true) {
             return minimum;
         }
         let available = self.root.runs_s / job.utilization.min(0.93);
         let rate = crate::catalog::data().belt_rate(self.feed);
         minimum.max(((available / rate).ceil() as i32).min(rows * banks))
+    }
+
+    /// A non-binary fanout alternates locally. Before backpressure the
+    /// busiest outlet sees more than the mean and can stall one lane.
+    /// Additional inlets help only while the feed is the limiting cut.
+    pub fn manifold_inlets(&self, job: &Job, rows: i32, banks: i32, take: f64) -> i32 {
+        let minimum = self.inlets(job, rows, banks);
+        let outlets = rows * banks;
+        let balanced = minimum > 0 && outlets % minimum == 0
+            && (outlets as u32 / minimum as u32).is_power_of_two();
+        if unstacked() || balanced || outlets <= minimum || minimum == 0
+            || job.constraints.get("minimum_input_belts").is_some_and(|v| v == true)
+        {
+            return minimum;
+        }
+        let rate = crate::catalog::data().belt_rate(self.feed);
+        let useful = (self.root.runs_s / job.utilization.min(0.93)).min(take * f64::from(outlets));
+        minimum.max(((useful / rate - EPS).ceil() as i32).min(outlets))
     }
 
     /// Independent draws split the external supply uniformly across banks.
@@ -335,4 +348,26 @@ impl Branch {
 
 pub(super) fn branch_rate(op: &Process) -> f64 {
     Branch::new(op, 2, 2).rate
+}
+
+#[test]
+fn only_unequal_stacked_fanout_reserves_an_extra_inlet() {
+    use serde_json::json;
+
+    let mut config: serde_json::Value =
+        serde_json::from_str(include_str!("../../examples/fulgora-orbit.json")).unwrap();
+    config["levels"]["scrap-recycling"] = json!(5);
+    let job = Job::parse(&config.to_string()).unwrap();
+    let plan = crate::plan::for_layout(&job).unwrap();
+    let panel = crate::placement::regions::divide(&plan, 2);
+    let net = Network::new(&panel).unwrap();
+    job.inserters.scope(|| {
+        let minimum = net.input_belts();
+        assert_eq!(net.manifold_inlets(&job, 4, 3, 180.), minimum);
+        assert_eq!(net.manifold_inlets(&job, 3, 3, 180.), minimum + 1);
+        assert_eq!(net.manifold_inlets(&job, 3, 3, 160.), minimum);
+        let mut fixed = job.clone();
+        fixed.constraints.insert("minimum_input_belts".into(), json!(true));
+        assert_eq!(net.manifold_inlets(&fixed, 3, 3, 180.), minimum);
+    });
 }

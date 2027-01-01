@@ -72,6 +72,32 @@ fn centers(part: &Tile) -> Answer<BTreeMap<i32, i32>> {
     Ok(caps)
 }
 
+/// Preserve the lane assignment, feeder load and fluid port of each panel.
+/// External supplies never share capacity across a panel boundary.
+pub(super) fn independent(
+    _: &Job,
+    _: &Plan,
+    part: &Tile,
+    _: P,
+    count: i32,
+    pitch: i32,
+    _: i32,
+) -> Answer<(Board, usize)> {
+    let mut b = Board::default();
+    for i in 0..count {
+        for (p, item, out) in &part.pins {
+            if *out { continue; }
+            if p.0 != 0 { return Err("分区输入端没有沿边排列".into()); }
+            let target = *p + P(0, i * pitch);
+            b.port(target, item, false)?;
+            if let Some(&load) = part.feeder_load.get(p) {
+                b.feeder_load.insert(target, load);
+            }
+        }
+    }
+    Ok((b, 0))
+}
+
 pub(super) fn build(
     job: &Job,
     plan: &Plan,

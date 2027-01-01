@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createSearch, threadOptions } from "../web/engine.js";
 import { plannedMachines, elapsedTime, layoutWarning, searchStatus } from "../web/controls.js";
-import { bestCurve, bestMetric, recordBest, taskText } from "../web/progress.js";
-import { budgetError, exampleDraft, normalizeEffort, nextEffort, selectEffort, effortHint, stopMessage } from "../web/effort.js";
+import { candidateArchive } from "../web/candidates.js";
+import { bestCurve, bestMetric, journey, recordBest, taskText } from "../web/progress.js";
+import { budgetError, exampleDraft, lightDevice, normalizeEffort, nextEffort, selectEffort, effortHint, stopMessage } from "../web/effort.js";
 
 test("one-sided misses and connected supply are distinct from a delivered result", () => {
   const miss = { depth: 61, interface_width: 12, excess: 2 };
@@ -654,6 +655,12 @@ test("layout targets report excess, percentage points and minimum inlet counts",
   assert.match(message, /进深 34（目标 30，超出 4）/);
   assert.match(message, /生产建筑占地率 35%（目标 40%，差 5 个百分点）/);
   assert.match(message, /输入带 4（目标 3，超出 1）/);
+  assert.equal(layoutWarning([
+    { key: "max_interface_width", actual: 26, limit: 25, delta: 1 },
+    { key: "max_depth", actual: 110, limit: 70, delta: 40 },
+    { key: "minimum_input_belts", actual: 4, limit: 3 },
+  ], [{ key: "max_depth", label: "最大进深" }], true),
+  "接口宽度超出 1 格 · 进深超出 40 格 · 输入带超出 1");
   const state = { completed: 3, stop_reason: "no_layout", reason: "布线剩余 2 处冲突" };
   assert.match(stopMessage(state), /2 处冲突/);
   assert.match(stopMessage({ ...state, solved: 1 }), /已保留/);
@@ -693,4 +700,134 @@ test("a candidate index survives route stages while trial progress stays separat
   assert.equal(last.completed, 1);
   assert.equal(last.tasks.length, 0);
   search.close();
+});
+
+test("a constrained device uses one automatic slot and still permits an explicit thread count", () => {
+  assert.equal(lightDevice({ userAgentData: { mobile: true } }, false), true);
+  assert.equal(lightDevice({ deviceMemory: 2 }, false), true);
+  assert.equal(lightDevice({ deviceMemory: 8 }, true), true);
+  assert.equal(lightDevice({ deviceMemory: 8 }, false), false);
+  assert.deepEqual(threadOptions(8, true), { auto: 1, max: 8 });
+  assert.deepEqual(threadOptions(8, false), { auto: 4, max: 8 });
+});
+
+test("a displayed layout survives a weaker first pass and retains its search record", async () => {
+  const reference = { metrics: { area: 90 }, search: { attempts: 5, solved: 4 } };
+  const calls = [];
+  const events = [];
+  const search = createSearch({ effort: "first" }, {
+    async call(op, data, signal, onProgress) {
+      calls.push(op);
+      if (op === 3) return { steps: 5 };
+      if (op === 4) {
+        onProgress({ preview: { metrics: { area: 121 } } });
+        return { best_trial: 0, solved: 1, stop_reason: "first", best_metrics: { area: 110 } };
+      }
+      assert.equal(op, 17);
+      assert.deepEqual(data, reference.metrics);
+      return { retain: true };
+    },
+  }, 1, reference);
+  await search.run((e) => events.push(e), new AbortController().signal);
+  assert.deepEqual(calls, [3, 4, 17]);
+  assert.equal(events.at(-1).retained, true);
+  assert.ok(events.every((e) => !e.preview && !e.layout));
+  assert.deepEqual(reference.search, { attempts: 5, solved: 4 });
+});
+
+test("the candidate journey follows retries, supply and the first usable layout", () => {
+  const state = { trial: null, tasks: [], effort: "first" };
+  const step = () => journey(state, "搜索中", true);
+  assert.match(step().title, /物料.*1\/5/);
+  state.planned = true;
+  state.tasks.push({ phase: 1, batch: { index: 2, count: 8 } });
+  assert.match(step().detail, /2 \/ 8/);
+  state.tasks[0] = { phase: 2, conflicts: 9, least: 4 };
+  assert.match(step().title, /管带.*3\/5/);
+  assert.match(step().work, /9 处/);
+  assert.match(step().detail, /4 处/);
+  state.tasks[0] = { phase: 3 };
+  assert.match(step().title, /校核.*4\/5/);
+  state.trial = 0;
+  state.best_metrics = { connected_supply: 0.875 };
+  state.nearestSupply = 0.875;
+  state.furthest = 3;
+  state.tasks[0] = { phase: 1 };
+  assert.match(step().next, /87.5%/);
+  assert.match(journey(state, "停止", false).work, /校核/);
+  state.best_metrics = { connected_supply: 1, foreign_contacts: 1 };
+  assert.equal(step().current, 1);
+  state.best_metrics = { connected_supply: null };
+  assert.equal(step().current, 5);
+  state.best_metrics = { connected_supply: 1 };
+  assert.equal(journey(state, "完成", false).title, "蓝图可用");
+  state.retained = true;
+  assert.match(journey(state, "完成", false).title, /保留/);
+  state.trial = null;
+  state.retained = false;
+  state.previewed = true;
+  assert.equal(step().current, 5);
+  state.effort = "balanced";
+  state.stagnant = 6;
+  assert.match(step().detail, /6 轮/);
+});
+
+test("candidate history preserves the incumbent and scalar metrics under eviction", () => {
+  const history = candidateArchive(4, 2);
+  const sample = (signature, area) => ({
+    signature, metrics: { area, pipe_tiles: 0, ignored: [1], connected_supply: null },
+  });
+  const board = { layout: { entities: [1, 2, 3] } };
+  history.add(sample("original", 20), 0, board, true);
+  history.add(sample("winner", 16), 15);
+  history.add({ signature: "winner", metrics: { arms: 4 } }, 30, board);
+  assert.equal(history.count, 1);
+  assert.deepEqual(history.entries()[0].metrics, { area: 16, pipe_tiles: 0, arms: 4 });
+  assert.equal(history.entries()[0].time, 15);
+  for (let i = 1; i <= 5; i++) history.add(sample("other" + i, 20 + i), 40 + i);
+  assert.equal(history.size, 4);
+  assert.deepEqual(history.entries().map((row) => row.signature), ["winner", "other5", "other4", "original"]);
+  history.add(sample("other5", 25), 100, board);
+  assert.equal(history.count, 6);
+  assert.equal(history.leader, "other5");
+  assert.equal(history.entries().filter((row) => row.layout).length, 2);
+  assert.equal(history.entries().find((row) => row.reference).layout, undefined);
+  history.clear();
+  assert.equal(history.size, 0);
+  assert.equal(history.count, 0);
+  assert.equal(history.leader, null);
+});
+
+test("restored drawings group repeated measurements while preserving distinct routes and promotions", () => {
+  const history = candidateArchive();
+  const metrics = {
+    depth: 32, interface_width: 20, area: 640, non_routing_occupancy: 0.6, machine_occupancy: 0.3,
+    belt_tiles: 85, pipe_tiles: 0, machines: 21, arms: 32, splitters: 3, pattern_score: 80,
+  };
+  const layout = { layout: { entities: [] } };
+  history.add({ signature: "original", metrics }, 0, layout, true);
+  history.add({ signature: "a", metrics: { ...metrics, machine_occupancy: 0.1 + 0.2 } }, 80);
+  assert.equal(history.size, 1);
+  assert.equal(history.count, 0);
+  history.add({ signature: "b", metrics: { ...metrics, pattern_score: 79 } }, 90);
+  history.add({ signature: "c", metrics, deficit: true }, 100);
+  history.add({ signature: "d", metrics: { area: 640 } }, 110);
+  history.add({ signature: "a", metrics }, 120, layout);
+  assert.deepEqual(history.entries().map((row) => row.signature), ["a", "d", "c", "b", "original"]);
+  history.clear();
+  history.add({ signature: "known", metrics }, 0, layout, true);
+  history.add({ signature: "other", metrics }, 10);
+  assert.equal(history.size, 2);
+});
+
+test("large blueprints keep the selected drawing while limiting historical entities", () => {
+  const history = candidateArchive(1);
+  const layout = { layout: { entities: new Array(8200) } };
+  history.add({ signature: "reference" }, 0, layout, true);
+  history.add({ signature: "large" }, 10, layout);
+  history.add({ signature: "other" }, 20);
+  const [selected, previous] = history.entries();
+  assert.equal(selected.layout, layout);
+  assert.equal(previous.reference, true);
+  assert.equal(previous.layout, undefined);
 });

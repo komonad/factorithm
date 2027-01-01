@@ -1159,6 +1159,13 @@ pub(super) fn options(job: &Job, plan: &Plan, base: Shape, surveys: &mut Vec<Val
     for shape in
         layouts.flat_map(|shape| flows.iter().map(move |&through| Shape { through, ..shape }))
     {
+        if job.first_route.is_some() {
+            let pose = shape.nesting.unwrap();
+            if !shape.paired_return || !pose.compact_ends || pose.fill_output
+            {
+                continue;
+            }
+        }
         let sized = shape.nesting.unwrap().fill_output;
         let plan = if sized {
             envelope.as_ref().unwrap()
@@ -1220,7 +1227,17 @@ pub(super) fn options(job: &Job, plan: &Plan, base: Shape, surveys: &mut Vec<Val
             census.register(&loose, shape, subset, Some(limit - 1));
         }
     }
-    census.queue(job.connected())
+    let mut jobs = census.queue(job.connected());
+    if job.first_route.is_some() {
+        // A released contact can make neighbouring offsets possible.
+        // Spend the first probes on distinct geometry before routing the
+        // same placement from the other end of its return belt.
+        let mut seen = BTreeSet::new();
+        jobs.sort_by_key(|s| s.nesting.map(|p| (p.extent, p.mobile == 0)));
+        jobs.retain(|s| s.nesting.is_none_or(|p| seen.insert((p.offsets, p.reflected))));
+        jobs.truncate(10);
+    }
+    jobs
 }
 
 #[derive(Default)]

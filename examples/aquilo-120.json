@@ -75,12 +75,12 @@
       "express"
     ],
     "input": {
-      "tier": "express",
-      "stacked": true
+      "tier": "basic",
+      "stacked": false
     },
     "output": {
-      "tier": "express",
-      "stacked": true
+      "tier": "basic",
+      "stacked": false
     }
   }
 }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
+import { pipeFace } from "../web/tracks.js";
 import { recyclerDrop } from "../web/preview.js";
 
 const site = "dist/web/";
@@ -72,6 +73,11 @@ const examples = JSON.parse(read("examples.json"));
 const gallery = JSON.parse(readFileSync("web/gallery.json", "utf8"));
 const visible = examples.filter(entry => !entry.hidden);
 assert.deepEqual(visible.map(e => e.id), gallery.map(e => e.id));
+const ice = visible.filter(({ config }) => config.surface === "aquilo");
+for (const [stage, item] of [["玄冥", "ice-platform"], ["玄冥", "cryogenic-science-pack"], ["传说", "cryogenic-science-pack"]]) {
+  assert.ok(ice.some((entry) => entry.stage === stage && entry.result.outputs_s[item] > 0),
+    `aquilo · ${stage} · ${item}`);
+}
 const builds = new Set();
 for (const { id, result } of visible) {
   const digest = createHash("sha256").update(result.construction_blueprint).digest("hex");
@@ -149,6 +155,22 @@ function checkPipeEnds({ entities, fluid_ports = [], links = [] }, id) {
     const pipe = pipes.get(key(x, y));
     if (pipe && (!pipe.item || pipe.item === item))
       sockets.add(key(x, y) + "/" + ((d / 4 + 2) % 4));
+  }
+  // Pump ends and tank corners can terminate either surface or buried runs.
+  for (const mark of entities) {
+    const [cx, cy, w, h, , name, , , , , items] = mark;
+    if (name !== "pump" && name !== "storage-tank" && !name.endsWith("-valve")) continue;
+    for (let x = cx - (w - 1) / 2; x < cx + w / 2; x++) {
+      for (let y = cy - (h - 1) / 2; y < cy + h / 2; y++) {
+        for (const [i, [dx, dy]] of directions.entries()) {
+          if (!pipeFace(mark, i, x, y)) continue;
+          const pos = key(x + dx, y + dy);
+          const pipe = pipes.get(pos);
+          if (pipe && (!pipe.item || !items?.length || items.includes(pipe.item)))
+            sockets.add(pos + "/" + ((i + 2) % 4));
+        }
+      }
+    }
   }
   for (const [a, b, x, y, fluid] of links) {
     if (!fluid) continue;
@@ -230,11 +252,14 @@ for (const { id, result, config, evidence } of examples) {
     assert.ok(Math.abs(withdrawn - target * record.window_s) < 1e-6, id + " " + product);
   }
   const plant = result.layout.entities.filter((e) => !e[5].startsWith("ee-"));
-  // Site indices refer to the full entity list. A storage silo has no
-  // launch assignment and contributes neither capacity nor machine area.
-  const machines = result.layout.entities.filter((e, i) => !e[5].startsWith("ee-") &&
-    (e[6] || producers.has(e[5]) ||
-     (result.layout.node_sites?.[i] && producingDevices.has(devices[e[5]]?.kind))));
+  // Thermal services generate heat without an explicit node assignment.
+  // A silo used for inventory has no launch site or production capacity.
+  const machines = result.layout.entities.filter((e, i) => {
+    const kind = devices[e[5]]?.kind;
+    const active = kind !== "rocket-silo" || result.layout.node_sites?.[i];
+    return !e[5].startsWith("ee-") && (e[6] || producers.has(e[5]) ||
+      (active && producingDevices.has(kind)));
+  });
   const tiles = machines.reduce((sum, e) => sum + e[2] * e[3], 0);
   assert.equal(result.metrics.machines, machines.length, id);
   assert.equal(result.metrics.machine_tiles, tiles, id);

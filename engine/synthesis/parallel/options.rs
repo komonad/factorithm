@@ -153,11 +153,16 @@ pub(crate) fn offers(
             .unwrap_or_default();
         let mut result = Vec::new();
         let can_resize = !job.power.contains_key("pole") && job.grid_alignment() != "strict";
-        for shape in choices {
+        for mut shape in choices {
+            if job.first_route.is_some() && can_resize {
+                if let Some(pose) = shape.nesting.as_mut().filter(|p| p.probe_small()) {
+                    pose.medium_grid = true;
+                }
+            }
             let mut cfg = job.clone();
             cfg.floor.insert("parallel_rows".into(), json!(shape));
             result.push((result.len(), cfg.clone()));
-            if let Some(mut nesting) = shape.nesting.filter(|k| can_resize && k.probe_small()) {
+            if let Some(mut nesting) = shape.nesting.filter(|k| can_resize && !k.medium_grid && k.probe_small()) {
                 nesting.medium_grid = true;
                 let variant = Shape {
                     nesting: Some(nesting),
@@ -275,4 +280,26 @@ pub(crate) fn offers(
         );
     }
     out
+}
+
+/// Trial one pose per inlet family before widening the route search.
+pub(crate) fn opening(cfg: &Job, plan: &Plan, round: usize) -> Vec<(usize, Job)> {
+    let mut shapes = offers(cfg, plan, round, &mut Vec::new());
+    // Independent and lane-paired inlets have fewer junctions to negotiate.
+    if cfg.beacons {
+        shapes.truncate(10);
+        return shapes;
+    }
+    shapes.sort_by_key(|(_, shape)| {
+        let rows = &shape.floor["parallel_rows"];
+        (
+            rows["inlet"] == "crossed",
+            rows["side_transfer"] == true,
+            rows["buried_feed"] == true,
+            rows["gap"] == 1,
+        )
+    });
+    let mut families = std::collections::BTreeSet::new();
+    shapes.retain(|(kind, _)| families.insert(*kind));
+    shapes
 }

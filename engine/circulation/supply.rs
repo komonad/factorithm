@@ -75,7 +75,7 @@ pub(super) fn half(
             p(separator + dx, line - 1),
             inside,
             solid(c.split)?,
-            true,
+            stack_drop(c.split, solid(c.split)?, 3),
             false,
         )?;
     }
@@ -98,7 +98,15 @@ pub(super) fn half(
         false,
         false,
     )?;
-    b.underground(p(refine, lithium - 4), p(refine, 8), inside, 1)?;
+    let from = p(refine, lithium - 4);
+    let to = p(refine, 8);
+    if from.distance(to) < 2 {
+        for j in 0..=from.distance(to) {
+            b.belt(from.step(inside, j), inside)?;
+        }
+    } else {
+        b.underground(from, to, inside, 1)?;
+    }
     hand(b, p(refine - 3, lithium), W, solid_feed, false, false)?;
     b.belt(
         p(refine - 4, lithium),
@@ -120,7 +128,7 @@ pub(super) fn half(
         p(refine, lithium + 3),
         inside,
         solid(c.refining)?,
-        true,
+        stack_drop(c.refining, solid(c.refining)?, 1),
         false,
     )?;
     for x in refine..bend {
@@ -136,7 +144,8 @@ pub(super) fn half(
         let x = f.supply + 4 * j;
         b.machine(c.smelt, p(x, center - 1), N)?;
         hand(b, p(x, center + 1), out, solid(c.refining)?, false, false)?;
-        hand(b, p(x, center - 3), out, solid(c.smelt)?, true, false)?;
+        let plate = solid(c.smelt)?;
+        hand(b, p(x, center - 3), out, plate, stack_drop(c.smelt, plate, 1), false)?;
         if c.smelt.beacons {
             b.beacon(p(x, center + 4))?;
         }
@@ -224,7 +233,7 @@ pub(super) fn top_up(b: &mut Board, anchor: P, s: i32, fluid: &str) -> Answer<(P
 }
 
 pub(super) fn header(b: &mut Board, c: &Cycle<'_>, f: &Frame, s: i32) -> Answer<()> {
-    header_at(b, c, f, s, f.offset - 9, None)
+    header_at(b, c, f, s, f.offset - f.inner_header, None)
 }
 
 /// Two spans can cross on different layers without exchanging fluid.
@@ -271,22 +280,52 @@ fn fuel(b: &mut Board, c: &Cycle<'_>, f: &Frame, trial: usize) -> Answer<()> {
         .into_iter()
         .map(|x| x + start::WIDTH)
         .collect::<Vec<_>>();
+    let last_donor = *stops.last().unwrap();
     stops.extend([f.supply - 12, f.supply - 8]);
     for s in [-1, 1] {
         let origin = start::WIDTH + if s > 0 { 19 } else { 20 };
         let pitch = 28 + 4 * ((trial % 3) as i32);
         let mut x = origin;
         while x < limit - 3 {
-            let pos = f.at(x, s, 3);
-            crate::heat::self_fueled::install(b, pos, forward(-s), 0, k, 0)?;
-            stops.push(x);
+            // A tighter donor bank may occupy the nominal burner bay.
+            // Search the free interval of this fuel segment on the same face.
+            let center = |at| f.at(at, s, 3);
+            let available = |&at: &i32| {
+                let p = center(at);
+                square(p, 3).chain([p.step(forward(-s), 2)]).all(|q|
+                    b.get(q).is_none() && !b.openings.contains_key(&q) && !b.heat_clearance.contains(&q))
+            };
+            let anchor = if f.inner_header < 9 {
+                let lo = (x - pitch / 2).max(start::WIDTH + 8);
+                let hi = (x + pitch / 2).min(limit - 3);
+                let Some(at) = (lo..=hi).filter(available).min_by_key(|at| (at.abs_diff(x), *at)) else {
+                    // An obstructed bay can draw heat from the adjacent banks.
+                    // Commissioning checks capacity and the cold-start path.
+                    x += pitch;
+                    continue;
+                };
+                at
+            } else {
+                x
+            };
+            crate::heat::self_fueled::install(b, center(anchor), forward(-s), 0, k, 0)?;
+            stops.push(anchor);
             x += pitch;
         }
+    }
+    // The starter reads inventory on surface belts following the last
+    // donor. Keep taps when a relocated burner leaves a long buried run.
+    let exposed = !stops.iter().any(|&x| x > last_donor && x - last_donor <= 3);
+    if exposed {
+        stops.extend((1..=3).map(|dx| last_donor + dx));
     }
     stops.sort_unstable();
     stops.dedup();
     stops.push(limit);
     span(b, P(0, f.mid), &stops, trial)?;
+    if exposed {
+        crate::heat::ignition::reserve_reader(b, P(last_donor, f.mid))?;
+    }
     let rate = c.fuel.runs_s * c.fuel.outputs[k];
     if rate > data().belt_rate(k) * 0.5 {
         crate::recovery::install(b, P(limit, f.mid), E, -1, k, rate / 2. * 1.25, c.job)?;
@@ -306,7 +345,11 @@ pub(super) fn fluids(b: &mut Board, plan: &Plan, height: i32, shift: i32) -> Ans
     for (i, k) in fluids.iter().enumerate() {
         let y = 2 + (i as i32 * 2 + 1) * (height - 4) / (fluids.len() as i32 * 2);
         if !b.ports.iter().any(|(_, name, out)| !out && name == *k) {
-            b.port(P(0, y + shift), k, false)?;
+            let slot = (1..height-1)
+                .filter(|&r| b.get(P(0, r + shift)).is_none())
+                .min_by_key(|r| (r.abs_diff(y), *r))
+                .ok_or("供料侧没有空余流体接口")?;
+            b.port(P(0, slot + shift), k, false)?;
         }
     }
     Ok(())
@@ -363,7 +406,7 @@ fn panel(
     }
     for s in [-1, 1] {
         for x in f.supply - 7..f.first - 2 {
-            for t in (if x <= f.supply - 2 { 6 } else { f.offset - 9 })..=f.offset - 9 {
+            for t in (if x <= f.supply - 2 { 6 } else { f.offset - f.inner_header })..=f.offset - f.inner_header {
                 b.reserved.insert(f.at(x, s, t));
             }
         }
@@ -437,6 +480,30 @@ impl Circuits {
             }
         }
     }
+}
+
+/// Each copy receives the same fraction of the total demand. Commission
+/// the combined electricity and heat networks in the final coordinate frame.
+pub(super) fn separate(
+    b: &mut Board,
+    c: &Cycle<'_>,
+    f: &Frame,
+    job: &Job,
+    plan: &Plan,
+    trial: usize,
+) -> Answer<(P, usize)> {
+    let mut frame = f.clone();
+    frame.panels = 1;
+    frame.distribution = Distribution::Common;
+    let mut unit = Board::default();
+    let size = frame.extent()?;
+    let full = P(size.0, size.1 * f.panels as i32);
+    crate::fabric::check_grid(full)?;
+    let rounds = place(&mut unit, c, &frame, job, plan, trial)?;
+    for i in 0..f.panels {
+        b.append(&unit, P(0, size.1 * i as i32))?;
+    }
+    Ok((full, rounds))
 }
 
 pub(super) fn place(

@@ -39,6 +39,8 @@ pub(super) enum Distribution {
 pub(super) struct Frame {
     pub mid: i32,
     pub offset: i32,
+    pub outer_header: i32,
+    pub inner_header: i32,
     pub separator: i32,
     pub first: i32,
     pub last: i32,
@@ -54,6 +56,11 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    pub fn vary_clearance(trial: usize) -> usize {
+        // Transpose the two independent three-way choices within a cycle.
+        trial - trial % 9 + trial % 3 * 3 + trial / 3 % 3
+    }
+
     pub fn new(c: &Cycle<'_>, trial: usize, job: &Job, panels: usize) -> Answer<Self> {
         let p = c.product;
         let ratio = p.runs_s / 2.;
@@ -104,6 +111,8 @@ impl Frame {
             pitch,
             distribution,
             offset,
+            outer_header: 9,
+            inner_header: 9,
             separator,
             first,
             last,
@@ -115,6 +124,67 @@ impl Frame {
             inlet_cooling: false,
         })
     }
+    /// The outside header clears the discharge belt and its buried crossing.
+    /// A row may drop its trailing cooler if the inlet can process all returns.
+    pub fn compact(&self, c: &Cycle<'_>) -> Option<Self> {
+        if self.panels != 1 || self.buffered {
+            return None;
+        }
+        let pitch = dimensions(&c.product.machine, N).0 + 1;
+        let mut frame = self.clone();
+        if !c.product.beacons && !c.cooling.beacons {
+            frame.outer_header = pitch;
+            frame.mid = frame.offset + frame.outer_header + 1;
+        }
+        let required = |op: &Process| op.runs_s / (2. * c.job.utilization);
+        let target = required(c.product);
+        let n = (target / c.product.capacity(6) - EPS).ceil().max(1.) as i32;
+        for count in n..=self.count {
+            for inlet_only in [true, false] {
+                frame.count = count;
+                frame.inlet_cooling = inlet_only;
+                frame.last = frame.first + pitch * (count + i32::from(!inlet_only));
+                if frame.size().area() >= self.size().area() {
+                    continue;
+                }
+                let mut draft = Board::default();
+                if bank(&mut draft, c, &frame, 1).is_err() {
+                    continue;
+                }
+                if [c.product, c.cooling].into_iter().all(|op| {
+                    let rate = draft.entities.iter().filter(|e| e.recipe == op.recipe)
+                        .map(|e| op.capacity(reach(&draft, e.pos, e.size.0))).sum::<f64>();
+                    rate + EPS >= required(op)
+                }) {
+                    return Some(frame);
+                }
+            }
+        }
+        None
+    }
+
+    /// Sliding the product bank also moves the shared ingredient lane and
+    /// the donor on its opposite face. Keep the return manifold clear of
+    /// the centre belt and the pump's storage tank throughout the move.
+    pub fn folded(&self, c: &Cycle<'_>) -> Vec<Self> {
+        if self.panels != 1 || self.buffered ||
+            [c.product, c.cooling, c.split, c.refining, c.smelt, c.makeup].iter().any(|op| op.beacons)
+        {
+            return Vec::new();
+        }
+        let contact = |op: &Process| dimensions(&op.machine, N).0 / 2 + 2;
+        let inside = contact(c.fuel) + contact(c.split) + contact(c.product);
+        let return_line = self.offset - self.inner_header;
+        let minimum = inside.max(return_line + self.outer_header);
+        (minimum..self.offset).map(|offset| {
+            let mut compact = self.clone();
+            compact.offset = offset;
+            compact.inner_header = offset - return_line;
+            compact.mid = offset + compact.outer_header + 1;
+            compact
+        }).collect()
+    }
+
     pub fn extent(&self) -> Answer<P> {
         let size = self.size();
         if self.panels > 120_000 / size.area() as usize {
@@ -238,9 +308,9 @@ pub(super) fn aligned(
             supply.push(left)
         }
     }
-    // The terminal product takes cold fluid on its east face. With a
-    // second cooler in that position the same header carries hot return.
-    if f.inlet_cooling {
+    // Each consecutive pair alternates the hot and cold faces. The final
+    // connection depends on the parity of the entire row, including coolers.
+    if (f.count + i32::from(!f.inlet_cooling)) % 2 == 0 {
         supply.push(f.last + 3);
     } else {
         returns.push(f.last + 3);
@@ -251,8 +321,8 @@ pub(super) fn aligned(
             paired::common(b, f, &supply, y, s, c.flow)?;
         }
     } else {
-        header(b, &returns, y, -s, c.back, 9)?;
-        header(b, &supply, y, s, c.flow, 9)?;
+        header(b, &returns, y, -s, c.back, f.inner_header)?;
+        header(b, &supply, y, s, c.flow, f.outer_header)?;
     }
     Ok(())
 }
@@ -261,7 +331,7 @@ pub(super) fn delivery(b: &mut Board, f: &Frame, item: &str) -> Answer<()> {
     let merge = f.last + 5;
     for s in [-1, 1] {
         let y = f.mid + s * (f.offset + 4);
-        let start = if f.buffered { f.last - 2 } else { f.last - 4 };
+        let start = if f.inlet_cooling { f.last + 2 } else if f.buffered { f.last - 2 } else { f.last - 4 };
         for x in start..merge {
             b.belt(P(x, y), E)?;
         }

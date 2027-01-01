@@ -256,6 +256,18 @@ fn install(b: &mut Board, plan: &Plan) -> Answer<Value> {
     )
 }
 
+// A single exported cargo can stop every fresh solid input only if
+// there are no other external consumers sharing that feed.
+fn controls_launch(plan: &Plan) -> bool {
+    if plan.nodes.len() != 1 || !plan.outputs_s.is_empty() || orbit::target(plan).is_none() {
+        return false;
+    }
+    let mut solids = plan.inputs_s.keys().filter(|k| !data().is_fluid(k));
+    let Some(feed) = solids.next() else { return false };
+    solids.next().is_none() && plan.processes.iter()
+        .any(|op| op.machine == "recycler" && op.inputs.contains_key(feed))
+}
+
 pub(crate) fn controlled_report(
     job: &Job,
     candidate: &Candidate,
@@ -263,8 +275,8 @@ pub(crate) fn controlled_report(
     attempts: usize,
     solved: usize,
 ) -> Value {
-    let actual=candidate.dispatch.as_deref().unwrap_or(plan);
-    let freighter=orbit::target(actual).is_some() && candidate.b.entities.iter().any(|e|e.storage_silo());
+    let actual = candidate.dispatch.as_deref().unwrap_or(plan);
+    let freighter = controls_launch(actual);
     if !job.demand_control && !freighter {
         return candidate.report(plan, attempts, solved);
     }
@@ -308,6 +320,18 @@ mod tests {
     fn plan() -> Answer<Plan> {
         let cfg = Job::parse(r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"]}"#)?;
         crate::plan::for_layout(&cfg)
+    }
+
+    #[test]
+    fn orbital_flow_control_depends_on_the_feed_and_consumers() {
+        let job = Job::parse(include_str!("../../examples/fulgora-orbit.json")).unwrap();
+        let mut plan = crate::plan::for_layout(&job).unwrap();
+        assert!(controls_launch(&plan));
+        plan.outputs_s.insert("stone".into(), 1.);
+        assert!(!controls_launch(&plan));
+        plan.outputs_s.clear();
+        plan.inputs_s.insert("copper-plate".into(), 1.);
+        assert!(!controls_launch(&plan));
     }
 
     #[test]

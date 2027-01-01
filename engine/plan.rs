@@ -28,6 +28,7 @@ mod report;
 mod settings;
 pub(crate) use settings::{defaults, equipment};
 type Amounts = Map<linear::Q>;
+pub(crate) use job::RouteBounds;
 pub use job::{Effort, Job, PlacementMode, SurplusStrategy};
 
 #[derive(Clone, Debug, Serialize)]

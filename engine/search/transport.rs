@@ -5,7 +5,7 @@ use super::*;
 /// Resolve the last pipe branches after service placement has settled.
 /// Receiver capacity, lane access and coverage belong to the final surface.
 pub(super) fn finish_pipes(job: &Job, plan: &Plan, result: &mut Candidate) {
-    if data().heating.contains(&plan.surface) || result.b.pipes.is_empty() {
+    if result.b.pipes.is_empty() {
         return;
     }
     let Some((mut b, count)) = crate::normalize::pipes::resolved(&result.b) else { return; };
@@ -15,8 +15,21 @@ pub(super) fn finish_pipes(job: &Job, plan: &Plan, result: &mut Candidate) {
             return;
         }
     }
-    let mut next = Candidate { b, ..result.clone() };
-    let mut physical = report::estimate(&next.b, job, plan, &result.heating);
+    // Removing a consumer changes both heat demand and burner thresholds.
+    // Reopening a buried crossing may also add new heated tiles.
+    let heating = if data().heating.contains(&plan.surface) {
+        let audited = if result.heating["self_fueled"] == true {
+            heat::self_fueled::finish(&mut b)
+        } else {
+            heat::finish(&mut b)
+        };
+        let Ok(heating) = audited else { return };
+        heating
+    } else {
+        result.heating.clone()
+    };
+    let mut next = Candidate { b, heating, ..result.clone() };
+    let mut physical = report::estimate(&next.b, job, plan, &next.heating);
     let (Some(row), Some(values)) = (next.metrics.as_object_mut(), physical.as_object_mut()) else { return; };
     row.append(values);
     if next.metrics.get("connected_supply").is_some() {

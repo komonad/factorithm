@@ -15,6 +15,25 @@ mod face;
 mod sort;
 pub(super) mod wagon;
 
+/// The mass gate has to accommodate two pickup cycles per chute after
+/// shutting off the feed. At its lower clamp, a burst can exhaust the
+/// remaining space and interrupt supplies from a single active inventory.
+fn gate_budget(net: &Network<'_>, machines: usize) -> (i32, bool) {
+    let db = crate::catalog::data();
+    let capacity = db.rocket.weight as f64;
+    let hand = crate::inserters::hand_capacity(BULK) as f64;
+    let per_item = net.root.outputs.iter()
+        .map(|(k, &q)| q * db.cargo.get(k).map_or(capacity, |item| item.weight))
+        .sum::<f64>();
+    let pending = (2. * machines as f64 * hand * per_item).ceil();
+    let threshold = (capacity - pending).clamp(0.4 * capacity, 0.85 * capacity).floor();
+    (threshold as i32, threshold + pending > capacity)
+}
+
+pub(super) fn needs_independent_draws(net: &Network<'_>) -> bool {
+    gate_budget(net, 2 * face::RAW.len()).1
+}
+
 fn filter(item: &str) -> serde_json::Value {
     json!({"use_filters":true,"filters":[{"index":1,"name":item,"quality":"normal","comparator":"="}]})
 }
@@ -315,24 +334,31 @@ impl<'a> Plant<'a> {
             return Err("共享分拣井需要插件塔、集装机械臂和堆叠机械臂".into());
         }
         let rows = face::RAW.len() as i32;
-        let banks = (net.input_belts() + rows - 1) / rows;
-        if job.floor.get("recovery_rows").is_some_and(|v| v != rows) || banks < 1 || banks > 32 {
+        let feeds = net.input_belts();
+        let minimum = (feeds + rows - 1) / rows;
+        if job.floor.get("recovery_rows").is_some_and(|v| v != rows) || !(1..=32).contains(&minimum) {
             return Err("共享分拣井与进料行数不匹配".into());
         }
-        Self::build(
-            job,
-            net,
-            Shape {
-                banks,
-                rows,
-                body: 11,
-                beacons: 5,
-                pass: 0,
-                trial,
-                shape_height: 11,
-                detached,
-            },
-        )
+        // Feed lanes bound raw throughput. The return loop and disposal
+        // contacts see the productivity-adjusted yields of each material.
+        let build = |net, banks| {
+            Self::build(job, net, Shape {
+                banks, rows, body: 11, beacons: 5, pass: 0, trial,
+                shape_height: 11, detached,
+            })
+        };
+        let first = build(net.clone(), minimum);
+        if first.is_ok() || !job.floor.get("recovery_capacity").is_some_and(|v| v == "continuous") {
+            return first;
+        }
+        let limit = feeds.min(32);
+        for banks in minimum + 1..=limit {
+            crate::progress::step("按回收产物分配分拣站", banks as usize, limit as usize);
+            if let Ok(rack) = build(net.clone(), banks) {
+                return Ok(rack);
+            }
+        }
+        first
     }
 
     pub(super) fn stock_rack(&mut self, job: &Job, draws: &[Rates], phase: usize) -> Answer<()> {

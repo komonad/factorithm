@@ -369,7 +369,7 @@ fn opening(job: &Job, demand: &Plan) -> Option<Draft> {
     let mut seen = std::collections::BTreeSet::new();
     let aligned = sample::aligned(job);
     let mut draw = 0;
-    for _ in 0..if aligned { 48 } else { 24 } {
+    for _ in 0..if job.first_route.is_some() { 5 } else if aligned { 48 } else { 24 } {
         let fresh = revisions.is_empty() || rng.draw() >= 0.5;
         let attempt = if fresh {
             let i = draw;
@@ -460,6 +460,9 @@ pub(crate) fn draft(job: &Job, demand: &Plan, trial: usize) -> Answer<Draft> {
     } else {
         job
     };
+    if job.first_route.is_some() {
+        return starter(job, demand, trial);
+    }
     let env = envelope::draft(job, demand, trial);
     let base = alternate(job, demand, trial).and_then(|draft| {
         if job.placement == crate::plan::PlacementMode::Adaptive
@@ -532,6 +535,56 @@ pub(super) fn seed_floor(job: &Job, demand: &Plan, trial: usize) -> Answer<(Job,
     let (mut cfg, g, mut rng) = process_graph(job, demand, trial)?;
     fit(&mut cfg, &g, trial, &mut rng);
     Ok((cfg, g))
+}
+
+/// Spatial inlets allow a production row to consume the nearest branch.
+/// Keep clearance for underground terminals until placement is resolved.
+pub(crate) fn front(job: &Job, plan: &Plan, round: usize) -> Option<Job> {
+    if !large(job, plan) || data().lightning.contains_key(&plan.surface) {
+        return None;
+    }
+    let solve = || -> Answer<Job> {
+        let demand = crate::search::design_plan(job, plan);
+        let (mut cfg, _) = seed_floor(job, &demand, round)?;
+        let gap = cfg.floor["gap"].as_u64().unwrap_or(3).max(3);
+        cfg.design.insert("facing_suppliers".into(), json!(false));
+        cfg.floor.extend(json!({
+            "variant":round, "gap":gap, "aisle":5, "border":4, "trim":2,
+            "crop":[0, 0, 1, 0], "spatial_inputs":true, "residual":"optimize_all",
+            "restarts":1, "anneal":20000, "route_focus":true
+        }).as_object().unwrap().clone());
+        Ok(cfg)
+    };
+    job.inserters.scope(|| job.quality.build(job.modules, || {
+        crate::inserters::dispatch(job, plan, solve)
+    })).ok()
+}
+
+fn starter(job: &Job, demand: &Plan, trial: usize) -> Answer<Draft> {
+    if !job.beacons && trial == 0 {
+        if let Some(draft) = opening(job, demand) {
+            return Ok(draft);
+        }
+    }
+    let (mut cfg, mut g) = seed_floor(job, demand, trial)?;
+    let boxed = job.max_interface.is_some() && job.max_depth.is_some();
+    let reserve = (trial + usize::from(job.beacons)) % 3;
+    let gap = cfg.floor["gap"].as_u64().unwrap_or(3);
+    cfg.floor.insert("gap".into(), json!(gap + reserve as u64));
+    // When both dimensions are capped, spend the extra clearance only
+    // between units and release perimeter strips before the first mount.
+    let (aisle, crop) = if boxed && job.beacons {
+        let border = cfg.floor["border"].as_u64().unwrap_or(3);
+        (5, [0, 1, border, 1])
+    } else {
+        (5 + reserve, [0, 0, 1, 0])
+    };
+    cfg.floor.insert("aisle".into(), json!(aisle));
+    cfg.floor.insert("crop".into(), json!(crop));
+    cfg.floor.insert("restarts".into(), json!(1));
+    cfg.floor.insert("anneal".into(), json!((g.blocks.len() * 240).clamp(4000, 32000)));
+    let p = layout(&cfg, demand, &mut g, trial)?;
+    Ok((cfg, g, p))
 }
 
 fn alternate(job: &Job, demand: &Plan, trial: usize) -> Answer<Draft> {

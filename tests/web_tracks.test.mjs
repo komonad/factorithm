@@ -10,6 +10,7 @@ import {
   drawSockets,
   drawTracks,
   drawTunnel,
+  pipeFace,
   tunnelPath,
   tunnelVisible,
 } from "../web/tracks.js";
@@ -810,6 +811,24 @@ test("bulk and stack inserters share the arm legend while long hands have their 
     assert.equal(arm.edge, fast.edge);
   }
   assert.notEqual(long.fill, bulk.fill);
+});
+
+test("only paired corners, axial valves and exposed pump ends admit fluid", () => {
+  for (const [direction, [dx, dy]] of directions.entries()) {
+    const angle = direction * 4;
+    const tank = [0, 0, 3, 3, angle, "storage-tank"];
+    const valve = [0, 0, 1, 1, angle, "one-way-valve"];
+    const pump = [0, 0, 1, 2, angle, "pump"];
+    assert.equal(pipeFace(pump, direction, dx / 2, dy / 2), true);
+    assert.equal(pipeFace(pump, direction, -dx / 2, -dy / 2), false);
+    assert.equal(pipeFace(valve, direction, 0, 0), true);
+    assert.equal(pipeFace(valve, (direction + 1) % 4, 0, 0), false);
+    const sign = direction % 2 ? -1 : 1;
+    assert.equal(pipeFace(tank, 1, 1, sign), true);
+    assert.equal(pipeFace(tank, 1, 1, -sign), false);
+    assert.equal(pipeFace(tank, 1, 1, 0), false);
+    assert.equal(pipeFace(tank, 3, -1, -sign), true);
+  }
 });
 
 test("pump endpoints follow the rotated footprint and ignore adjacent pipes on the sides", () => {

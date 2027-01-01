@@ -135,6 +135,10 @@ export function initialize(index, notify) {
   return ready;
 }
 
+export function estimate(config, signal) {
+  return run(16, config, signal);
+}
+
 export async function plan(config, signal) {
   return run(1, config, signal);
 }
@@ -161,6 +165,6 @@ export async function network(config, generate, signal) {
   return run(generate ? 7 : 6, config, signal);
 }
 
-export function createSearch(config, client = connection(), threads = 0) {
-  return searchSession(config, client, threads);
+export function createSearch(config, client = connection(), threads = 0, reference) {
+  return searchSession(config, client, threads, reference);
 }

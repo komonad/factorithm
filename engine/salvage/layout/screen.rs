@@ -113,6 +113,12 @@ fn preview(
         overflow,
         length,
     );
+    if job.first_route.is_some() {
+        crate::progress::stage(&format!(
+            "试排 {}×{} 格 · {} 处线路冲突 · {} 个塔位需调整",
+            p.size.0 - 2, p.size.1, conflict, lost
+        ));
+    }
     Ok(Some((
         key,
         json!({"size":[p.size.0,p.size.1],"wiring":length,"gaps":gaps,"hot":conflict,
@@ -170,6 +176,10 @@ impl Family {
 
 /// Project the number of disjoint 3x3 pads on one exposed machine face.
 /// Opposite faces can add another strip, subject to the routing footprint.
+pub(crate) fn shared_face_budget(job: &Job, plan: &Plan, paired: bool) -> usize {
+    face_budget(job, plan, if paired { 2 } else { 3 })
+}
+
 fn face_budget(job: &Job, plan: &Plan, slot: usize) -> usize {
     let nominal = job.towers;
     let mut sides = plan
@@ -586,6 +596,14 @@ impl Screen {
             }
         } else {
             let span = if service { n * 3 } else { n * 2 };
+            // A shared feed serving multiple recycler rows adds crossovers
+            // at the station boundary. Reserve space in the adjoining band.
+            let branches = if service && plant.rack.shared && cfg.first_route.is_some() {
+                (plant.rack.slots.len() as i32 - plant.inlets).max(0)
+            } else {
+                0
+            };
+            let margin = i32::from(branches > 0);
             for i in 0..span {
                 let mut offer = cfg.clone();
                 let index = k.wrapping_mul(span) + i;
@@ -615,12 +633,12 @@ impl Screen {
                             1 + sample_axis(index + 1, 5, 3) as i32
                         }),
                     );
-                    f.insert("aisle".into(), json!(aisle));
+                    f.insert("aisle".into(), json!(aisle + margin));
                     for key in ["contour", "align_rows", "flow_rows"] {
                         f.insert(key.into(), json!(true));
                     }
                     if i < n * 2 {
-                        f.insert("border".into(), json!(1));
+                        f.insert("border".into(), json!(1 + margin));
                     }
                     f.insert("balanced_inputs".into(), json!(false));
                     f.insert("spatial_inputs".into(), json!(false));
@@ -641,6 +659,14 @@ impl Screen {
                     Ok((score, size)) => options.push((score, size, offer)),
                     Err(reason) => self.reject(reason),
                 }
+            }
+            // Before spending time on routes, let the opening search try a
+            // looser envelope if every sampled geometry exceeds this one.
+            if cfg.first_route == Some(crate::plan::RouteBounds::Requested)
+                && cfg.best_effort && (cfg.max_depth.is_some() || cfg.max_interface.is_some())
+                && options.iter().all(|(rank, _, _)| rank.2 > 0)
+            {
+                return Ok(());
             }
             if self.opening {
                 if let Some(edge) =
@@ -684,6 +710,11 @@ impl Screen {
                 n.div_ceil(2)
             };
             candidates = spread(options, keep);
+            // Respect the original ordering of route variants at equal size.
+            // Two mounts with the same footprint can expose different pins.
+            if self.opening && cfg.first_route.is_some() {
+                candidates.truncate(keep.isqrt().max(2) + 1);
+            }
         }
         let mut probe = |screen: &mut Screen, offer: Job| {
             let mut proposal = local.clone();
@@ -702,6 +733,13 @@ impl Screen {
                 crate::progress::batch("试排走线与塔位", i + 1, count);
             }
             probe(self, offer);
+            // The opening only needs one complete route and a surviving
+            // allocation of beacon pads. Other trials price the whole pool.
+            if cfg.first_route.is_some() && self.rows[begin..].last().is_some_and(|(rank, _, stats)|
+                !rank.0 && stats["hot"] == 0 && stats["available"].as_f64().is_some_and(|q| q + EPS >= 1.))
+            {
+                break;
+            }
         }
         let pool = &self.rows[begin..];
         let tight = pool.iter().min_by_key(|v| v.0);
@@ -721,6 +759,12 @@ impl Screen {
                 )
             });
         if let Some((job, width)) = ready.filter(|_| !refine) {
+            if job.first_route.is_some() {
+                let mut matched = job;
+                matched.floor.insert("sort_ports".into(), json!(true));
+                probe(self, matched);
+                return Ok(());
+            }
             if self.opening {
                 crate::progress::batch("比较接入位置", 1, 2);
             }
@@ -839,6 +883,7 @@ impl Screen {
         let mut seen = BTreeSet::new();
         let mut quotas = [count, count];
         for (rank, job, stats) in self.rows {
+            if job.first_route.is_some() && rank.0 { continue; }
             let band = family(&job);
             if band != 1 {
                 let left = &mut quotas[band / 2];
@@ -990,6 +1035,34 @@ pub(crate) fn candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn higher_recycling_yields_can_require_more_stations_than_raw_belt_banks() {
+        let mut config: Value = serde_json::from_str(include_str!(
+            "../../../examples/fulgora-orbit.json"
+        )).unwrap();
+        config["levels"]["scrap-recycling"] = json!(30);
+        let job = Job::parse(&config.to_string()).unwrap();
+        let plan = crate::plan::for_layout(&job).unwrap();
+        job.inserters.scope(|| job.quality.build(job.modules, || {
+            crate::inserters::dispatch(&job, &plan, || {
+                let mut profile = service(&job, &plan, 0, 0);
+                profile.design.insert("towers".into(), json!(face_budget(&job, &plan, 3)));
+                let trial = profile.floor["variant"].as_u64().unwrap() as usize;
+                let (_, _, plant) = assembly(&profile, &plan, trial, false)?;
+                let minimum = (plant.inlets + plant.rows - 1) / plant.rows;
+                assert_eq!(plant.inlets, plant.net.input_belts());
+                assert!(plant.rack.slots.len() as i32 > minimum * plant.rows);
+                let banks = plant.rack.slots.len() / plant.rows as usize;
+                let restart = plant.net.restart_inputs();
+                assert!(!restart.is_empty());
+                for item in restart {
+                    assert_eq!(plant.rack.ports[&item].len(), banks, "{item}");
+                }
+                Ok(())
+            })
+        })).unwrap();
+    }
 
     #[test]
     fn additional_pressure_does_not_exclude_recoverable_aisles() {

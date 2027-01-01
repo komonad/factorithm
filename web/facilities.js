@@ -24,6 +24,7 @@ const deviceNames = {
 const levelNames = {
   "mining-productivity": "采矿产能", "research-speed": "研究速度",
   "research-productivity": "科研产能", "rocket-part": "火箭组件产能",
+  "scrap-recycling": "废料回收产能",
 };
 const groups = ["sources", "sinks"];
 const entries = (config) => groups.flatMap((key) => config[key] || []);
@@ -107,19 +108,53 @@ export function localProducts(cfg, rules) {
 export function shipTargets(cfg, rules) {
   for (const [k, v] of Object.entries(cfg.per_min || {})) {
     if (!(rules.payloads[k] > 0 && quantity(v) > 0)) continue;
-    (cfg.sinks ??= []).push({ entity: "rocket-silo", cargo_per_min: { [k]: v } });
+    addShipment(cfg, k, v);
     delete cfg.per_min[k];
   }
 }
 
-export function facilitySummary(cfg, label) {
+// Ground deliveries and silo cargo can name the same item. Each shipment
+// belongs to its own silo group, including when several groups share a product.
+export function shipmentTargets(cfg) {
+  return (cfg.sinks ?? []).flatMap((silo, index) => {
+    if (silo.entity !== "rocket-silo") return [];
+    const manifest = silo.cargo_per_min ?? silo.cargo ?? {};
+    const perLaunch = !silo.cargo_per_min && silo.per_min == null;
+    return Object.keys(manifest).map((item) => ({ silo, index, manifest, item, perLaunch }));
+  });
+}
+
+export function shipmentAmount({ silo, manifest, item, perLaunch }) {
+  const amount = quantity(manifest[item]);
+  return perLaunch || silo.cargo_per_min ? amount : amount * quantity(silo.per_min);
+}
+
+export function setShipmentAmount({ silo, manifest, item, perLaunch }, amount) {
+  if (perLaunch || silo.cargo_per_min) manifest[item] = amount;
+  else silo.per_min = amount / manifest[item];
+}
+
+export function addShipment(cfg, item, amount) {
+  const silo = { entity: "rocket-silo", cargo_per_min: { [item]: amount } };
+  (cfg.sinks ??= []).push(silo);
+  return silo;
+}
+
+export function removeShipment(cfg, { silo, manifest, item }) {
+  delete manifest[item];
+  if (Object.keys(manifest).length) return;
+  cfg.sinks = cfg.sinks.filter((n) => n !== silo);
+  if (!cfg.sinks.length) delete cfg.sinks;
+}
+
+export function facilitySummary(cfg, label, { includeCargo = true } = {}) {
   return [
     ...(cfg.power_mw ? ["净供电 " + displayRate(cfg.power_mw) + " MW"] : []),
     ...entries(cfg).map((n) => {
       const title = shown(n.entity, label);
       if (n.technology) return title + " · " + techLabel(n.technology, label);
       if (n.resource) return title + " · " + shown(n.resource, label);
-      if (n.cargo_per_min) return Object.entries(n.cargo_per_min).map(([k, q]) =>
+      if (includeCargo && n.cargo_per_min) return Object.entries(n.cargo_per_min).map(([k, q]) =>
         "发射" + label(k) + " " + displayRate(quantity(q)) + "/分").join("、");
       return title + (n.count ? " × " + n.count : "");
     }),
@@ -330,7 +365,7 @@ export function editFacilities(data, draft, label, commit) {
     const levels = element("div", "facility-fields");
     cfg.levels ??= {};
     for (const [k, title] of Object.entries(levelNames)) levels.append(numeric(title, cfg.levels, k, {
-      integer: true, max: k === "research-speed" ? rules.research_speed.length : undefined, placeholder: "随科技配置",
+      integer: true, max: k === "research-speed" ? rules.research_speed.length : data.settings?.research?.[k], placeholder: "随科技配置",
     }));
     host.append(element("h3", "", "科技等级"), levels);
   }

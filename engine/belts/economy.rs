@@ -204,12 +204,15 @@ pub(crate) fn shorten_spans(b:&Board,plan:&Plan)->Option<Board> {
     None
 }
 
-fn supported(plan:&Plan)->bool {
-    !(plan.belts.allowed.secondary().is_none()
-        || plan.belts.input.stacked
-        || plan.belts.output.stacked
-        || !plan.recycle_s.is_empty()
-        || !plan.fluid_void_s.is_empty())
+fn supported(plan: &Plan) -> bool {
+    let db = crate::catalog::data();
+    let heating_fuel = db.heating.contains(&plan.surface)
+        && plan.recycle_s.keys().all(|k| db.thermal.fuels.contains_key(k));
+    plan.belts.allowed.secondary().is_some()
+        && !plan.belts.input.stacked
+        && !plan.belts.output.stacked
+        && (plan.recycle_s.is_empty() || heating_fuel)
+        && plan.fluid_void_s.is_empty()
 }
 
 
@@ -267,7 +270,18 @@ impl<'a> Loads<'a> {
     let streams=crate::contacts::paths::Paths::new(b).streams();
     let incoming = bounds(b, plan, &out, false, &streams);
     let demand = bounds(b, plan, &back, true, &streams);
-    let fixed=monitored(b,&out,&back);
+    let mut fixed = monitored(b, &out, &back);
+    // A heat network can consume its own surplus. Protect its complete fuel
+    // line, including the segment between the last burner and the recycler.
+    if !plan.recycle_s.is_empty() {
+        for (i, e) in b.entities.iter().enumerate().filter(|(_, e)| conveyor(e)) {
+            if e.cargo.iter().any(|k| plan.recycle_s.contains_key(k))
+                || streams[i].iter().flatten().any(|&k| plan.recycle_s.contains_key(k))
+            {
+                fixed.extend(e.tiles());
+            }
+        }
+    }
     let mut boundary=BTreeSet::new();
     for (p, _, output) in &b.ports {
         if let Some(e) = b.get(*p).filter(|e| e.name == LOAD) {

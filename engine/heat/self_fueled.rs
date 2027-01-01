@@ -303,12 +303,42 @@ fn report(b: &Board, audit: bool) -> Answer<(Value, BurnerSettings)> {
     ))
 }
 
+const FEED_PHASE: usize = 4;
+
+/// Estimate whether the seed alone can cover a full-power startup. A cold
+/// fuel maker cannot be counted on to replenish inventory from tick zero.
+pub(crate) fn startup_alternative(
+    candidate: &crate::report::Candidate,
+    plan: &crate::plan::Plan,
+    trial: usize,
+) -> Option<usize> {
+    let heat = &candidate.heating;
+    if !heat.get("self_fueled")?.as_bool()? {
+        return None;
+    }
+    let item = heat["fuel"].as_str()?;
+    let energy = heat["heat_joules"].as_f64()?;
+    let rated = heat["capacity_watts"].as_f64()?;
+    let stock = heat["seed"].as_f64()? * energy;
+    let startup = heat["estimated_startup_s"].as_f64()?;
+    if stock >= startup * rated {
+        return None;
+    }
+    let production = candidate.loads.as_array()?.iter().filter_map(|row| {
+        let recipe = row["recipe"].as_str()?;
+        let process = plan.processes.iter().find(|op| op.recipe == recipe)?;
+        Some(row["capacity_s"].as_f64()? * process.outputs.get(item)?)
+    }).sum::<f64>();
+    // Pair the two heat supply strategies at the same routing phase.
+    (production > 0. && production * energy < rated).then_some(trial ^ FEED_PHASE)
+}
+
 /// Alternate coverage of the returning coolant bays with a design sized
 /// for steady-state heat demand as the search advances through sections.
 pub(crate) fn distributed(job: &crate::plan::Job, trial: usize) -> bool {
     let economical =
         matches!(job.objective.as_str(), "cost" | "cost_index") || job.max_cost.is_some();
-    (trial / 4).is_multiple_of(2) != economical
+    (trial / FEED_PHASE).is_multiple_of(2) != economical
 }
 
 /// Opposing taps keep both thermal approaches open during material routing.

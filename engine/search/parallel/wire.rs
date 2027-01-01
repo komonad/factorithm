@@ -16,6 +16,10 @@ struct Message {
     parent: Option<usize>,
     #[serde(default)]
     refinement: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effort: Option<crate::plan::Effort>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    preview: bool,
 }
 
 #[derive(Deserialize)]
@@ -53,13 +57,16 @@ impl Queue {
 
     pub(crate) fn worker(&mut self, search: &Search, request: &str) -> Answer<String> {
         let Message {
-            id, trial, payload, ..
+            id, trial, payload, effort, preview, ..
         } = decode(request)?;
         if trial >= search.steps {
             return Err("试号超出当前搜索预算".into());
         }
         let parent: Option<Branch> = decode(&payload)?;
-        let (outcome, board) = evaluate(&search.job, &search.plans, trial, parent.as_ref());
+        // Resuming changes the coordinator's policy while workers retain their original plans.
+        let mut local = search.job.clone();
+        local.effort = effort.or(local.effort);
+        let (outcome, board) = evaluate(&local, &search.plans, trial, parent.as_ref(), preview);
         let cached = Some(board.is_some());
         if let Some(v) = board {
             self.remote = Some((id, v));
@@ -71,6 +78,8 @@ impl Queue {
             cached,
             parent: search.predecessor(trial),
             refinement: parent.is_some(),
+            effort: None,
+            preview: false,
         })
     }
 
@@ -146,6 +155,8 @@ impl Queue {
                     cached: None,
                     parent: search.predecessor(t.trial),
                     refinement: t.parent.is_some(),
+                    effort: search.job.effort,
+                    preview: search.telemetry.winner.is_none(),
                 })
             })
             .collect::<Answer<Vec<_>>>()?;

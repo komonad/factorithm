@@ -56,7 +56,26 @@ fn dispatch(op: u32) -> Result<String, String> {
         let config = std::str::from_utf8(&s).map_err(|_| "配置需要 UTF-8 编码")?;
         match op {
             1 => crate::plan(config),
+            // Editor estimates need rates and equipment counts before any recovery floor is placed.
+            16 => {
+                let job = crate::plan::Job::parse(config)?;
+                let plan = crate::plan::solve(&job)?;
+                Ok(json!({
+                    "surface":plan.surface, "inputs_s":plan.inputs_s,
+                    "summary":{"minimum_machines":plan.summary["minimum_machines"],
+                        "nodes":plan.nodes.iter().map(|n|json!({"count":n.count})).collect::<Vec<_>>()},
+                    "solver":{"counts":plan.solver["counts"]}
+                }).to_string())
+            }
             2 => crate::generate(config),
+            17 => {
+                let metrics = serde_json::from_str(config).map_err(|_| "缺少已显示布局的评分")?;
+                RUN.with(|run| {
+                    let state = run.borrow();
+                    let (search, _) = state.as_ref().ok_or("没有正在运行的任务")?;
+                    Ok(json!({"retain":search.retain_display(&metrics)?}).to_string())
+                })
+            }
             11 => crate::equipment(config),
             3 => {
                 let job = Search::new(config)?;

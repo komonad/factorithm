@@ -183,6 +183,7 @@ pub(in crate::salvage) struct Selection {
     counts: Vec<usize>,
     original: Vec<Vec<usize>>,
     area: bool,
+    opening: bool,
 }
 
 impl Selection {
@@ -268,7 +269,9 @@ impl Selection {
                 match place(&col.branches, &col.split) {
                     Some((width, block)) => {
                         let cost = costs[i].as_mut().unwrap();
-                        retry |= cost.width != width;
+                        // A wider measured column changes its price. The
+                        // selected bundle can still fit at the current pitch.
+                        retry |= !self.opening && cost.width != width;
                         cost.width = width;
                         finished.insert(i, block);
                     }
@@ -390,12 +393,54 @@ pub(in crate::salvage) fn allocate(
         counts,
         original,
         area: job.objective == "area",
+        opening: job.first_route.is_some(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opening_accepts_a_repriced_column_only_after_physical_assembly() {
+        let column = |width| Column {
+            members: vec![0],
+            branches: vec![0],
+            split: Split {
+                protect: Default::default(),
+                direct: vec![],
+                owners: Default::default(),
+                target: width as usize,
+                waste: Rates::new(),
+                residue: Rates::new(),
+                discharges: vec![],
+                collector: None,
+            },
+            cost: Cost { width, height: 1, ..Cost::default() },
+        };
+        let run = |opening, clearance| {
+            Selection {
+                columns: vec![column(1), column(2)],
+                counts: vec![1],
+                original: vec![vec![0]],
+                area: true,
+                opening,
+            }
+            .realize(
+                1,
+                |_, s| {
+                    let actual = if s.target == 1 { 3 } else { 2 };
+                    Some((actual, actual))
+                },
+                |cells| (cells[0] <= clearance).then_some(cells[0]),
+            )
+            .map(|(_, width)| width)
+        };
+        assert_eq!(run(true, 3), Some(3));
+        assert_eq!(run(false, 3), Some(2));
+        assert_eq!(run(true, 2), Some(2));
+        assert_eq!(run(true, 1), None);
+    }
+
     #[test]
     fn schedule_preserves_all_draw_counts_and_uses_the_requested_primary_cost() {
         let offer = |members: Vec<usize>, width, devices| {

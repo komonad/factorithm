@@ -164,6 +164,38 @@ fn group(s: &str) -> String {
     out
 }
 
+/// Send scalar measurements for every distinct admission. Only a displayed
+/// incumbent needs the entity list and the encoded exchange strings.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(super) fn row(job: &super::Job, candidate: &super::Candidate, key: u64) -> Value {
+    let m = &candidate.metrics;
+    let mut metrics = json!({});
+    for field in [
+        "area", "depth", "interface_width", "non_routing_occupancy", "machine_occupancy",
+        "belt_tiles", "pipe_tiles", "arms", "splitters", "beacons", "machines",
+        "connected_supply", "input_belts", "cost_index", "routing_tiles", "pattern_score",
+        "foreign_contacts", "lane_collisions",
+    ] {
+        if m[field].is_number() {
+            metrics[field] = m[field].clone();
+        }
+    }
+    if let Some(&(name, _)) = super::ranking(job).ok().as_deref().and_then(|keys| keys.first()) {
+        let field = crate::report::column(name);
+        if name == "balanced" {
+            metrics[field] = json!(crate::report::score(m, name).ok());
+        } else if m[field].is_number() {
+            metrics[field] = m[field].clone();
+        }
+    }
+    let violations = super::limits::violations(job, m);
+    json!({
+        "signature":format!("{key:016x}"), "trial":candidate.trial, "metrics":metrics,
+        "relaxed":!violations.is_empty(), "violations":violations,
+        "deficit":super::selection::supply_deficit(m),
+    })
+}
+
 impl Search {
     pub(super) fn update_winner(&mut self, ix: usize) {
         let winner = &self.passes[ix];

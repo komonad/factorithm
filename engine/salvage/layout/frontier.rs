@@ -543,6 +543,132 @@ impl Screen {
     }
 }
 
+/// Rank a small set of opposed collectors before committing any long
+/// routes. The shape generator already orders banks by lane demand and
+/// footprint. Keep different outlet phases even at the same footprint.
+fn opening(plan: &Plan, mut offers: Vec<Job>, round: usize) -> Vec<Job> {
+    let mut phases = std::collections::BTreeSet::new();
+    offers.sort_by_key(|job| {
+        let spec = &job.floor["recovery_columns"];
+        let handoff = connections(job);
+        (spec["output_arms"] == true, !handoff.direct,
+            spec["through_feeds"] != true, handoff.shared,
+            spec["beacons"] == 0)
+    });
+    offers.retain(|job| {
+        let spec = &job.floor["recovery_columns"];
+        let mode = job.floor.get("recovery_contacts").and_then(Value::as_str).unwrap_or("belt");
+        phases.insert((spec["phase"].as_u64(), spec["pairs"].as_u64(), spec["beacons"].as_u64(),
+            mode.to_owned(), connections(job)))
+    });
+    let mut ranked = Vec::new();
+    let limit = offers.len().min(12);
+    for (i, mut job) in offers.into_iter().take(limit).enumerate() {
+        crate::progress::batch("试排对向回收列", i + 1, limit);
+        // The consumer row orientation and the recycler outlet phase are
+        // independent. Check both orientations at each phase.
+        for variant in [round, round + 1] {
+            job.floor.insert("variant".into(), json!(variant));
+            clearance(&mut job, 1, 1, 0, 0, true);
+            let Ok((mut cfg, mut graph, mut plant)) = assembly(&job, plan, variant, false) else {
+                continue;
+            };
+            let Ok(placed) = attach(&plant, &mut graph, &cfg, false) else { continue };
+            let feed = plant.feed_state();
+            for border in [0, 1] {
+                clearance(&mut job, 1, 1, border, 0, true);
+                cfg.floor.clone_from(&job.floor);
+                plant.reset_feed(&feed);
+                let Ok((g, p, _)) = position(&cfg, &mut plant, graph.clone(), &placed,
+                    variant, false, None, None) else { continue };
+                let factory = &plant.net.factory;
+                let cover = crate::towers::coverage(&cfg, factory, variant, &g, &p);
+                if cover.minimum + crate::plan::EPS < 1. { continue; }
+                let Ok(probe) = crate::towers::project(&cfg, factory, variant, &g, &p) else {
+                    continue;
+                };
+                let overflow = (p.size.0 - 2 - job.max_depth.unwrap_or(i32::MAX)).max(0)
+                    + (p.size.1 - job.max_interface.unwrap_or(i32::MAX)).max(0);
+                let loss = (1. - probe.cover.minimum).max(0.);
+                let pitch = (p.size.area() as f64).sqrt().ceil() as i64;
+                let repairs = (probe.routes.hot.len() + 3 * probe.lost.len()) as i64;
+                // Price displaced pads against the hull they save. A routing
+                // projection can recover its lost coverage during negotiation.
+                let area = i64::from(p.size.area());
+                let cost = area + (loss * area as f64).ceil() as i64 + repairs * pitch.isqrt();
+                ranked.push(((overflow, cost, area), job.clone()));
+            }
+        }
+    }
+    ranked.sort_by_key(|v| v.0);
+    let mut distinct = std::collections::BTreeSet::new();
+    ranked.retain(|(_, job)| distinct.insert((
+        job.floor.get("recovery_contacts").map(Value::to_string),
+        job.floor["variant"].as_u64(), job.floor["recovery_columns"]["phase"].as_u64(),
+    )));
+    ranked.into_iter().take(4).map(|(_, job)| job).collect()
+}
+
+/// Spread outlet families across rounds. Neighbouring clearances and
+/// auxiliary withdrawals share the same projection budget as the main rack.
+fn progressive(plan: &Plan, candidates: Vec<Job>, round: usize) -> (Vec<Job>, Value) {
+    let raw = candidates.len();
+    let anchor = opening(plan, candidates.clone(), round);
+    let budget = candidates[0].joint_search_steps.unwrap_or(3).clamp(1, 6);
+    let mut groups = BTreeMap::<_, Vec<Job>>::new();
+    for job in candidates {
+        groups.entry((family(&job), connections(&job))).or_default().push(job);
+    }
+    let mut families = groups.into_values().collect::<Vec<_>>();
+    let count = families.len();
+    let start = round.wrapping_mul(budget) % count;
+    families.rotate_left(start);
+    let take = count.min(budget * 4);
+    let mut screen = Screen::default();
+    let mut mounted = 0;
+    for (i, group) in families.into_iter().take(take).enumerate() {
+        crate::progress::batch("比较回收列与分拣方式", i + 1, take);
+        let mut job = group[round % group.len()].clone();
+        // Receiver orientation is independent of the outlet positions.
+        let variant = round + (i + round) % 2;
+        job.floor.insert("variant".into(), json!(variant));
+        let tight = Space { gap: 1, aisle: 1, border: 0, overlap: 0, ordered: true };
+        let other = Space::from_index(i + round);
+        let options = [tight, other].into_iter().take(1 + usize::from(tight != other));
+        mounted += usize::from(screen.evaluate(plan, job, variant, options, None));
+    }
+    let mut outlets = std::mem::take(&mut screen.openings).into_iter().collect::<Vec<_>>();
+    let n = outlets.len();
+    if n > 0 {
+        outlets.rotate_left(round.wrapping_mul(budget) % n);
+    }
+    for (i, ((_, item, path), (_, mut job, space))) in outlets.into_iter().take(budget).enumerate() {
+        crate::progress::batch("校核回收支路", i + 1, n.min(budget));
+        let variant = job.floor["variant"].as_u64().unwrap_or(round as u64) as usize;
+        job.floor.get_mut("recovery_columns").unwrap()["separation"] = json!({(item):path});
+        screen.evaluate(plan, job, variant, std::iter::once(space), None);
+    }
+    let mut ranked = screen.best.into_values().collect::<Vec<_>>();
+    ranked.sort_by_key(|v| v.0);
+    let mut choices = ranked.into_iter().take(budget).map(|v| v.1).collect::<Vec<_>>();
+    if let Some((_, cfg)) = screen.compact {
+        if !choices.iter().any(|v| v.floor == cfg.floor) {
+            choices.push(cfg);
+        }
+    }
+    for candidate in anchor {
+        if !choices.iter().any(|job| job.floor == candidate.floor && job.allocation == candidate.allocation) {
+            choices.push(candidate);
+        }
+    }
+    let report = json!({
+        "racks":raw, "families":count, "assembled":mounted,
+        "probes":screen.tested, "projected":screen.projected, "routed":choices.len(),
+        "separation":{"tried":n.min(budget), "rejected":screen.rejected},
+    });
+    (choices, report)
+}
+
 pub(in crate::salvage) fn select(
     plan: &Plan,
     candidates: Vec<Job>,
@@ -550,6 +676,14 @@ pub(in crate::salvage) fn select(
 ) -> (Vec<Job>, Value) {
     if candidates.is_empty() {
         return Default::default();
+    }
+    if candidates[0].first_route.is_some() {
+        return (opening(plan, candidates, trial), Value::Null);
+    }
+    if candidates[0].attempts.is_none()
+        && matches!(candidates[0].effort, Some(crate::plan::Effort::First | crate::plan::Effort::Balanced))
+    {
+        return progressive(plan, candidates, trial);
     }
     let raw = candidates.len();
     let mut screen = Screen::default();
@@ -650,6 +784,35 @@ mod tests {
         upper.reserved.insert(P(0, 6));
         assert_eq!(approach(&upper, by, &lower, 10), 1);
         Ok(())
+    }
+
+    #[test]
+    fn pooled_outlets_keep_the_unshared_pose_for_each_pickup_method() -> Answer<()> {
+        let job = Job::parse(include_str!("../../../examples/fulgora-recovery-1.json"))?;
+        let plan = crate::plan::for_layout(&job)?;
+        let job = job.for_surface(&plan.surface);
+        let net = Network::new(&plan)?;
+        job.inserters.scope(|| job.quality.build(job.modules, || {
+            crate::inserters::dispatch(&job, &plan, || {
+                let proposals = crate::salvage::array::proposals(&job, &net, 0);
+                let mut tested = 0;
+                for pose in &proposals {
+                    let columns = &pose.floor["recovery_columns"];
+                    if columns["shared_tail"] != true || columns["output_arms"] == true
+                        || !pose.floor.contains_key("recovery_contacts")
+                    {
+                        continue;
+                    }
+                    let mut independent = pose.floor.clone();
+                    independent.get_mut("recovery_columns").unwrap().as_object_mut().unwrap()
+                        .remove("shared_tail");
+                    assert!(proposals.iter().any(|q| q.floor == independent));
+                    tested += 1;
+                }
+                assert!(tested > 0);
+                Ok(())
+            })
+        }))
     }
 
     #[test]

@@ -15,16 +15,18 @@ import {
 import { configurePlanner, plannerTitle, recoveryLoads, recoveryPanel } from "./planner.js";
 import { densityRows, patternRows } from "./density.js";
 import {
-  editFacilities, facilityError, facilityLines, facilitySummary, hasFacilities, localProducts, normalizeFacilities,
+  addShipment, editFacilities, facilityError, facilityLines, facilitySummary, hasFacilities, localProducts,
+  normalizeFacilities, removeShipment, setShipmentAmount, shipmentAmount, shipmentTargets,
 } from "./facilities.js";
 import { editOrder, orderSummary, readOrder } from "./objectives.js";
 import { configEditor } from "./configs.js";
 import { layoutError, renderLayoutSearch, setupLayoutSearch } from "./layout-search.js";
 import { searchPanel } from "./progress.js";
+import { candidatePanel } from "./candidates.js";
 import { budgetError, effortHint, effortNames, exampleDraft, nextEffort, normalizeEffort, selectEffort } from "./effort.js";
 import { equipmentLabel, pigment, science, shortName } from "./materials.js";
 import { drawExample, makePreview } from "./preview.js";
-import { configureEquipment, equipmentError, equipmentSummary } from "./equipment.js";
+import { configureEquipment, equipmentError, equipmentSummary, researchLevels } from "./equipment.js";
 import { beltError, beltLabel, beltSettings, inputStackLabel, renderBelts, setupBelts } from "./belts.js";
 
 const sixPacks = ["automation", "logistic", "military", "chemical", "production", "utility"].map(
@@ -58,6 +60,7 @@ let previewRequest;
 let session;
 let estimateTimer, estimateTask, estimateKey, clockTimer;
 let machines = 0;
+let scrapRate;
 let perSecond = false;
 let toastTimer;
 
@@ -272,6 +275,8 @@ const bounds = [
   { key: "max_splitters", label: "分流器上限", zero: true },
   { key: "max_underground_pairs", label: "地下带上限", zero: true },
 ];
+
+const candidates = candidatePanel((canvas, value) => drawExample(canvas, value, label), bounds);
 
 function readBound(cfg, { key, legacy }) {
   return cfg.constraints?.[key] ?? (legacy && cfg[legacy]);
@@ -555,6 +560,8 @@ function estimateWorkload() {
   if (key === estimateKey) return showWorkload();
   cancelEstimate();
   machines = 0;
+  scrapRate = undefined;
+  showScrapDemand();
   showWorkload();
   if (invalid(draft)) {
     estimateKey = null;
@@ -565,10 +572,12 @@ function estimateWorkload() {
     const task = new AbortController();
     estimateTask = task;
     try {
-      const plan = await engine.plan(structuredClone(draft), task.signal);
+      const plan = await engine.estimate(structuredClone(draft), task.signal);
       if (estimateTask !== task || session) return;
       if (draft.surface === "auto") renderInfrastructure(plan.surface);
       machines = plannedMachines(plan);
+      scrapRate = plan.inputs_s?.scrap;
+      showScrapDemand();
       showWorkload();
     } catch {
       // The solver owns error reporting for incomplete and infeasible plans.
@@ -592,43 +601,95 @@ function changed() {
   if (wasStale !== $("viewer").dataset.stale) renderMaterials();
 }
 
+function pickShipment(target) {
+  const rules = data.nodes;
+  pick(null, false, {
+    title: target ? "更换发射货物" : "添加发射货物",
+    accept: ({ name }) => rules.payloads[name] > 0 &&
+      (!target || !Object.hasOwn(target.manifest, name) || target.item === name),
+    apply(name) {
+      let silo = target?.silo;
+      if (target) {
+        if (name === target.item) return;
+        const { manifest, item } = target;
+        const value = manifest[item];
+        delete manifest[item];
+        manifest[name] = silo.cargo ? Math.min(value, rules.payloads[name]) : value;
+      } else {
+        // A first internal facility changes the default grade for imported jobs.
+        // Preserve the grade of the production line being edited.
+        if (!hasFacilities(draft)) draft.quality ??= structuredClone(data.settings.quality);
+        silo = addShipment(draft, name, draft.per_min[name] ?? 60);
+      }
+      renderTargets();
+      renderMaterials();
+      changed();
+      const index = shipmentTargets(draft).findIndex((s) => s.item === name && s.silo === silo);
+      const field = $("targets").querySelectorAll("input")[products().length + index];
+      field?.focus();
+      field?.select();
+    },
+  });
+}
+
 function renderTargets() {
   const list = $("targets");
   list.replaceChildren();
-  for (const name of products()) {
+  const shipments = shipmentTargets(draft);
+  const links = new Map();
+  function targetRow(name, shipment) {
     const row = element("div", "goal");
     const field = element("div", "field");
-    const choose = button("更换产物 · " + label(name));
+    const title = label(name);
+    const choose = button((shipment ? "更换发射货物" : "更换产物") + " · " + title);
     const chevron = element("i");
     chevron.dataset.icon = "angle";
     chevron.append(icon("angle"));
-    const caption = science[name] ? label(name).replace(/（.[瓶箱]）$/u, "") : label(name);
+    const caption = science[name] ? title.replace(/（.[瓶箱]）$/u, "") : title;
     choose.append(swatch(name), element("span", "", caption), chevron);
-    choose.onclick = () => pick(name);
+    choose.onclick = () => shipment ? pickShipment(shipment) : pick(name);
+    field.append(choose);
     const input = element("input");
     input.type = "number";
-    input.inputMode = "decimal";
-    input.step = "any";
-    input.min = 0;
     input.required = true;
-    input.value = rateValue(quantity(draft.per_min[name]));
-    input.setAttribute("aria-label", label(name) + " " + unit() + "产量");
-    input.setAttribute(
-      "aria-invalid",
-      String(!(input.valueAsNumber > 0) || !supported(items.get(name), draft.surface)),
-    );
-    input.addEventListener("input", () => {
-      draft.per_min[name] = input.valueAsNumber * (perSecond ? 60 : 1);
-      input.setAttribute(
-        "aria-invalid",
-        String(!(input.valueAsNumber > 0) || !supported(items.get(name), draft.surface)),
-      );
+    input.inputMode = shipment?.perLaunch ? "numeric" : "decimal";
+    input.step = shipment?.perLaunch ? 1 : "any";
+    input.min = shipment?.perLaunch ? 1 : 0;
+    if (shipment?.perLaunch) input.max = data.nodes.payloads[name];
+    const refresh = () => {
+      const amount = shipment ? shipmentAmount(shipment) : quantity(draft.per_min[name]);
+      input.value = shipment?.perLaunch ? amount : rateValue(amount);
+      validate();
+    };
+    const validate = () => input.setAttribute("aria-invalid", String(
+      !(input.valueAsNumber > 0) || !input.validity.valid || (!shipment && !supported(items.get(name), draft.surface)),
+    ));
+    if (shipment) {
+      const group = shipment.index + 1;
+      const badge = element("span", "goal-delivery", shipment.perLaunch ? "件/发" : "发射");
+      badge.title = "火箭发射井 · 第 " + group + " 组";
+      field.append(badge);
+      input.setAttribute("aria-label", title + " " + (shipment.perLaunch ? "每发件数" : unit() + "发射量") + " · 第 " + group + " 组");
+      if (!links.has(shipment.silo)) links.set(shipment.silo, []);
+      links.get(shipment.silo).push({ input, refresh });
+    } else input.setAttribute("aria-label", title + " " + unit() + "产量");
+    input.oninput = () => {
+      const amount = input.valueAsNumber * (perSecond && !shipment?.perLaunch ? 60 : 1);
+      if (shipment) {
+        setShipmentAmount(shipment, amount);
+        if (shipment.silo.cargo && !shipment.perLaunch) {
+          for (const other of links.get(shipment.silo)) if (other.input !== input) other.refresh();
+        }
+      } else draft.per_min[name] = amount;
+      validate();
       changed();
-    });
-    field.append(choose, input);
-    const remove = button("移除" + label(name), "close");
+    };
+    refresh();
+    field.append(input);
+    const remove = button((shipment ? "移除发射货物 " : "移除") + title, "close");
     remove.onclick = () => {
-      delete draft.per_min[name];
+      if (shipment) removeShipment(draft, shipment);
+      else delete draft.per_min[name];
       renderTargets();
       renderMaterials();
       changed();
@@ -636,18 +697,27 @@ function renderTargets() {
     row.append(field, remove);
     list.append(row);
   }
+  for (const name of products()) targetRow(name);
+  for (const shipment of shipments) targetRow(shipment.item, shipment);
+  if (shipments.some(({ silo, perLaunch }) => silo.cargo && !perLaunch && Object.keys(silo.cargo).length > 1))
+    list.append(element("p", "cargo-note", "每发载荷固定，调整发射量会同步改变同一井组的其他货量。"));
+  $("add-shipment").hidden = !data.nodes?.payloads || draft.surface === "space-platform";
   $("add-target").disabled = !data.items.some(
     (i) =>
       supported(i, draft.surface) &&
       !Object.hasOwn(draft.per_min, i.name) &&
       !draft.raw?.includes(i.name),
   );
+  const summary = facilitySummary(draft, label, { includeCargo: false });
+  $("facility-count").textContent = summary.length ? summary.length + " 项" : "设置";
+  $("facility-summary").hidden = !summary.length;
+  $("facility-summary").replaceChildren(...summary.map((s) => element("span", "", s)));
 }
 
 function directInputs() {
-  const materials = products().flatMap((name) => {
+  const materials = [...products(), ...shipmentTargets(draft).map((s) => s.item)].flatMap((name) => {
     const item = items.get(name);
-    return item.raw_by_surface?.[draft.surface] || item.default_raw || [];
+    return item?.raw_by_surface?.[draft.surface] || item?.default_raw || [];
   });
   const local = localItems(draft);
   return [...new Set(materials)].filter((k) => items.has(k) && !local.has(k) && !Object.hasOwn(draft.per_min, k));
@@ -670,6 +740,14 @@ function recommendedInputs() {
     : (data.base_raw || []).filter((k) => !localItems(draft).has(k) && !Object.hasOwn(draft.per_min, k));
 }
 
+function showScrapDemand() {
+  const box = $("scrap-demand");
+  const rate = scrapRate ?? (current() ? result.value.inputs_s?.scrap : null);
+  box.textContent = Number.isFinite(rate) && rate > 0
+    ? "预计废料 " + displayRate(rate * (perSecond ? 1 : 60)) + (perSecond ? " / 秒" : " / 分")
+    : "";
+}
+
 function renderMaterials() {
   const list = $("materials");
   list.replaceChildren();
@@ -679,6 +757,16 @@ function renderMaterials() {
   const synced = current() && result.value.inputs_s;
   const local = surfaceInputs();
   const materials = draft.raw || (synced ? Object.keys(result.value.inputs_s) : local);
+  const level = $("scrap-level");
+  const max = data.settings.research["scrap-recycling"];
+  const scrap = draft.surface === "fulgora" || materials.includes("scrap") || localItems(draft).has("scrap");
+  $("scrap-research").hidden = !scrap || max == null;
+  if (!$("scrap-research").hidden) {
+    level.max = max;
+    if (document.activeElement !== level) level.value = researchLevels(draft, data.settings)["scrap-recycling"] ?? 0;
+    level.setAttribute("aria-invalid", String(!level.validity.valid));
+    showScrapDemand();
+  }
   for (const name of materials) {
     const used = synced && Object.hasOwn(result.value.inputs_s, name);
     const chip = element("span", "chip");
@@ -924,10 +1012,6 @@ function renderObjective() {
 }
 
 function drawForm() {
-  const summary = facilitySummary(draft, label);
-  $("facility-count").textContent = summary.length ? summary.length + " 项" : "设置";
-  $("facility-summary").hidden = !summary.length;
-  $("facility-summary").replaceChildren(...summary.map((s) => element("span", "", s)));
   $("plan-method").textContent = plannerTitle(draft);
   $("surface").value = draft.surface;
   $("surface-text").textContent = worlds[draft.surface] || draft.surface;
@@ -943,12 +1027,20 @@ function editorConfig(source) {
   return normalized(source.id ? exampleDraft(source.config) : source.config);
 }
 
-function replaceExampleLink(id, compare = false) {
+function isGallery(key) {
+  return key === "all" || key === "layouts" || Object.hasOwn(worlds, key);
+}
+
+function replaceExampleLink(id, gallery, stage) {
   const url = new URL(location.href);
   if (id) url.searchParams.set("example", id);
   else url.searchParams.delete("example");
-  if (compare) url.searchParams.set("gallery", "layouts");
-  else if (["layouts", "all"].includes(url.searchParams.get("gallery"))) url.searchParams.delete("gallery");
+  if (gallery || isGallery(url.searchParams.get("gallery"))) {
+    if (gallery) url.searchParams.set("gallery", gallery);
+    else url.searchParams.delete("gallery");
+    if (stage) url.searchParams.set("galleryStage", stage);
+    else url.searchParams.delete("galleryStage");
+  }
   if (url.href === location.href) return;
   try {
     history.replaceState(history.state, "", url);
@@ -1081,10 +1173,11 @@ function exampleStats(kind, parts) {
   return line;
 }
 
-function openExamples() {
+function openExamples(locationKey) {
   const panel = $("library");
   const list = $("presets");
   const filters = $("preset-stages");
+  const surface = $("preset-surface");
   list.replaceChildren();
   filters.replaceChildren();
   $("preset-status").hidden = true;
@@ -1148,7 +1241,7 @@ function openExamples() {
       panel.close();
       restore(source);
     };
-    cards.push({ stage, preset, source });
+    cards.push({ stage, preset, source, surface: saved.surface });
     if (source.comparison) {
       const key = source.comparison;
       if (!comparisons.has(key)) {
@@ -1159,31 +1252,46 @@ function openExamples() {
       comparisons.get(key).push(preset);
     }
   }
-  function galleryLink(paired) {
-    replaceExampleLink(new URLSearchParams(location.search).get("example"), paired);
+  function galleryLink(key) {
+    const stage = key && key !== "全部" && key !== layoutTab ? key : null;
+    const gallery = key === layoutTab ? "layouts" : key && surface.value;
+    replaceExampleLink(new URLSearchParams(location.search).get("example"), gallery, stage);
   }
+  const matches = (card) => surface.value === "all" || card.surface === surface.value;
   function selectTab(key) {
     galleryTab = key;
     for (const b of filters.children) b.setAttribute("aria-pressed", String(b.textContent === key));
     const paired = key === layoutTab;
-    galleryLink(paired);
+    galleryLink(key);
     list.classList.toggle("comparing", paired);
-    for (const { source, stage, preset } of cards)
-      preset.hidden = paired ? !source.comparison : key !== "全部" && key !== stage;
+    for (const card of cards)
+      card.preset.hidden = paired ? !card.source.comparison : !matches(card) || (key !== "全部" && key !== card.stage);
     const order = paired
       ? [...comparisons.values()].flat().concat(cards.filter((c) => !c.source.comparison).map((c) => c.preset))
       : cards.map((c) => c.preset);
     list.replaceChildren(...order);
     list.scrollTop = 0;
   }
-  for (const key of ["全部", ...chapters, layoutTab, "论文归档"]) {
-    if (key === layoutTab ? !comparisons.size : key !== "全部" && !cards.some((card) => card.stage === key)) continue;
-    const filter = button(key, null, key);
-    filter.onclick = () => selectTab(key);
-    filters.append(filter);
+  function showStages(tab) {
+    filters.replaceChildren();
+    for (const key of ["全部", ...chapters, layoutTab, "论文归档"]) {
+      if (key === layoutTab ? !comparisons.size || surface.value !== "all"
+        : key !== "全部" && !cards.some((card) => matches(card) && card.stage === key)) continue;
+      const filter = button(key, null, key);
+      filter.onclick = () => selectTab(key);
+      filters.append(filter);
+    }
+    selectTab([...filters.children].some((b) => b.textContent === tab) ? tab : "全部");
   }
-  if (![...filters.children].some((b) => b.textContent === galleryTab)) galleryTab = "全部";
-  selectTab(galleryTab);
+  const place = locationKey || surface.value;
+  surface.replaceChildren(new Option("全部地点 · " + cards.length, "all"));
+  for (const [key, name] of Object.entries(worlds)) {
+    const count = cards.filter((card) => card.surface === key).length;
+    if (count) surface.add(new Option(name + " · " + count, key));
+  }
+  if (cards.some((card) => card.surface === place)) surface.value = place;
+  surface.onchange = () => showStages("全部");
+  showStages(galleryTab);
   showDialog("library");
   if (galleryTab === layoutTab) list.querySelector('button[aria-current="true"]:not([hidden])')?.scrollIntoView({ block: "nearest" });
   const observer = new IntersectionObserver((entries) => {
@@ -1210,7 +1318,7 @@ function openExamples() {
   }
   panel.addEventListener("close", () => {
     observer.disconnect();
-    if (!panel.open) galleryLink(false);
+    if (!panel.open) galleryLink(null);
   }, { once: true });
 }
 
@@ -1269,6 +1377,7 @@ function setupEditor() {
     $("minute").setAttribute("aria-pressed", String(!perSecond));
     $("second").setAttribute("aria-pressed", String(perSecond));
     renderTargets();
+    showScrapDemand();
     if (result) renderFlows(result.value);
   };
   $("edit-facilities").hidden = !data.nodes;
@@ -1278,10 +1387,22 @@ function setupEditor() {
     drawForm();
   });
   $("add-target").onclick = () => pick();
+  $("add-shipment").onclick = () => pickShipment();
+  const scrap = $("scrap-level");
+  scrap.oninput = () => {
+    const value = scrap.value === "" && !scrap.validity.badInput ? undefined : scrap.valueAsNumber;
+    modifyOption("levels", "scrap-recycling", value);
+    scrap.setAttribute("aria-invalid", String(!scrap.validity.valid));
+    changed();
+  };
+  scrap.onblur = () => {
+    if (scrap.value === "" && !scrap.validity.badInput)
+      scrap.value = researchLevels(draft, data.settings)["scrap-recycling"] ?? 0;
+  };
   $("reset").onclick = () => {
     if (configs.confirmSwitch()) restore(original);
   };
-  $("examples").onclick = openExamples;
+  $("examples").onclick = () => openExamples();
   $("preview-blueprint").onclick = () => {
     $("inspect-status").hidden = true;
     showDialog("inspect-dialog");
@@ -1977,14 +2098,25 @@ function updateSearch(state) {
     draft.effort = state.effort;
     session.signature = signature(draft);
     if (session.best) session.best.signature = session.signature;
+    if (session.reference && result?.value === session.reference.value) {
+      result.signature = session.signature;
+    }
     renderEffort();
     configs.update();
     indicate();
   }
+  const elapsed = session.elapsed + (session.started == null ? 0 : performance.now() - session.started);
+  candidates.update(state, elapsed);
   const candidate = state.layout ?? state.preview;
-  if (candidate) {
+  if (candidate && state.retained) {
+    display(session.reference.value, session.reference.title, session.reference.sample, true);
+    session.best = null;
+  } else if (candidate) {
     const match = data.examples.find(({ result: saved }) =>
       saved?.measurement && saved.blueprint === candidate.blueprint &&
+      saved.construction_blueprint === candidate.construction_blueprint &&
+      saved.inserter_capacity_level === candidate.inserter_capacity_level &&
+      saved.belt_stack_size === candidate.belt_stack_size &&
       saved.surface === candidate.surface &&
       JSON.stringify(saved.levels) === JSON.stringify(candidate.levels) &&
       JSON.stringify(saved.outputs_s) === JSON.stringify(candidate.outputs_s) &&
@@ -1993,10 +2125,15 @@ function updateSearch(state) {
       candidate.measurement = match.result.measurement;
       candidate.verified = true;
     }
-    display(candidate, null, false, Boolean(session.best));
-    if (!session.best) progress.first(session.elapsed + (session.started == null ? 0 : performance.now() - session.started));
+    if (session.best && session.best.value.blueprint === candidate.blueprint && state.layout) {
+      session.best.value.search = candidate.search;
+      $("search-count").textContent = candidate.search.solved + " / " + candidate.search.attempts;
+    } else {
+      display(candidate, null, false, Boolean(session.best));
+    }
+    if (!session.best) progress.first(elapsed);
     session.best = result;
-  } else if (session.best && !state.previewed) {
+  } else if (session.best && !state.previewed && !state.retained) {
     const stats = session.best.value.search;
     stats.attempts = state.step;
     stats.solved = state.solved;
@@ -2014,7 +2151,8 @@ async function solve(event) {
   }
   const issue = invalid(draft);
   if (issue) {
-    if (budgetError(draft)) $("attempts").focus();
+    if (!$("scrap-level").validity.valid) $("scrap-level").focus();
+    else if (budgetError(draft)) $("attempts").focus();
     else if (optionError(draft)) {
       $("advanced").open = true;
       const group = layoutError(draft.layout_search) ? "layout-search" : beltError(draft) ? "belts" : "options";
@@ -2029,12 +2167,18 @@ async function solve(event) {
   cancelPreview();
   cancelEstimate();
   if (!machines) estimateKey = null;
-  if (!session) progress.reset(draft);
-  session ??= {
-    elapsed: 0,
-    signature: signature(draft),
-    search: engine.createSearch(structuredClone(draft), undefined, Number($("threads").value)),
-  };
+  if (!session) {
+    progress.reset(draft);
+    const reference = draft.effort && !draft.attempts && current() && !result.value.source && result.value.search
+      ? { ...result, title: $("name").textContent } : null;
+    candidates.reset(draft, reference?.value);
+    session = {
+      elapsed: 0,
+      signature: signature(draft),
+      reference,
+      search: engine.createSearch(structuredClone(draft), undefined, Number($("threads").value), reference?.value),
+    };
+  }
   const task = new AbortController();
   busy(task);
   if (matchMedia("(max-width:860px)").matches) window.scrollTo({ top: 0 });
@@ -2188,9 +2332,10 @@ async function start() {
     }
     editor.onsubmit = solve;
     busy(null);
-    if (["layouts", "all"].includes(params.get("gallery"))) {
-      galleryTab = params.get("gallery") === "layouts" ? layoutTab : "全部";
-      openExamples();
+    const gallery = params.get("gallery");
+    if (isGallery(gallery)) {
+      galleryTab = gallery === "layouts" ? layoutTab : params.get("galleryStage") || "全部";
+      openExamples(gallery);
     }
   } catch (error) {
     $("empty").textContent = "无法载入生成器，请刷新页面重试。";

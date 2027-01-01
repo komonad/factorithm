@@ -73,15 +73,19 @@ pub(super) fn penalty(job: &Job, metrics: &Value) -> (f64, f64) {
     })
 }
 
-pub(super) fn annotate(job: &Job, result: &mut Value) {
+pub(super) fn violations(job: &Job, metrics: &Value) -> Vec<Value> {
     if !job.best_effort {
-        return;
+        return Vec::new();
     }
-    let violations = misses(job, &result["metrics"])
+    misses(job, metrics)
         .map(|(key, limit, actual, delta)| {
             json!({"key":key, "limit":limit, "actual":actual, "delta":delta})
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+pub(super) fn annotate(job: &Job, result: &mut Value) {
+    let violations = violations(job, &result["metrics"]);
     if !violations.is_empty() {
         result["search"]["violations"] = Value::Array(violations);
     }
@@ -99,6 +103,16 @@ pub(super) fn fallback(
     round: usize,
     keep: Option<&str>,
 ) -> Answer<Candidate> {
+    let free = relaxed(job, keep);
+    let mut v = attempt(&free, plan, round)?;
+    v.replay = json!({"unrestricted_trial":round});
+    if let Some(key) = keep {
+        v.replay["retained_bound"] = json!(key);
+    }
+    Ok(v)
+}
+
+pub(super) fn relaxed(job: &Job, keep: Option<&str>) -> Job {
     let mut free = job.clone();
     if keep != Some("max_depth") {
         free.max_depth = None;
@@ -111,12 +125,7 @@ pub(super) fn fallback(
     free.max_cost = None;
     free.constraints
         .retain(|k, v| Some(k.as_str()) == keep || (!v.is_number() && k != "minimum_input_belts"));
-    let mut v = attempt(&free, plan, round)?;
-    v.replay = json!({"unrestricted_trial":round});
-    if let Some(key) = keep {
-        v.replay["retained_bound"] = json!(key);
-    }
-    Ok(v)
+    free
 }
 
 #[cfg(test)]

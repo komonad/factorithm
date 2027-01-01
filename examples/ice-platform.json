@@ -1,7 +1,7 @@
 {
   "surface": "aquilo",
   "per_min": {
-    "ice-platform": 5
+    "ice-platform": 20
   },
   "raw": [
     "ammoniacal-solution",
@@ -58,7 +58,7 @@
   "keep": 1,
   "seed": 49,
   "seconds": 1200,
-  "period": 12,
+  "period": 3,
   "warmup": 600,
   "belt_stack_size": 1,
   "belts": {

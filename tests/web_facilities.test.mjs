@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { densityRows, patternRows } from "../web/density.js";
 import {
-  deposits, facilityError, facilityLines, hasFacilities, localProducts, normalizeFacilities, shipTargets,
+  addShipment, deposits, facilityError, facilityLines, hasFacilities, localProducts, normalizeFacilities,
+  removeShipment, setShipmentAmount, shipmentAmount, shipmentTargets, shipTargets,
 } from "../web/facilities.js";
 import { plannedMachines } from "../web/controls.js";
 
@@ -81,4 +82,57 @@ test("surface area, research and power keep distinct units", () => {
   const mirror = { mirror_score: 80, mirror_axis: ["x", 9.5], mirror_layers: { pipes: { matched: 4, total: 5, coverage: 80 } } };
   assert.equal(patternRows(mirror)[1][1], 80);
   assert.match(patternRows(mirror)[0][0], /9.5/);
+});
+
+test("orbital output rates edit the owning manifest without duplicating ground production", () => {
+  const cfg = { per_min: { "iron-plate": 40 } };
+  const silo = addShipment(cfg, "iron-plate", "600/2");
+  silo.quality = "legendary";
+  silo.productivity_modules = 4;
+  const other = addShipment(cfg, "iron-plate", 150);
+  const [first, second] = shipmentTargets(cfg);
+  assert.equal(shipmentAmount(first), 300);
+  setShipmentAmount(first, 420);
+  assert.equal(silo.cargo_per_min["iron-plate"], 420);
+  assert.equal(shipmentAmount(second), 150);
+  assert.equal(cfg.per_min["iron-plate"], 40);
+  assert.equal(silo.quality, "legendary");
+  assert.equal(silo.productivity_modules, 4);
+  assert.equal(facilityError(cfg, rules), undefined);
+  removeShipment(cfg, first);
+  assert.deepEqual(cfg.sinks, [other]);
+  removeShipment(cfg, second);
+  assert.equal(cfg.sinks, undefined);
+});
+
+test("a fixed payload shares its launch frequency while automatic launches keep per-flight units", () => {
+  const manifest = { "iron-plate": 12, "metallurgic-science-pack": 40 };
+  const fixed = { entity: "rocket-silo", cargo: manifest, per_min: "3/2" };
+  const auto = { entity: "rocket-silo", count: 2, cargo: { "iron-plate": 24 } };
+  const config = { sinks: [fixed, auto] };
+  const [iron, science, automatic] = shipmentTargets(config);
+  assert.equal(shipmentAmount(iron), 18);
+  assert.equal(shipmentAmount(science), 60);
+  setShipmentAmount(science, 100);
+  assert.equal(fixed.per_min, 2.5);
+  assert.equal(shipmentAmount(iron), 30);
+  assert.equal(automatic.perLaunch, true);
+  setShipmentAmount(automatic, 50);
+  assert.equal(auto.cargo["iron-plate"], 50);
+  assert.equal(auto.per_min, undefined);
+  removeShipment(config, science);
+  assert.equal(config.sinks.length, 2);
+  assert.deepEqual(fixed.cargo, { "iron-plate": 12 });
+  assert.equal(facilityError(config, rules), undefined);
+});
+
+test("measured cargo uses its actual destination in the density report", () => {
+  const result = {
+    metrics: { area: 200 },
+    measurement: { window_s: 60, products: [{ product: "iron-plate", channel: "orbit", total: 480 }] },
+  };
+  const [measured] = densityRows(result, label);
+  assert.equal(measured.role, "轨道");
+  assert.equal(measured.rate, 240);
+  assert.equal(measured.actual, true);
 });

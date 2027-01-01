@@ -1,8 +1,8 @@
-import { nextEffort } from "./effort.js";
+import { lightDevice, nextEffort } from "./effort.js";
 
-export function threadOptions(cores = globalThis.navigator?.hardwareConcurrency) {
+export function threadOptions(cores = globalThis.navigator?.hardwareConcurrency, light = lightDevice()) {
   const max = Number.isInteger(cores) && cores > 0 ? Math.min(cores, 16) : 4;
-  const auto = Math.max(1, Math.min(4, Math.floor(max / 2)));
+  const auto = light ? 1 : Math.max(1, Math.min(4, Math.floor(max / 2)));
   return { auto, max };
 }
 
@@ -21,7 +21,7 @@ async function throttle(started, threads = 1) {
   if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
 }
 
-export function searchSession(config, coordinator, requested) {
+export function searchSession(config, coordinator, requested, reference) {
   const limit = config.attempts ?? null;
   const { auto, max } = threadOptions();
   const count = Number.isInteger(requested) && requested > 0 ? requested : auto;
@@ -45,6 +45,8 @@ export function searchSession(config, coordinator, requested) {
   let improvements = 0;
   let last_improvement = null;
   let best_metrics = null;
+  let violations = [];
+  let retained = Boolean(reference);
   let exploring = 0;
   let refining = 0;
   let failures = [];
@@ -56,6 +58,12 @@ export function searchSession(config, coordinator, requested) {
   const active = new Map();
   let previews = 0;
   let previewSize = null;
+  let previewRound = null;
+  let planned = false;
+  let furthest = 0;
+  let nearestSupply = 0;
+  let placementCount = 0;
+  let lastRejected = "";
   let lastUpdate = -Infinity;
   let routes = 0;
   let routed = 0;
@@ -76,6 +84,8 @@ export function searchSession(config, coordinator, requested) {
     improvements,
     last_improvement,
     best_metrics,
+    violations,
+    retained,
     exploring,
     refining,
     failures,
@@ -87,7 +97,12 @@ export function searchSession(config, coordinator, requested) {
     previewed: previews > 0 && trial == null,
     previews,
     previewSize: trial == null ? previewSize : null,
-    tasks: [...tasks.values()],
+    planned,
+    furthest,
+    placementCount,
+    nearestSupply,
+    lastRejected,
+    tasks: [...tasks.values()].sort((a, b) => b.phase - a.phase),
     routes,
     routed,
     lastConflict,
@@ -100,32 +115,68 @@ export function searchSession(config, coordinator, requested) {
     active.set(worker, task?.refinement);
     const thread = worker === coordinator ? 1 : clients().indexOf(worker) + 1;
     const round = (task?.trial ?? step) + 1;
-    const work = { thread, round, label: task?.refinement ? "局部优化" : "排布生产单元" };
+    const work = { thread, round, phase: 1, label: task?.refinement ? "局部优化" : "排布生产单元" };
     tasks.set(worker, work);
     const notify = (update) => {
       if (signal.aborted || !active.has(worker)) return;
+      const transition = update.phase && work.phase !== update.phase;
       if (update.preview) {
-        if (trial != null) return;
+        if (trial != null || reference) return;
+        if (previewSize && work.round !== previewRound) return;
+        previewRound = work.round;
         previews++;
         const { depth, interface_width: width } = update.preview.metrics ?? {};
         previewSize = depth && width ? [depth, width] : null;
+      } else if (update.candidate) {
+        const { deficit, metrics } = update.candidate;
+        if (deficit) {
+          if (metrics?.lane_collisions > 0 || metrics?.foreign_contacts > 0) {
+            lastRejected = "上次走线有冲突";
+          } else {
+            nearestSupply = Math.max(nearestSupply, metrics?.connected_supply ?? 0);
+            lastRejected = "分支供料不足";
+          }
+        }
+        furthest = Math.max(furthest, 3);
       } else if (update.batch) {
+        work.phase = 1;
+        work.least = work.conflicts = undefined;
         work.batch = update.batch;
-        tasks.set(worker, { ...work, label: "" });
+        work.label = "";
+        work.index = work.count = undefined;
       } else if (update.route) {
         routes++;
-        if (update.failure) lastConflict = update.failure;
-        else routed++;
+        if (update.failure) {
+          lastConflict = update.failure;
+          lastRejected = "上次布线未接通";
+        } else {
+          routed++;
+          furthest = Math.max(furthest, 3);
+        }
+      } else if (update.phase) {
+        work.phase = update.phase;
+        work.label = update.label;
+        work.index = work.count = undefined;
+        work.least = work.conflicts = undefined;
+        if (transition && work.phase === 1) work.batch = undefined;
+        if (update.startPlacement) placementCount++;
+        furthest = Math.max(furthest, work.phase);
+      } else if (update.conflicts != null) {
+        if (work.phase !== 2) return;
+        work.conflicts = update.conflicts;
+        work.least = update.least;
       } else if (update.label) {
-        tasks.set(worker, { ...work, label: update.label, index: update.index, count: update.count });
+        work.label = update.label;
+        work.index = update.index;
+        work.count = update.count;
       }
-      // Report a stable foreground task. The detail view includes the other
-      // active threads without switching the headline at each worker event.
+      tasks.set(worker, { ...work });
+      // Expensive samples and complete admissions survive display throttling.
       const now = performance.now();
-      if (!update.preview && !update.batch && now - lastUpdate < 100) return;
+      if (!transition && !update.candidate && !update.preview && !update.batch && now - lastUpdate < 100) return;
       lastUpdate = now;
       const first = tasks.values().next().value;
-      report({ label: first?.label, preview: update.preview });
+      report({ label: first?.label, preview: update.preview, candidate: update.candidate });
     };
     try {
       return await call(worker, task ? 13 : 4, task ?? null, signal, notify);
@@ -145,6 +196,8 @@ export function searchSession(config, coordinator, requested) {
   async function start(signal, report) {
     const init = await call(coordinator, 3, config, signal, report);
     steps = init.steps;
+    planned = true;
+    furthest = 1;
     // Rust bounds the number of independent branches across the whole search.
     if (Number.isSafeInteger(init.parallelism) && init.parallelism > 0)
       threads = Math.min(threads, init.parallelism);
@@ -198,7 +251,13 @@ export function searchSession(config, coordinator, requested) {
     const winner = summary.search?.trial ?? summary.best_trial;
     const changed = winner != null && (winner !== trial || (summary.best_signature ?? null) !== signature);
     let layout;
-    if (changed) {
+    if (changed && reference) {
+      const verdict = await call(coordinator, 17, reference.metrics, signal);
+      const restore = verdict.retain && !retained;
+      retained = verdict.retain;
+      if (restore) layout = reference;
+    }
+    if (changed && !retained) {
       if (owner) {
         try {
           const hit = await call(
@@ -219,6 +278,7 @@ export function searchSession(config, coordinator, requested) {
       }
       if (!layout) layout = summary.search ? summary : await call(coordinator, 10, null, signal);
     }
+    if (layout || retained) violations = (retained ? reference : layout).search?.violations ?? [];
     const stats = summary.search ?? summary;
     solved = stats.solved;
     unique = stats.unique ?? (solved <= 1 ? solved : null);
@@ -237,7 +297,7 @@ export function searchSession(config, coordinator, requested) {
     near_miss = stats.near_miss ?? null;
     trial = winner;
     signature = summary.best_signature ?? null;
-    report({ layout });
+    report({ layout, winner: signature });
   }
 
   async function serial(signal, report) {

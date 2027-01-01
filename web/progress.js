@@ -101,6 +101,77 @@ export function taskText(t) {
   return label;
 }
 
+export function hasDeficit(metrics) {
+  return Boolean(metrics && (
+    (Number.isFinite(metrics.connected_supply) && metrics.connected_supply < 1 - 1e-7)
+    || metrics.lane_collisions > 0 || metrics.foreign_contacts > 0
+  ));
+}
+
+const milestones = ["计算物料", "排布设备", "连接管带", "校核产能", "生成蓝图"];
+
+// Search can revisit placement after routing. The highlighted step describes
+// one live candidate; only completed validation unlocks an export.
+export function journey(state, phase, running) {
+  const task = state.tasks?.[0];
+  const m = state.best_metrics;
+  const deficit = hasDeficit(m);
+  const usable = state.previewed || (state.trial != null && (!deficit || state.retained));
+  const current = usable ? milestones.length : running
+    ? task?.phase ?? (state.planned ? 1 : 0)
+    : state.furthest || 0;
+  const title = usable
+    ? running ? "已出图 · 优化中" : state.retained ? "已保留当前图" : "蓝图可用"
+    : running ? milestones[current] + " · " + (current + 1) + "/5" : phase;
+  let work = "", next = "", detail = "";
+  if (usable) {
+    if (running) {
+      work = state.effort === "first" ? "蓝图已可复制或下载" : "已可使用 · " +
+        (task?.label || task?.batch?.label || "比较其他排布");
+      if (state.effort !== "first") {
+        detail = state.limit ? "已完成 " + state.completed + " / " + state.limit + " 轮"
+          : state.stagnant ? "近 " + state.stagnant + " 轮无改进"
+          : state.placementCount ? "试排 " + number.format(state.placementCount) + " 次" : "";
+        if (task?.phase === 2 && task.conflicts > 0)
+          next = "新走线还有 " + number.format(task.conflicts) + " 处冲突";
+        else if (!state.limit)
+          next = state.effort === "continuous" ? "持续搜索，手动停止后保留最佳图" : "改进放缓时自动停止";
+      }
+    }
+    return { current, title, work, detail, next };
+  }
+  if (!running) {
+    if (state.planned) work = "最远到达 · " + milestones[current];
+    return { current, title, work, detail, next };
+  }
+  work = task?.label || task?.batch?.label || (current === 0 ? "计算原料需求与设备数量" : "准备候选布局");
+  if (current === 0) {
+    next = "接下来安排生产设备和接口";
+  } else if (current === 1) {
+    if (task?.batch?.count > 1) detail = "本批 " + task.batch.index + " / " + task.batch.count;
+    else if (state.placementCount > 1) detail = "第 " + number.format(state.placementCount) + " 次试排";
+    if (state.nearestSupply > 0 && state.nearestSupply < 1) {
+      next = "已试方案供料最高 " + number.format(state.nearestSupply * 100) + "%，正在调整";
+    } else if (state.furthest >= 3) {
+      next = "已有走线接通，正换排布重新校核";
+    } else if (state.lastRejected) {
+      next = state.lastRejected + "，正尝试其他排布";
+    } else next = "排布后要接通管带，再校核供电和产能";
+  } else if (current === 2) {
+    if (task?.conflicts != null) {
+      work = task.conflicts ? "当前有 " + number.format(task.conflicts) + " 处布线冲突" : "本次冲突已清零，正在复核";
+      if (task.least != null && task.conflicts > task.least) detail = "最少 " + number.format(task.least) + " 处";
+    } else if (state.placementCount) detail = "第 " + number.format(state.placementCount) + " 次试排";
+    next = "接通后检查供电、机械臂和分支供料";
+  } else if (current === 3) {
+    detail = "检查候选布局";
+    next = "校核通过即可出图，未通过会换方案";
+  } else {
+    work = "正在生成可复制的蓝图";
+  }
+  return { current, title, work, detail, next };
+}
+
 export function searchPanel() {
   const points = [];
   const log = $("search-log");
@@ -192,20 +263,28 @@ export function searchPanel() {
       state = next;
       const status = searchStatus(state, phase);
       $("search-state").hidden = false;
-      const focus = running && state.tasks?.[0];
       const provisional = !state.completed && (running || state.previewed);
-      const preview = state.previewed && (running ? (state.previews > 1 ? "预览已更新 · 继续优化" : "首图可用 · 继续优化") : "已保留候选图");
-      write("search-phase", preview || (focus ? phase : status.title));
-      describe("search-work", focus ? taskText(focus) : "");
+      const retained = state.retained && state.trial != null;
+      const path = journey(state, phase, running);
+      write("search-phase", path.title);
+      describe("search-work", path.work);
+      describe("search-next", path.next);
+      describe("search-routing", path.detail);
+      for (const [i, node] of [...$("search-path").children].entries()) {
+        const stage = i < path.current ? "done" : i === path.current ? "current" : "future";
+        if (node.dataset.stage === stage) continue;
+        node.dataset.stage = stage;
+        if (stage === "current") node.setAttribute("aria-current", "step");
+        else node.removeAttribute("aria-current");
+      }
       const routes = state.routes ? number.format(state.routed) + " / " + number.format(state.routes) : "";
-      describe("search-routing", !provisional && routes ? "布线通过 " + routes : "");
       write("search-rounds", status.rounds);
       write("search-solved-label", provisional ? "布线通过" : "出图");
       write("search-unique-label", provisional ? "当前预览" : "去重后");
       write("search-solved", provisional ? routes || "—" : number.format(state.solved));
-      const retained = state.unique == null ? "—" : number.format(state.unique);
-      write("search-unique", provisional ? state.previewSize?.join(" × ") || "—" : retained);
-      best = bestMetric(config, state.best_metrics);
+      const unique = state.unique == null ? "—" : number.format(state.unique);
+      write("search-unique", provisional ? state.previewSize?.join(" × ") || "—" : unique);
+      best = retained ? null : bestMetric(config, state.best_metrics);
       $("search-best").hidden = !best;
       if (best) {
         const prev = points.at(-1);
@@ -218,11 +297,13 @@ export function searchPanel() {
         write("search-metric", "最优图" + best.label + " " + best.text);
         write("search-last", status.winner);
       }
-      describe("search-outcome", phase === "自动停止" ? stopMessage(state) : "");
+      describe("search-outcome", retained && !running
+        ? "本次搜索尚未找到更优布局"
+        : phase === "自动停止" ? stopMessage(state) : "");
       describe("search-note", status.note);
       $("search-note").title = status.note;
       const bar = $("progress");
-      bar.hidden = !running;
+      bar.hidden = !running || !state.limit;
       if (state.limit) {
         bar.setAttribute("aria-valuemax", state.limit);
         bar.setAttribute("aria-valuenow", state.completed);
@@ -247,7 +328,9 @@ export function searchPanel() {
       const busy = running ? current.active : 0;
       write("search-workers", "线程 " + busy + "/" + current.threads);
       const speed = elapsed > 0 ? (current.completed * 1000) / elapsed : 0;
-      write("search-rate", number.format(Number(speed.toPrecision(3))) + " 轮/秒");
+      write("search-rate", current.completed
+        ? number.format(Number(speed.toPrecision(3))) + " 轮/秒"
+        : current.routes ? "已试布线 " + number.format(current.routes) + " 次" : "寻找首图");
       const locally = current.active_refining;
       describe(
         "search-active",

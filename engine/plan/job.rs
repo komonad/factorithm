@@ -375,6 +375,17 @@ pub enum SurplusStrategy {
     Manufacture,
 }
 
+/// A quick witness records the geometric constraints used to generate the
+/// floor. Final admission and ranking always use the original job.
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RouteBounds {
+    Requested,
+    Interface,
+    Depth,
+    Free,
+}
+
 #[derive(Clone, Debug, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Job {
@@ -445,6 +456,7 @@ pub struct Job {
     pub floor: Map<Value>,
     pub beacon_passes: Vec<usize>,
     pub joint_compaction: Option<bool>,
+    pub(crate) first_route: Option<RouteBounds>,
     pub joint_search_steps: Option<usize>,
     pub allocation: Map<Value>,
     pub(crate) service_allocation: Option<Map<Value>>,

@@ -46,7 +46,13 @@ impl Rules {
                 .and_then(|j| j.design.get("compact"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
-            rounds: if probe { 7 } else { rounds },
+            rounds: if probe {
+                7
+            } else if job.is_some_and(|j| j.first_route.is_some() && !j.expected) {
+                rounds.min(48)
+            } else {
+                rounds
+            },
             patience: if !probe && job.is_some_and(|j|j.floor.get("recovery_pack").is_some_and(|v|v==true)){
                 (rounds/8).max(1)
             }else{0},

@@ -6,7 +6,7 @@ mod floor;
 mod ports;
 mod locality;
 mod screen;
-pub(crate) use screen::candidates;
+pub(crate) use screen::{candidates, shared_face_budget};
 mod frontier;
 pub(super) use frontier::select as frontier;
 use super::{array::Plant, junction::feed, production::Network};
@@ -160,7 +160,7 @@ fn position(
         fluid_row,
         overlap,
     } = station(plant, trial, lateral,job)?;
-    crate::progress::stage("组合生产区与回收区");
+    crate::progress::phase(crate::progress::Phase::Place, "组合生产区与回收区");
     let interleave = lateral && plant.rack.shared && job.floor.get("recovery_pack").is_some_and(|v|v==true);
     let spatial = job.floor.get("spatial_inputs").is_some_and(|v|v==true);
     if spatial || job.floor.get("balanced_inputs").is_some_and(|v|v==true) {
@@ -328,7 +328,7 @@ fn assembly<'a>(
     trial: usize,
     detached: bool,
 ) -> Answer<(Job, crate::synthesis::Graph, Plant<'a>)> {
-    crate::progress::stage("分析回收产物");
+    crate::progress::phase(crate::progress::Phase::Place, "分析回收产物");
     let net = Network::new(plan)?;
     let mut local = job.clone();
     local.raw = Some(net.factory.inputs_s.keys().cloned().collect());

@@ -121,13 +121,27 @@ impl<'a> Cycle<'a> {
     }
 }
 
+// A stack inserter waits for a full hand even on a lightly loaded belt.
+// Retain stacking when the shared lane or a single arm requires it.
+fn stack_drop(op: &Process, item: &str, hands: usize) -> bool {
+    let db = data();
+    let arm = crate::inserters::pickup();
+    let batch = crate::inserters::hand_capacity(arm).min(db.stack(item));
+    let speed = crate::inserters::belt_service_at(arm, false, false, batch);
+    let lane = crate::inserters::belt(item).speed(db) / 2.;
+    let qty = op.outputs[item];
+    let peak = op.capacity(0) * qty / hands as f64;
+    op.beacons || op.runs_s * qty / 2. > lane + EPS || peak > speed * 0.8 + EPS
+}
+
 fn hand(b: &mut Board, p: P, d: u8, k: &str, stack: bool, filter: bool) -> Answer<usize> {
     let mut a = json!({});
     if filter {
         a["filter_mode"] = json!("whitelist");
         a["filters"] = json!([{"index":1,"name":k,"quality":"normal","comparator":"="}]);
     }
-    let id = b.add(if stack { STACK } else { BULK }, p, d, a)?;
+    let arm = if stack { crate::inserters::output(k) } else { crate::inserters::pickup() };
+    let id = b.add(arm, p, d, a)?;
     b.tag(p, k);
     Ok(id)
 }
@@ -204,13 +218,40 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
     } else {
         cycle
     };
+    // With several independent panels the clearance between headers
+    // affects every copy. Change that clearance before varying tower pitch.
+    let frame_trial = if partitions > 2 && job.first_route.is_some() {
+        rows::Frame::vary_clearance(trial)
+    } else {
+        trial
+    };
+    let frame = rows::Frame::new(&panel, frame_trial, job, partitions)?;
+    if let Some(dense) = frame.compact(&panel) {
+        let mut winner = Err("没有可行的回流间距".into());
+        for variant in dense.folded(&panel).iter().chain([&dense, &frame]) {
+            let next = assemble(job, plan, trial, &panel, variant);
+            if job.first_route.is_some() && next.is_ok() {
+                return next;
+            }
+            winner = crate::search::choose(job, plan, winner, next);
+        }
+        return winner;
+    }
+    assemble(job, plan, trial, &panel, &frame)
+}
+
+fn assemble(job: &Job, plan: &Plan, trial: usize, panel: &Cycle<'_>, frame: &rows::Frame) -> Answer<Candidate> {
     let mut b = Board::default();
-    let frame = rows::Frame::new(&panel, trial, job, partitions)?;
+    let partitions = frame.panels;
     let packed = frame.extent()?;
-    let packed_result = if partitions > 1 && job.max_interface.is_some_and(|h| h < packed.1 - 2) {
+    let independent = partitions > 1 && job.best_effort && job.first_route.is_some()
+        && (job.first_route == Some(crate::plan::RouteBounds::Free) || partitions > 2);
+    let packed_result = if independent {
+        Some(supply::separate(&mut b, panel, frame, job, plan, trial)?)
+    } else if partitions > 1 && job.max_interface.is_some_and(|h| h < packed.1 - 2) {
         None
     } else {
-        match supply::place(&mut b, &panel, &frame, job, plan, trial) {
+        match supply::place(&mut b, panel, frame, job, plan, trial) {
             Ok(rounds) => Some((packed, rounds)),
             Err(e) if partitions == 1 => return Err(e),
             Err(_) => {
@@ -224,10 +265,10 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
     } else {
         // Keep the independent supply panels in the search when shared
         // banks need more local heat or electrical clearance.
-        if let Some(result) = bundle::try_place(&mut b, &panel, &frame, plan, trial)? {
+        if let Some(result) = bundle::try_place(&mut b, panel, frame, plan, trial)? {
             result
         } else {
-            strip::place(&mut b, &panel, &frame, job, plan, trial)?
+            strip::place(&mut b, panel, frame, job, plan, trial)?
         }
     };
 
@@ -258,6 +299,57 @@ pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candida
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folded_supply_preserves_an_ignition_path_and_outlet() -> Answer<()> {
+        let job = Job::parse(include_str!("../examples/aquilo-120.json"))?;
+        let plan = crate::plan::for_layout(&job)?;
+        let c = Cycle::match_graph(&plan, &job).unwrap();
+        let mut errors = Vec::new();
+        job.inserters.scope(|| job.quality.build(job.modules, || {
+            crate::inserters::supply(&plan, || {
+                for trial in 0..3 {
+                    let frame = rows::Frame::new(&c, trial, &job, 1)?;
+                    let dense = frame.compact(&c).unwrap();
+                    for folded in dense.folded(&c).into_iter().rev() {
+                        match assemble(&job, &plan, trial, &c, &folded) {
+                            Ok(result) => {
+                                assert!(result.metrics["interface_width"].as_i64().unwrap() < i64::from(dense.mid * 2 - 1));
+                                return Ok(());
+                            }
+                            Err(e) => errors.push((trial, folded.offset, e)),
+                        }
+                    }
+                }
+                Err(format!("无法接通供热与回流网络 {errors:?}"))
+            })
+        }))
+    }
+
+    #[test]
+    fn mirrored_banks_size_cooling_by_rate_and_connect_either_row_parity() -> Answer<()> {
+        let mut source: Value = serde_json::from_str(include_str!("../examples/aquilo-120.json")).unwrap();
+        for target in [90, 120, 150, 180] {
+            source["per_min"]["cryogenic-science-pack"] = json!(target);
+            let job = Job::parse(&source.to_string())?;
+            let plan = crate::plan::for_layout(&job)?;
+            let c = Cycle::match_graph(&plan, &job).unwrap();
+            let full = rows::Frame::new(&c, 0, &job, 1)?;
+            let compact = full.compact(&c).unwrap();
+            assert!(compact.size().area() < full.size().area());
+            assert!(compact.inlet_cooling);
+            let required = c.product.runs_s / (2. * c.product.capacity(0));
+            assert_eq!(compact.count, (required - EPS).ceil() as i32);
+            for f in compact.folded(&c).iter().chain([&compact]) {
+                let mut b = Board::default();
+                rows::place(&mut b, &c, f, 0)?;
+                b.open_spans()?;
+                b.check_belt_spans()?;
+                crate::pipeline::check(&b, crate::pipeline::LIMIT)?;
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn panel_count_tracks_each_solid_lane_and_cooling_capacity() -> Answer<()> {

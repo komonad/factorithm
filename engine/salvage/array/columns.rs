@@ -430,6 +430,11 @@ pub(crate) fn proposals(job: &Job, net: &Network<'_>, round: usize) -> Vec<Job> 
                 let pooled = banks > 1 && (i + round) % 2 == 1;
                 if !net.branches.is_empty() {
                     offer(true, false, pooled, "parallel", kind, Collector::Eject);
+                    // Sharing a return and choosing the pickup type are
+                    // independent. Keep the unshared outlet at every phase.
+                    if pooled {
+                        offer(true, false, false, "parallel", kind, Collector::Eject);
+                    }
                     if kind != "hybrid" {
                         offer(true, false, false, "parallel", "hybrid", Collector::Eject);
                     }

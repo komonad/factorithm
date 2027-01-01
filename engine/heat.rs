@@ -262,7 +262,7 @@ fn refit_pipes(
         .filter(|p| !fresh.occ.contains_key(p) && !extra_pipes.contains(p))
         .map(|p| (p, 15))
         .collect::<BTreeMap<_, _>>();
-    let passes = crate::fabric::priced(&mut fresh, size, &[], seed, &prices)?;
+    let passes = crate::fabric::priced(&mut fresh, size, &[], seed, &prices, false)?;
     crossings::open(&mut fresh)?;
     grow(&mut fresh, size, &[], &[])?;
     Ok((fresh, passes))
@@ -334,7 +334,7 @@ fn route_contacts(
                 .seed
                 .wrapping_add((trial + pass) as u32)
                 .wrapping_add(offset);
-            match crate::fabric::priced(&mut next, size, links, seed, &prices) {
+            match crate::fabric::priced(&mut next, size, links, seed, &prices, job.first_route.is_some()) {
                 Ok(n) => rounds += n,
                 Err(_) if pass > 0 && offset < 3 => {
                     // Heat reservations depend on the previous material paths.

@@ -48,6 +48,16 @@ impl<'a> Line<'a> {
         Some(Self {source,consumer,fuel,solid,product,vapour,raw,oil,combustible})
     }
 
+    fn route_headers(&self, b: &mut Board, size: P, job: &Job, trial: usize) -> Answer<usize> {
+        let rounds = crate::heat::negotiate_headers(b, size, &[], job, trial)?;
+        // A sensor wire pins its reader. Select the tap on the live header
+        // after redundant paths from the joint heat and fluid solve are gone.
+        if let Some((routed, _)) = crate::normalize::pipes::resolved(b) {
+            *b = routed;
+        }
+        Ok(rounds)
+    }
+
     fn sensor(&self, b: &mut Board, arm: usize, high: bool) -> Answer<()> {
         let at = b.entities[arm].pos;
         let reader = b.entities.iter().enumerate()
@@ -247,7 +257,7 @@ impl<'a> Line<'a> {
             b.port(P(collector+1, end), self.product, true)?;
             size
         };
-        let rounds=crate::heat::negotiate_headers(&mut b,size,&[],job,trial)?;
+        let rounds = self.route_headers(&mut b, size, job, trial)?;
         for (p,high) in controls { let id=b.occ[&p]; self.sensor(&mut b,id,high)?; }
         crate::power::construction(&mut b,size,job)?;
         crate::power::install(&mut b,size,job,&plan.surface)?;

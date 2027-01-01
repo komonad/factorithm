@@ -230,6 +230,18 @@ impl Delivery {
     }
 }
 
+/// Preserve the reading at a fuel drop when the next unloader is too
+/// far away to guarantee another surface segment within circuit reach.
+pub(crate) fn reserve_reader(b: &mut Board, at: P) -> Answer<()> {
+    let id = *b.occ.get(&at).ok_or("主燃料线上缺少读数点")?;
+    let e = &mut b.entities[id];
+    if e.name != TURBO || e.d != E {
+        return Err("燃料读数需要同向的地面传送带".into());
+    }
+    e.attrs["control_behavior"] = hold();
+    Ok(())
+}
+
 /// A burst from a downstream donor can replenish the monitored belt.
 /// The starter restarts when this buffer empties, including during a
 /// production stall with unused ingredients still inside the machine.

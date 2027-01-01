@@ -150,7 +150,7 @@ fn reverse_completion_keeps_the_best_board_without_metadata_replay() {
     let mut queue = Queue::default();
     let tasks = queue.issue(&search, search.steps).unwrap();
     for t in tasks.into_iter().rev() {
-        let (outcome, board) = evaluate(&search.job, &search.plans, t.trial, None);
+        let (outcome, board) = evaluate(&search.job, &search.plans, t.trial, None, false);
         queue
             .receive(&mut search, t.id, t.trial, outcome, board)
             .unwrap();

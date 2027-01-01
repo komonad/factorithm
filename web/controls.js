@@ -29,7 +29,7 @@ export function elapsedTime(ms) {
   return parts.map((n) => String(n).padStart(2, "0")).join(":");
 }
 
-export function layoutWarning(violations, fields) {
+export function layoutWarning(violations, fields, brief = false) {
   const names = {
     max_arms: "机械臂", max_cost: "造价", max_entities: "实体",
     max_input_belts: "输入带", minimum_input_belts: "输入带",
@@ -42,9 +42,13 @@ export function layoutWarning(violations, fields) {
     const margin = field?.percent ? number.format(diff * 100) + " 个百分点" : number.format(diff);
     const op = key.startsWith("min_") ? "差" : "超出";
     const name = field?.label.replace(/^(最大|最低)|上限$/g, "") || names[key] || key;
+    if (brief) {
+      const unit = ["max_interface_width", "max_width", "max_depth", "max_height", "max_area"].includes(key) ? " 格" : "";
+      return (key === "max_interface_width" ? "接口宽度" : name) + op + " " + margin + unit;
+    }
     return name + " " + format(actual) + "（目标 " + format(limit) + "，" + op + " " + margin + "）";
   });
-  return "近似解 · " + parts.join(" ｜ ");
+  return brief ? parts.join(" · ") : "近似解 · " + parts.join(" ｜ ");
 }
 
 export function searchStatus(state, phase) {

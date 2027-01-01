@@ -1,11 +1,11 @@
 {
   "aquilo-120": {
-    "config_sha256": "e1d2bf5cdb8cdbb3aae7be7b8bd1c521fe8b75db4e3f84ec7bc1c378d6afff8b",
-    "blueprint_sha256": "45d775e320a3431276f7004ce4b10111af5e5528970da5bf9a5bc2b5e3b2f9bf",
-    "construction_sha256": "e6b7faffc2ff5bbea1190253b3d1cc2cdaf837ca2c86d350a80719fdbce0e4d7",
+    "config_sha256": "647bf65c7ff8a09c87c303e1721eb6caf18b63de0d9d1de316c27b1da472855a",
+    "blueprint_sha256": "9845db3198b36f8c10f468c16108730648af54b4dc8eda92a4909c8d80492d72",
+    "construction_sha256": "38a4da47227aea9b109c0f8d00f063c6b67982cf38fe3d4a323486ef90be2fd0",
     "search": {
-      "trial": 0,
-      "rounds": 18,
+      "trial": 2,
+      "rounds": 80,
       "attempts": 5,
       "solved": 5
     }
@@ -845,14 +845,14 @@
     }
   },
   "ice-platform": {
-    "config_sha256": "9796e626b5c6a234a3fead4289072a8b8d1cfed0fed21608d411597e438f668b",
-    "blueprint_sha256": "06ab8d35ffb95985a19a3d80c091bda09e20b35422a648acc2f8fb299012cc07",
-    "construction_sha256": "060de052004d486c19049df99a1f0dd99aee7eed9d29f3d439a23968d2e24b6d",
+    "config_sha256": "eef3b7b5ec49d0a7e893a80c62b21bf05bf0aac45ee3f9f246e48ac90eff5313",
+    "blueprint_sha256": "e2f35727deb07e3fc91499f46022b646616403a9ab8a679227d3036163a4a143",
+    "construction_sha256": "e4caefa237c9a7698aadbfafbe66e9cfe49e9992a0175cfa586d19cb2ddecd37",
     "search": {
-      "trial": 2,
-      "rounds": 82,
+      "trial": 5,
+      "rounds": 4,
       "attempts": 16,
-      "solved": 4
+      "solved": 7
     }
   },
   "iron-smelting": {

@@ -32,6 +32,13 @@ export function equipmentError(config, settings) {
     if (field !== undefined && (!field || typeof field !== "object" || Array.isArray(field)))
       return key + " 应为 JSON 对象。";
   }
+  for (const [key, level] of Object.entries(config.levels ?? {})) {
+    const max = settings.research?.[key];
+    if (max != null && (!Number.isInteger(level) || level < 0 || level > max)) {
+      const name = key === "scrap-recycling" ? "废料回收产能" : "生产力科技";
+      return name + "等级应为 0 至 " + max + " 的整数。";
+    }
+  }
   for (const [key, grade] of Object.entries(config.quality || {})) {
     if ((!production.includes(key) && key !== "modules") || !settings.grades.includes(grade))
       return "不支持的设备品质 " + key + " / " + grade + "。";

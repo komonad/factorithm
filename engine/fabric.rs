@@ -128,7 +128,7 @@ fn socket_launches(b: &Board, width: i32) -> Vec<(usize, u8)> {
 }
 
 pub fn route(b: &mut Board, size: P, links: &[Link], seed: u32) -> Answer<usize> {
-    priced(b, size, links, seed, &BTreeMap::new())
+    priced(b, size, links, seed, &BTreeMap::new(), false)
 }
 
 pub fn priced(
@@ -137,11 +137,22 @@ pub fn priced(
     links: &[Link],
     seed: u32,
     prices: &BTreeMap<P, i32>,
+    opening: bool,
 ) -> Answer<usize> {
-    match solve(b, size, links, seed, prices, None)? {
+    let mode = if opening { Mode::Opening } else { Mode::Fixed };
+    match solve(b, size, links, seed, prices, mode)? {
         Run::Routed(rounds,_) => Ok(rounds),
         Run::Preview(..) => Err("正式布线没有返回几何路径".into()),
     }
+}
+
+// Fixed terminals allow thermal rerouting without changing contact lanes.
+// Opening bounds negotiation time while retaining the same terminal rules.
+#[derive(Clone, Copy)]
+enum Mode<'a> {
+    Fixed,
+    Opening,
+    Flexible(&'a Rules),
 }
 
 enum Run {
@@ -342,7 +353,7 @@ fn estimate(
     conflict: &mut Conflict,
 ) -> Answer<Preview> {
     // A preview stops before committed row ends can require rollback.
-    match solve_once(Surface::Read(b),size,links,seed,prices,Some(&opts),conflict)? {
+    match solve_once(Surface::Read(b),size,links,seed,prices,Mode::Flexible(&opts),conflict)? {
         Run::Preview(view) => Ok(view),
         Run::Routed(..) => Err("预布线没有返回占用图".into()),
     }
@@ -365,7 +376,7 @@ pub(crate) fn negotiated(
     let mut opts = Rules::new(Some(job), false);
     let mut draft = b.clone();
     let mut conflict=Conflict::default();
-    let mut result=solve_report(&mut draft,size,links,seed,prices,Some(&opts),&mut conflict);
+    let mut result=solve_report(&mut draft,size,links,seed,prices,Mode::Flexible(&opts),&mut conflict);
     let congested=match &conflict{
         Conflict::Access{..}|Conflict::Path(_)=>true,
         Conflict::Capacity(positions)=>positions.len()<=6,
@@ -377,12 +388,12 @@ pub(crate) fn negotiated(
     if result.is_err() && (stock || reopen_departures(b,size,links,job)) {
         draft.clone_from(b);
         opts.source_turns=true;
-        result=solve(&mut draft,size,links,seed,prices,Some(&opts));
+        result=solve(&mut draft,size,links,seed,prices,Mode::Flexible(&opts));
     }
     if result.is_err() && congested && opts.cohesive && !links.is_empty() {
         let mut mixed = b.clone();
         opts.bury_belts = true;
-        if let Ok(run) = solve(&mut mixed, size, links, seed, prices, Some(&opts)) {
+        if let Ok(run) = solve(&mut mixed, size, links, seed, prices, Mode::Flexible(&opts)) {
             result = Ok(run);
             draft = mixed;
         }
@@ -392,7 +403,7 @@ pub(crate) fn negotiated(
     {
         draft.clone_from(b);
         opts.bury_belts=true;
-        result=solve(&mut draft,size,links,seed,prices,Some(&opts));
+        result=solve(&mut draft,size,links,seed,prices,Mode::Flexible(&opts));
     }
     match result? {
         Run::Routed(rounds,_) => {
@@ -484,7 +495,7 @@ fn solve(
     links: &[Link],
     seed: u32,
     prices: &BTreeMap<P, i32>,
-    rules: Option<&Rules>,
+    mode: Mode<'_>,
 ) -> Answer<Run> {
     solve_report(
         b,
@@ -492,7 +503,7 @@ fn solve(
         links,
         seed,
         prices,
-        rules,
+        mode,
         &mut Conflict::default(),
     )
 }
@@ -503,17 +514,17 @@ fn solve_report(
     links: &[Link],
     seed: u32,
     prices: &BTreeMap<P, i32>,
-    rules: Option<&Rules>,
+    mode: Mode<'_>,
     conflict: &mut Conflict,
 ) -> Answer<Run> {
     let ends = open_ends(b, size, links);
     if ends.is_empty() {
-        return solve_once(Surface::Write(b), size, links, seed, prices, rules, conflict);
+        return solve_once(Surface::Write(b), size, links, seed, prices, mode, conflict);
     }
     let mut draft = b.clone();
     let mut reserved = b.reserved.clone();
     loop {
-        let run = solve_once(Surface::Write(&mut draft), size, links, seed, prices, rules, conflict)?;
+        let run = solve_once(Surface::Write(&mut draft), size, links, seed, prices, mode, conflict)?;
         if let Run::Preview(..) = run {
             return Ok(run);
         }
@@ -549,9 +560,13 @@ fn solve_once(
     links: &[Link],
     seed: u32,
     prices: &BTreeMap<P, i32>,
-    rules: Option<&Rules>,
+    mode: Mode<'_>,
     conflict: &mut Conflict,
 ) -> Answer<Run> {
+    let rules = match mode {
+        Mode::Flexible(rules) => Some(rules),
+        Mode::Fixed | Mode::Opening => None,
+    };
     let b = match &surface {
         Surface::Read(b) => *b,
         Surface::Write(b) => &**b,
@@ -620,7 +635,10 @@ fn solve_once(
     }
     let large =
         prices.is_empty() && links.len() >= 256 && !b.entities.iter().any(|e| e.name == TOWER);
-    let rounds = if large {
+    // One negotiation window includes a full conflict-repair pass.
+    let rounds = if matches!(mode, Mode::Opening) {
+        12
+    } else if large {
         84
     } else if links.len() < 75 {
         40
@@ -1000,7 +1018,7 @@ mod tests {
     fn a_machine_port_between_inserters_can_launch_under_a_belt() {
         let mut b = blocked_socket();
         let opts = Rules::new(None, false);
-        solve(&mut b, P(9, 10), &[], 0, &BTreeMap::new(), Some(&opts)).unwrap();
+        solve(&mut b, P(9, 10), &[], 0, &BTreeMap::new(), Mode::Flexible(&opts)).unwrap();
         let p = P(4, 5);
         let e = b.get(p).unwrap();
         assert_eq!(e.name, "pipe-to-ground");

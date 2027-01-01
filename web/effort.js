@@ -7,11 +7,23 @@ export const effortNames = {
   continuous: "持续搜索",
 };
 
+// A short foreground run leaves the board available across tab suspension.
+export function lightDevice(
+  device = globalThis.navigator,
+  narrow = globalThis.matchMedia?.("(max-width:860px)").matches,
+) {
+  return Boolean(narrow || device?.userAgentData?.mobile || device?.deviceMemory <= 2);
+}
+
+function defaultEffort() {
+  return lightDevice() ? "first" : "balanced";
+}
+
 // A numeric budget without a policy is a fixed-length search in imported jobs.
 export function normalizeEffort(config) {
   if (config.attempts == null) delete config.attempts;
   if (config.effort == null) {
-    if (config.attempts == null) config.effort = "balanced";
+    if (config.attempts == null) config.effort = defaultEffort();
     else delete config.effort;
   } else if (typeof config.effort !== "string" || !Object.hasOwn(effortNames, config.effort)) {
     throw new Error("未知搜索强度 " + config.effort + "。");
@@ -22,7 +34,7 @@ export function normalizeEffort(config) {
 export function exampleDraft(config) {
   const draft = structuredClone(config);
   delete draft.attempts;
-  draft.effort = "balanced";
+  draft.effort = defaultEffort();
   return draft;
 }
 
@@ -57,7 +69,8 @@ export function effortHint({ effort, attempts }) {
   return attempts ? policy + "，最多 " + number.format(attempts) + " 轮" : policy;
 }
 
-export function stopMessage({ stop_reason, completed, stagnant, solved, reason }) {
+export function stopMessage({ stop_reason, completed, stagnant, solved, reason, violations }) {
+  if (stop_reason === "first" && violations?.length) return "已保留完整布局，可继续优化超出的指标";
   if (stop_reason === "first") return "已找到可行布局";
   if (stop_reason === "no_layout") {
     const count = "已尝试 " + number.format(completed) + " 轮";

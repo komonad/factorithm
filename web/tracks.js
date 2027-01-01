@@ -109,10 +109,11 @@ function beltPath(plan, e, x, y, p, arrows) {
   arrows.push([x + shift * dx, y + shift * dy, dx, dy]);
 }
 
-function faces(e, i, x, y) {
-  const [cx, cy, , , , name] = e.mark;
-  const d = direction(e.mark);
+export function pipeFace(mark, i, x, y) {
+  const [cx, cy, , , , name] = mark;
+  const d = direction(mark);
   if (name === "pipe-to-ground") return d === i;
+  if (name.endsWith("-valve")) return i % 2 === d % 2;
   if (name === "pump") {
     const [u, v] = vectors[i];
     return i % 2 === d % 2 && x === cx + u / 2 && y === cy + v / 2;
@@ -125,7 +126,7 @@ function faces(e, i, x, y) {
 }
 
 function connected(e, next, i, x, y) {
-  if (!next || !faces(next, (i + 2) % 4, x, y)) return false;
+  if (!next || !pipeFace(next.mark, (i + 2) % 4, x, y)) return false;
   if (e.mark[5] === "pump" && next.mark[5] === "pump" && direction(e.mark) !== direction(next.mark))
     return false;
   if (e.family === "heat") return next.family === "heat";
@@ -145,7 +146,7 @@ function contacts(plan) {
     const e = plan.get(x, y);
     const host = plan.get(x - u, y - v);
     const back = (i + 2) % 4;
-    if (!e || !host || !faces(e, back, x, y)) return;
+    if (!e || !host || !pipeFace(e.mark, back, x, y)) return;
     let sign = 0;
     if (item) {
       if (host.family !== "machine") return;
@@ -185,7 +186,7 @@ function pipePath(plan, e, x, y, sockets) {
   const p = new Path2D();
   const ends = [];
   for (const [i, [u, v]] of vectors.entries()) {
-    if (!faces(e, i, x, y)) continue;
+    if (!pipeFace(e.mark, i, x, y)) continue;
     if (!sockets?.has(i) && !connected(e, plan.get(x + u, y + v), i, x + u, y + v)) continue;
     ends.push([x + 0.5 * u, y + 0.5 * v]);
   }

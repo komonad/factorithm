@@ -201,6 +201,8 @@ impl<'a> Plant<'a> {
         let mut taps = Vec::new();
         let inlets = if job.floor.get("recovery_columns").is_some_and(|s| s["independent"] == true) {
             2 * banks
+        } else if !columns && !shared {
+            net.manifold_inlets(job, rows, banks, take)
         } else {
             net.inlets(job, if columns { 2 } else { rows }, banks)
         };
@@ -226,8 +228,11 @@ impl<'a> Plant<'a> {
             }
             let n = if sparse_faces {
                 // Independent outlets need both enough feed and enough discharge capacity.
-                if op.outputs.len()==1 {
-                    n.max((op.runs_s * amount / contacts::single_capacity(k)).ceil() as usize).min(active.len())
+                if op.outputs.len() == 1 {
+                    // Local converters follow the inlet gate of their own
+                    // station. Reserve a second origin for a paused draw.
+                    let outlets = (op.runs_s * amount / contacts::single_capacity(k)).ceil() as usize;
+                    n.max(outlets).saturating_add(1).min(active.len())
                 } else {
                     (n..=active.len()).min_by_key(|&count| {
                         let each=Branch::size(op,op.runs_s/(count as f64*headroom));
@@ -325,7 +330,9 @@ impl<'a> Plant<'a> {
         }
         // Allocate collector faces before sizing any sink. Reducing the number of
         // origins shifts a material to the local waste stream at the other origins.
-        let restart=net.restart_inputs();
+        let restart = net.restart_inputs();
+        let independent = sparse_faces && (job.floor.get("redundant_feeds").is_some_and(|v| v == true)
+            || warehouse::needs_independent_draws(&net));
         let mut needed = net
             .direct
             .iter()
@@ -338,10 +345,8 @@ impl<'a> Plant<'a> {
                 let count = if sparse_faces {
                     // Every independently gated inventory must be able to
                     // supply the co-inputs that release its limiting output.
-                    let independent=if restart.contains(k) && job.floor.get("redundant_feeds").is_some_and(|v|v==true) {
-                        banks as usize
-                    } else {1};
-                    n.max(independent).max((need / contacts::single_capacity(k)).ceil() as usize).min(banks as usize)
+                    let origins = if independent && restart.contains(k) { banks as usize } else { 1 };
+                    n.max(origins).max((need / contacts::single_capacity(k)).ceil() as usize).min(banks as usize)
                 } else if shared {banks as usize} else {n};
                 (count,k,need)
             })

@@ -4,6 +4,7 @@ use crate::catalog::data;
 use crate::placement::explore::Refinement;
 use crate::plan::{Answer, Job, Plan};
 use crate::report::Candidate;
+use crate::progress::Phase;
 use crate::{cell, fabric, floor, heat, plan, power, report};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -17,6 +18,7 @@ mod effort;
 mod limits;
 mod lines;
 mod neighborhood;
+mod opening;
 mod transport;
 mod parallel;
 mod population;
@@ -47,8 +49,18 @@ pub use verification::portfolio;
 pub(crate) use parallel::Queue;
 
 fn attempt(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
-    job.inserters
-        .scope(|| job.quality.build(job.modules, || build(job, plan, trial)))
+    crate::progress::placement();
+    let scope = opening::placement(job);
+    let job = &*scope;
+    let mut candidate = job.inserters
+        .scope(|| job.quality.build(job.modules, || build(job, plan, trial)))?;
+    if let Some(bounds) = job.first_route {
+        if candidate.replay.is_null() {
+            candidate.replay = replay_settings(job, plan, variant(job, trial)?, default_shared(plan))?;
+        }
+        candidate.replay["first_route"] = json!(bounds);
+    }
+    Ok(candidate)
 }
 
 fn adaptive(
@@ -256,7 +268,7 @@ fn build_variants(
         };
     }
     let result = crate::inserters::dispatch(job, plan, || {
-        if job.floor.contains_key("parallel_rows") {
+        if job.floor.contains_key("parallel_rows") && !job.floor.contains_key("regions") {
             return crate::synthesis::parallel::build(job,plan,variant(job,trial)?);
         }
         if matches!(plan.processes.as_slice(), [op] if op.recipe==crate::catalyst::RECIPE) {
@@ -407,7 +419,7 @@ pub(crate) fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<
     }
     result.b.check_belt_spans()?;
     crate::pipeline::check(&result.b, crate::pipeline::LIMIT)?;
-    if job.joint_compaction.unwrap_or_else(||job.envelope() || job.design.get("dense").is_some_and(|v|v==true)
+    if job.first_route.is_none() && job.joint_compaction.unwrap_or_else(||job.envelope() || job.design.get("dense").is_some_and(|v|v==true)
         || job.recycle_overflow && job.placement==plan::PlacementMode::Adaptive && job.floor.contains_key("assignment")) {
         crate::inserters::dispatch(job,plan,||{
             crate::placement::envelope::refine(job,plan,&mut result);
@@ -505,26 +517,28 @@ fn services(result: &mut Candidate, job: &Job, plan: &Plan) {
 
 fn finish_services(result:&mut Candidate,job:&Job,plan:&Plan) {
     let mut timer=telemetry::Timer::start(result.trial);
-    crate::progress::stage("整理走线");
+    crate::progress::phase(Phase::Check, "检查供电与物流");
     let contract=!job.platform() && !data().heating.contains(&plan.surface)
         && !data().lightning.contains_key(&plan.surface);
-    if contract {
+    if contract && job.first_route.is_none() {
         crate::placement::envelope::contract_tracks(job,plan,result);
         crate::placement::envelope::compress(job,plan,result);
         contract_output(result,job,plan);
     }
     power::refine(result,job,plan);
-    if contract {
+    if contract && job.first_route.is_none() {
         contract_output(result,job,plan);
         if let Some(board)=fabric::access::contract_grid(&result.b,job,&plan.surface){
             adopt_cut(result,job,plan,board,true);
         }
     }
     timer.record("supply_grid");
-    transport::shorten(result, job, plan);
+    if job.first_route.is_none() {
+        transport::shorten(result, job, plan);
+    }
     timer.record("shorten");
     let _ = crate::inserters::dispatch(job, plan, || {
-        transport::bypass(result, job, plan);
+        if job.first_route.is_none() { transport::bypass(result, job, plan); }
         Ok(())
     });
     if crate::inserters::size_short(&mut result.b,job,plan)>0 {
@@ -552,7 +566,7 @@ fn finish_services(result:&mut Candidate,job:&Job,plan:&Plan) {
     }
     transport::delay_merges(result,job,plan);
     timer.record("tidy_merges");
-    if job.joint_compaction.unwrap_or(job.placement == plan::PlacementMode::Adaptive
+    if job.first_route.is_none() && job.joint_compaction.unwrap_or(job.placement == plan::PlacementMode::Adaptive
         || job.recycle_overflow || job.envelope() || job.objective == "area")
     {
         let _ = crate::inserters::dispatch(job, plan, || {
@@ -592,7 +606,7 @@ fn finish_services(result:&mut Candidate,job:&Job,plan:&Plan) {
             result.b=b;
         }
     }
-    if !plan.nodes.is_empty() || result.metrics.get("connected_supply").is_some()
+    if job.first_route.is_some() || !plan.nodes.is_empty() || result.metrics.get("connected_supply").is_some()
         || result.replay["design"]["assembly"].is_array() || job.design.contains_key("assembly") {
         timer.record("final_grid");
         crate::progress::stage("核算分支供料");
@@ -640,6 +654,9 @@ fn variant(job: &Job, trial: usize) -> Answer<usize> {
 
 fn assemble(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     let trial = variant(job, trial)?;
+    if job.floor.contains_key("parallel_rows") {
+        return crate::synthesis::parallel::build(job, plan, trial);
+    }
     if let Some(spec) = job.floor.get("perimeter_taps") {
         let phase = (job.seed as usize).wrapping_add(trial);
         let choice = cell::tap_choices(plan, phase)
@@ -867,6 +884,9 @@ fn compact(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     let joint = !data().heating.contains(&plan.surface);
     if crate::placement::explore::large(job, &demand) {
         let (settings, g, p) = crate::placement::explore::draft(job, &demand, trial)?;
+        if job.first_route.is_some() {
+            return complete(&settings, plan, trial, g, p, joint);
+        }
         let belt_first = ranking(job)?
             .first()
             .is_some_and(|s| matches!(s.0, "belts" | "belt_tiles"));
@@ -942,6 +962,7 @@ fn compact(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     for crop in options {
         if let Ok(candidate) = solve(crop, graph.clone()) {
             if candidate.check(job, plan).is_ok() {
+                if job.first_route.is_some() { return Ok(candidate); }
                 viable.push(candidate);
                 break;
             }
@@ -1029,7 +1050,7 @@ pub(crate) fn finish(
     draft: floor::Draft,
     joint: bool,
 ) -> Answer<Candidate> {
-    let inlet=if joint && plan.belts.input.tier!=plan.belts.allowed.primary().key
+    let inlet=if job.first_route.is_none() && joint && plan.belts.input.tier!=plan.belts.allowed.primary().key
         && fabric::lanes::flexible_feeds(job) && !data().heating.contains(&plan.surface) {
         fabric::lanes::straight(&draft)
     }else{None};
@@ -1059,7 +1080,7 @@ fn route_orders(job:&Job,plan:&Plan,trial:usize,cells:&[cell::Cell],draft:floor:
     // Rerouting an entire beacon field can require a fresh coverage solve.
     // Compare both lane orders on the opening layout, then reuse the
     // cheaper collector pass for every additional placement.
-    let try_lanes = joint
+    let try_lanes = job.first_route.is_none() && joint
         && plan.recycle_s.is_empty()
         && (fabric::lanes::flexible_feeds(job)
             || trial == 0
@@ -1130,7 +1151,7 @@ fn route_set(
     joint: bool,
 ) -> Answer<Candidate> {
     let mut timer=telemetry::Timer::start(trial);
-    let mut alternatives = if data().heating.contains(&plan.surface)
+    let mut alternatives = if job.first_route.is_some() || data().heating.contains(&plan.surface)
         || job.allocation.get("arrival_limit").is_some_and(|v|v==0) {
         vec![]
     } else {
@@ -1173,7 +1194,7 @@ fn route_set(
                     | "beacon_periodic_links" | "beacon_order" | "beacon_periodic_sites" | "longest_periodic_run"))
         })
         || (job.objective == "balanced" && job.optimize.is_empty() && trial % 3 == 1);
-    let extra = if prefer_runs
+    let extra = if job.first_route.is_none() && prefer_runs
         && joint
         && job.beacons
         && !job.allocation.get("regular").is_some_and(|v| v == true)
@@ -1203,6 +1224,7 @@ fn route_set(
     let backup = allow.then(|| draft.clone());
     let mut result = route(job, draft);
     timer.record("route_base");
+    if job.first_route.is_some() { return result; }
     if let Some(proposal) = extra {
         result = choose(job, plan, result, proposal);
     }
@@ -1247,7 +1269,7 @@ fn routed(
     joint: bool,
 ) -> Answer<Candidate> {
     let mut timer=telemetry::Timer::start(trial);
-    crate::progress::stage("分配插件塔");
+    crate::progress::phase(Phase::Route, "安排塔位和管带");
     let mut size = draft.size;
     let mut offset = crate::board::P::default();
     let cold = data().heating.contains(&plan.surface);
@@ -1299,7 +1321,7 @@ fn routed(
             offer.apply(b, size, job);
         }
     }
-    crate::progress::stage("连接电网");
+    crate::progress::phase(Phase::Check, "连接电网");
     power::install(b, size, job, &plan.surface)?;
     if joint && (!data().lightning.contains_key(&plan.surface) || job.floor.contains_key("recovery_columns")) {
         crate::towers::reserve(b, size, job, plan, cells, &draft.offsets)?;
@@ -1479,7 +1501,12 @@ fn reproduce(job: &Job, plan: &Plan, trial: usize, replay: &Value) -> Answer<Can
     if replay.get("unrestricted_trial").is_some() {
         limits::fallback(job, plan, trial, replay["retained_bound"].as_str())
     } else if replay.is_object() {
-        attempt(&resolve(job, replay)?, plan, 0)
+        // Only exact replay inherits the opening's routing budget. Offspring
+        // from the same parent use the active search policy and constraints.
+        let mut witness = resolve(job, replay)?;
+        witness.first_route = serde_json::from_value(replay["first_route"].clone())
+            .map_err(|e| e.to_string())?;
+        attempt(&witness, plan, 0)
     } else {
         attempt(job, plan, trial)
     }
@@ -1674,7 +1701,10 @@ impl Search {
         // Node dispatch finalizes services before measuring installed capacity.
         // Replaying those edits would move the measured production boundaries.
         if result.dispatch.is_none() {
-            services(&mut result, &self.job, plan);
+            let mut service = self.job.clone();
+            service.first_route = serde_json::from_value(replay["first_route"].clone())
+                .map_err(|e| e.to_string())?;
+            services(&mut result, &service, plan);
         }
         crate::contacts::warehouse::align(&mut result.b)?;
         result.trial = trial;
@@ -1684,7 +1714,9 @@ impl Search {
     pub fn step(&mut self) {
         if self.n < self.steps && self.convergence.reason().is_none() {
             let parent = self.predecessor(self.n).and_then(|p| self.pending.get(&p));
-            let (outcome, candidate) = round::evaluate(&self.job, &self.plans, self.n, parent);
+            let (outcome, candidate) = round::evaluate(
+                &self.job, &self.plans, self.n, parent, self.telemetry.winner.is_none(),
+            );
             self.accept(self.n, outcome, candidate);
         }
     }
@@ -1841,6 +1873,7 @@ impl Search {
         let count = plans.len();
         let trial = candidate.trial;
         let selected = trial % count;
+        crate::progress::phase(Phase::Export, "生成蓝图和施工图");
         let mut result = crate::salvage::controlled_report(
             job,
             candidate,
@@ -1849,6 +1882,10 @@ impl Search {
             solved,
         );
         limits::annotate(job, &mut result);
+        #[cfg(target_arch = "wasm32")]
+        {
+            result["search"]["signature"] = json!(format!("{:016x}", telemetry::fingerprint(&candidate.b)));
+        }
         if let Some(replay) = result["search"].get_mut("replay") {
             Self::replay_allocation(job, replay);
         }
@@ -1875,6 +1912,18 @@ impl Search {
         }
         self.passes.remove(ix);
         Ok(Some(layout))
+    }
+
+    /// An already displayed board is a comparison point, never an evaluated trial.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn retain_display(&self, metrics: &Value) -> Answer<bool> {
+        for key in ["area", "arms", "machines", "beacons", "belt_entities", "pipe_entities", "cost_index"] {
+            if !metrics[key].is_number() {
+                return Err(format!("缺少当前布局的评分指标 {key}"));
+            }
+        }
+        let Some(winner) = self.best_index()? else { return Ok(true) };
+        Ok(select_metrics(&self.job, &[metrics, &self.passes[winner].metrics])? == Some(0))
     }
 
     fn best_index(&self) -> Answer<Option<usize>> {

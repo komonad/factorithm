@@ -2017,6 +2017,10 @@ fn trace_grid(request: &Request, through: bool, isolate: bool,mut observe:Option
                 }
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        if !preview && (round == 0 || count < best || round + 1 == rounds || round % 6 == 5) {
+            crate::progress::congestion(count, best.min(count));
+        }
         if count>0 {
             if let Some(record)=observe.as_mut(){record(round+1,&routes,&g.slots);}
         }

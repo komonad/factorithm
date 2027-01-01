@@ -278,7 +278,7 @@ fn an_occupied_side_accepts_a_single_shared_approach() {
         &d.links,
         0,
         &BTreeMap::new(),
-        Some(&options),
+        Mode::Flexible(&options),
     )
     .unwrap();
     d.b.check_belt_spans().unwrap();
@@ -311,7 +311,7 @@ fn upstream_suppliers_feed_the_near_end_of_a_pickup_row() {
         let mut d = westbound_pickups();
         let mut opts = Rules::new(None, false);
         opts.share = true;
-        solve(&mut d.b, d.size, &d.links, 0, &BTreeMap::new(), Some(&opts)).unwrap();
+        solve(&mut d.b, d.size, &d.links, 0, &BTreeMap::new(), Mode::Flexible(&opts)).unwrap();
         assert!((10..=31).all(|x| d.b.get(P(x, 7)).unwrap().d == E));
         assert!(d.b.reserved.contains(&P(32, 7)));
         assert!(!d.b.reserved.contains(&P(9, 7)));
@@ -373,7 +373,7 @@ fn shared_trunk_can_turn_into_the_only_open_side() {
             assert_eq!(to.p,trunk.from.p);
             assert_eq!(Lane::deposited(E,from.d),Lane::deposited(face,to.d));
         }
-        if solve(&mut v.b,v.size,&v.links,0,&BTreeMap::new(),Some(&options)).is_ok(){
+        if solve(&mut v.b,v.size,&v.links,0,&BTreeMap::new(),Mode::Flexible(&options)).is_ok(){
             v.b.check_belt_spans().unwrap();
             assert!(v.b.feeds_belt(inlet.step(N,1),S));
             wired=true;

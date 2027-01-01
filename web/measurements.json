@@ -1,7 +1,7 @@
 {
   "aquilo-120": {
-    "blueprint_sha256": "45d775e320a3431276f7004ce4b10111af5e5528970da5bf9a5bc2b5e3b2f9bf",
-    "construction_sha256": "e6b7faffc2ff5bbea1190253b3d1cc2cdaf837ca2c86d350a80719fdbce0e4d7",
+    "blueprint_sha256": "9845db3198b36f8c10f468c16108730648af54b4dc8eda92a4909c8d80492d72",
+    "construction_sha256": "38a4da47227aea9b109c0f8d00f063c6b67982cf38fe3d4a323486ef90be2fd0",
     "hand_limits": {
       "level": 7,
       "ordinary": 4,
@@ -28,7 +28,7 @@
         "product": "cryogenic-science-pack",
         "target": 2,
         "minimum": 0,
-        "total": 7212,
+        "total": 7344,
         "withdrawn": 7200
       }
     ]
@@ -598,8 +598,8 @@
     ]
   },
   "ice-platform": {
-    "blueprint_sha256": "06ab8d35ffb95985a19a3d80c091bda09e20b35422a648acc2f8fb299012cc07",
-    "construction_sha256": "060de052004d486c19049df99a1f0dd99aee7eed9d29f3d439a23968d2e24b6d",
+    "blueprint_sha256": "e2f35727deb07e3fc91499f46022b646616403a9ab8a679227d3036163a4a143",
+    "construction_sha256": "e4caefa237c9a7698aadbfafbe66e9cfe49e9992a0175cfa586d19cb2ddecd37",
     "hand_limits": {
       "level": 5,
       "ordinary": 2,
@@ -620,14 +620,14 @@
     "mode": "demand",
     "warmup_s": 600,
     "window_s": 1200,
-    "period_s": 12,
+    "period_s": 3,
     "products": [
       {
         "product": "ice-platform",
-        "target": 0.08333333333333333,
+        "target": 0.3333333333333333,
         "minimum": 0,
-        "total": 100,
-        "withdrawn": 100
+        "total": 470,
+        "withdrawn": 400
       }
     ]
   },

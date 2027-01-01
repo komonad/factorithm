@@ -6,6 +6,40 @@ extern "C" {
     fn fbg_event(kind: u32, data: *const u8, len: usize, index: usize, count: usize);
 }
 
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub(crate) enum Phase {
+    Place = 1,
+    Route,
+    Check,
+    Export,
+}
+
+pub(crate) fn placement() {
+    event(4, "安排设备与接口", Phase::Place as usize, 1);
+}
+
+/// Phase boundaries are independent of labels and nested iteration counters.
+pub(crate) fn phase(step: Phase, label: &str) {
+    #[cfg(target_arch = "wasm32")]
+    event(4, label, step as usize, 0);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = step;
+        stage(label);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn congestion(current: usize, best: usize) {
+    event(5, "", current, best);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn candidate(row: &serde_json::Value) {
+    event(6, &row.to_string(), 0, 0);
+}
+
 #[inline]
 pub(crate) fn stage(label: &str) {
     step(label, 0, 0);

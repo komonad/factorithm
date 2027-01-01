@@ -38,6 +38,8 @@ struct Proposal {
     columns: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transverse: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    independent: bool,
 }
 
 fn envelope(job: &Job, plan: &Plan) -> f64 {
@@ -66,6 +68,14 @@ pub(crate) fn large(job: &Job, plan: &Plan) -> bool {
 pub(crate) fn repeatable(plan:&Plan)->bool{
     !plan.nodes.is_empty() && plan.power.is_none() && plan.outputs_s.is_empty()
         && plan.nodes.iter().all(|n|n.role=="sink" && !n.details["tile"].is_string())
+}
+
+fn repeatable_recovery(job: &Job, plan: &Plan) -> bool {
+    job.recycle_overflow && repeatable(plan) && plan.fluid_void_s.is_empty()
+        && !data().heating.contains(&plan.surface)
+        && !plan.inputs_s.is_empty()
+        && !plan.processes.iter().flat_map(|op| op.inputs.keys().chain(op.outputs.keys()))
+            .any(|k| data().spoil_ticks.contains_key(k))
 }
 
 fn supported(plan: &Plan) -> bool {
@@ -156,7 +166,82 @@ fn propose(job: &Job, plan: &Plan, trial: usize) -> Proposal {
         guide: None,
         columns: None,
         transverse: None,
+        independent: false,
     }
+}
+
+/// Repeated panels need one outlet lane per product and sufficient room for the
+/// final collector. Keep full-rate calculations on the original process graph.
+pub(crate) fn initial_panels(job: &Job, plan: &Plan, round: usize) -> Vec<Job> {
+    if !(supported(plan) || repeatable_recovery(job, plan)) || !job.best_effort || !job.layout_search.is_empty()
+        || !job.floor.is_empty() || !job.design.is_empty() || !job.allocation.is_empty()
+    {
+        return Vec::new();
+    }
+    let area = envelope(job, plan);
+    let min = plan.outputs_s.iter().map(|(k, &q)| {
+        (2. * q / plan.belts.output.rate(data(), k) - crate::plan::EPS).ceil() as i32
+    }).max().unwrap_or(2).max(2);
+    let target = (area / (fabric::GRID_TILES as f64 / 16.)).ceil() as i32;
+    let mut counts = (2..=MAX_REGIONS).filter(|&n| n >= min
+        && (plan.outputs_s.is_empty() || n % 2 == 0)
+        && plan.nodes.iter().all(|node|node.count.is_multiple_of(n as u32)
+            && (!job.recycle_overflow || node.count / n as u32 >= 2)))
+        .collect::<Vec<_>>();
+    counts.sort_by_key(|n| (n.abs_diff(target), *n));
+    let mut trials = Vec::new();
+    // A service aisle separates the two loading faces of adjacent rows.
+    // Wider process blocks need additional turn clearance at the boundary.
+    let border = plan.processes.iter().map(|p| data().machines[&p.machine].size)
+        .max().unwrap_or(3).max(3);
+    let lanes = (border - 1).max(4);
+    for count in counts.into_iter().take(3) {
+        let mut split = job.clone();
+        let shape = Proposal {
+            count,
+            span: panel_span(area, count).clamp(3, pipeline::LIMIT),
+            aisle: 1,
+            trial: round,
+            utilization: job.utilization,
+            guide: None,
+            columns: None,
+            transverse: Some(false),
+            independent: true,
+        };
+        split.floor.insert("regions".into(), json!(shape));
+        if !job.beacons && plan.nodes.is_empty() && plan.outputs_s.len() > 1 {
+            // A repeat count can bring a mixed or paired supply lane below
+            // its capacity even when the full demand needs multiple feeds.
+            let panel = divide(plan, count);
+            for (_, mut shape) in crate::synthesis::parallel::opening(job, &panel, round)
+                .into_iter().take(3)
+            {
+                shape.floor.insert("regions".into(), split.floor["regions"].clone());
+                trials.push(shape);
+            }
+            // Separate rows allow each product to reach the collector without
+            // imposing direct-transfer adjacencies on the placement graph.
+            for shared in [false, true] {
+                let mut rows = split.clone();
+                rows.design.insert("shared".into(), json!(shared));
+                if shared {
+                    rows.design.insert("direct".into(), json!(false));
+                    rows.design.insert("fold".into(), json!(false));
+                }
+                let width = if shared { lanes + 2 } else { lanes };
+                for key in ["gap", "aisle"] {
+                    rows.floor.insert(key.into(), json!(width));
+                }
+                rows.floor.insert("border".into(), json!(border));
+                rows.floor.insert("crop".into(), json!([0, 0, 0, 0]));
+                rows.floor.insert("restarts".into(), json!(1));
+                rows.floor.insert("anneal".into(), json!(8000));
+                trials.push(rows);
+            }
+        }
+        trials.push(split);
+    }
+    trials
 }
 
 fn panel_span(area: f64, count: i32) -> i32 {
@@ -363,7 +448,8 @@ pub(crate) fn build(
     trial: usize,
     solve: impl Fn(&Job, &Plan, usize) -> Answer<Candidate>,
 ) -> Answer<Candidate> {
-    if !supported(plan) {
+    if !supported(plan) && !(job.floor.get("regions").is_some_and(|r|r["independent"]==true)
+        && repeatable_recovery(job, plan)) {
         return Err("分区需要固体成品和可独立运行的常温生产线".into());
     }
     let mut local = job.clone();
@@ -372,7 +458,8 @@ pub(crate) fn build(
     } else {
         propose(job, plan, trial)
     };
-    if !(2..=MAX_REGIONS).contains(&cfg.count)
+    if cfg.independent && (cfg.guide.is_some() || cfg.columns.is_some() || cfg.transverse == Some(true))
+        || !(2..=MAX_REGIONS).contains(&cfg.count)
         || !plan.outputs_s.is_empty() && cfg.count % 2 != 0
         || plan.nodes.iter().any(|n| !n.count.is_multiple_of(cfg.count as u32))
         || cfg.columns.is_some_and(|cols|!(1..=2).contains(&cols) || cfg.count%cols!=0 || !repeatable(plan))
@@ -389,12 +476,21 @@ pub(crate) fn build(
     }
     let n = f64::from(cfg.count);
     let panel = divide(plan, cfg.count);
+    if let Some(count) = local.design.get_mut("sink_population") {
+        *count = json!(panel.nodes.first().ok_or("分区缺少消费设备")?.count);
+    }
     local.max_interface = Some(cfg.span);
     local.utilization = cfg.utilization;
     local
         .constraints
         .insert("max_interface_width".into(), json!(cfg.span));
     local.constraints.remove("max_area");
+    if cfg.independent && local.first_route.is_some()
+        && (!local.beacons || local.design.contains_key("sink_population"))
+    {
+        local.max_interface = None;
+        local.constraints.remove("max_interface_width");
+    }
     for q in local.per_min.values_mut() {
         *q /= n;
     }
@@ -408,6 +504,14 @@ pub(crate) fn build(
         mut replay,
         ..
     } = solve(&local, &panel, cfg.trial).map_err(|e| failure(job, plan, &cfg, &e))?;
+    let independent_supply = if cfg.independent {
+        // Identical independent branches retain their individual supply bound
+        // even when the full plant exceeds the flow model's column budget.
+        crate::placement::adaptive::supply::coverage(&b, &panel)
+    } else { None };
+    if independent_supply.is_some_and(|q| q + crate::plan::EPS < 1.) {
+        return Err("分区内的支路供料不足".into());
+    }
     let part = tile(b)?;
     let pitch = part.size.1 + cfg.aisle;
     let rows=cfg.count/cfg.columns.unwrap_or(1);
@@ -435,15 +539,17 @@ pub(crate) fn build(
     let width = if repeatable(plan) {
         3
     }else{feed::estimate(plan,&part,cfg.count)};
-    let start = cfg.guide.unwrap_or(width);
-    let end = cfg.guide.unwrap_or((start + if repeatable(plan){22}else{8}).min(pipeline::GAME_LIMIT));
+    let start = if cfg.independent { 0 } else { cfg.guide.unwrap_or(width) };
+    let end = if cfg.independent { 0 } else {
+        cfg.guide.unwrap_or((start + if repeatable(plan){22}else{8}).min(pipeline::GAME_LIMIT))
+    };
     if start > end {
         return Err("本轮分区入口需要的走线宽度超出预算".into());
     }
     let mut result=None;
     for prefix in (start..=end).step_by(2) {
         let size = P(prefix + part.size.0 + collection.room(), h);
-        let across = cfg
+        let across = !cfg.independent && cfg
             .transverse
             .unwrap_or_else(|| size.1 > size.0 && job.max_depth.is_none_or(|cap| size.1 <= cap));
         if !across && job.max_depth.is_some_and(|cap| size.0 - 2 > cap) {
@@ -463,8 +569,14 @@ pub(crate) fn build(
                 size.0, size.1
             ));
         }
-        fabric::check_grid(P(prefix + 1, h))?;
-        let inlet=if repeatable(plan){feed::parallel}else{feed::build};
+        if !cfg.independent { fabric::check_grid(P(prefix + 1, h))?; }
+        let inlet = if cfg.independent {
+            feed::independent
+        } else if repeatable(plan) {
+            feed::parallel
+        } else {
+            feed::build
+        };
         let (mut b, moves) = match inlet(job, plan, &part, size, cfg.count, pitch, prefix) {
             Ok(v) => v,
             Err(e) => {
@@ -492,7 +604,7 @@ pub(crate) fn build(
             (b, size)
         };
         cfg.transverse = Some(across);
-        cfg.guide = Some(prefix);
+        cfg.guide = (!cfg.independent).then_some(prefix);
         result=Some((b,size,moves));
         break
     }
@@ -509,11 +621,20 @@ pub(crate) fn build(
                 record[k] = json!(record[k].as_f64().ok_or("缺少设备产能")? * n);
             }
         }
-        let metrics = report::estimate(&b, job, plan, &Value::Null);
+        let mut metrics = report::estimate(&b, job, plan, &Value::Null);
+        if let Some(ratio) = independent_supply {
+            metrics["connected_supply"] = json!(ratio);
+        }
         if replay.is_object() {
             cfg.trial = 0;
         } else {
-            replay = json!({"design":{},"floor":{},"allocation":{},"attempts":1,"keep":1});
+            // Some row builders use their input settings verbatim. A later
+            // worker must reconstruct the same panel before replication.
+            replay = json!({"design":local.design,"floor":local.floor,
+                "allocation":local.allocation,"attempts":1,"keep":1});
+        }
+        if let Some(count) = job.design.get("sink_population") {
+            replay["design"]["sink_population"] = count.clone();
         }
         replay["floor"]["regions"] = json!(cfg);
         Ok(Candidate {

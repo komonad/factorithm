@@ -16,16 +16,25 @@ function progress(label, amount) {
 let engine;
 let listening = false;
 let lastEvent = -Infinity;
+let lastConflict = -Infinity;
 const imports = {
   env: {
     fbg_event(kind, ptr, size, index, count) {
       if (!listening) return;
       const now = performance.now();
+      if (kind === 5) {
+        if (index && now - lastConflict < 180) return;
+        lastConflict = now;
+        postMessage({ progress: { conflicts: index, least: count } });
+        return;
+      }
       if (kind === 0 && now - lastEvent < 125) return;
       lastEvent = now;
       // Copy while Rust still owns the buffer. No engine export may run here.
       const message = utf8.decode(new Uint8Array(engine.memory.buffer, ptr, size));
-      if (kind === 1) postMessage({ progress: { preview: JSON.parse(message) } });
+      if (kind === 6) postMessage({ progress: { candidate: JSON.parse(message) } });
+      else if (kind === 4) postMessage({ progress: { phase: index, startPlacement: count === 1, label: message } });
+      else if (kind === 1) postMessage({ progress: { preview: JSON.parse(message) } });
       else if (kind === 2) postMessage({ progress: { route: true, failure: message } });
       else if (kind === 3) postMessage({ progress: { batch: { label: message, index, count } } });
       else postMessage({ progress: { label: message, index, count } });
@@ -35,7 +44,7 @@ const imports = {
 self.onmessage = async ({ data: { operation, input, wasm } }) => {
   try {
     listening = operation === 4 || operation === 13;
-    lastEvent = -Infinity;
+    lastEvent = lastConflict = -Infinity;
     let module;
     if (!engine) {
       if (wasm instanceof WebAssembly.Module) {

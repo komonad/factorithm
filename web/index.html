@@ -107,7 +107,10 @@
               </div>
             </div>
             <div id="targets"></div>
-            <button type="button" id="add-target" data-icon="add">添加产物</button>
+            <div class="target-actions">
+              <button type="button" id="add-target" data-icon="add">添加产物</button>
+              <button type="button" id="add-shipment" data-icon="add" hidden>添加发射货物</button>
+            </div>
             <button type="button" id="edit-facilities" class="secondary" aria-haspopup="dialog" aria-controls="facility-editor">
               <span>图内供需与发电</span><small id="facility-count">设置</small>
             </button>
@@ -122,6 +125,16 @@
               </div>
             </div>
             <div id="materials"></div>
+            <div id="scrap-research" hidden>
+              <div>
+                <label for="scrap-level">废料回收产能</label>
+                <small id="scrap-demand" aria-live="polite"></small>
+              </div>
+              <div class="field">
+                <input id="scrap-level" type="number" inputmode="numeric" min="0" step="1" aria-describedby="scrap-demand" />
+                <span>级</span>
+              </div>
+            </div>
           </section>
           <section class="tuning">
             <div id="location">
@@ -413,27 +426,17 @@
               <strong id="search-phase" role="status"></strong>
               <span id="search-time" aria-label="求解用时，不含暂停" role="timer">00:00</span>
               <span id="search-first-time" hidden></span>
-              <span id="search-workers" title="正在求解的任务数 / 实际并发上限"></span>
+              <button type="button" id="search-candidates" aria-haspopup="dialog" aria-controls="candidate-dialog" hidden>候选 <span id="candidate-count"></span></button>
               <button type="button" id="search-toggle" aria-expanded="false" aria-controls="search-log">
                 详情<i data-icon="angle"></i>
               </button>
             </div>
+            <ol id="search-path" aria-label="从开始到首张蓝图">
+              <li>物料</li><li>排布</li><li>布线</li><li>校核</li><li>出图</li>
+            </ol>
             <div id="search-trace"><span id="search-work" hidden></span><span id="search-routing" hidden></span></div>
-            <span id="progress" role="progressbar" aria-label="布局搜索进度" hidden></span>
-            <dl class="search-counts">
-              <div>
-                <dt>已完成</dt>
-                <dd id="search-rounds"></dd>
-              </div>
-              <div>
-                <dt id="search-solved-label">出图</dt>
-                <dd id="search-solved"></dd>
-              </div>
-              <div>
-                <dt id="search-unique-label">去重后</dt>
-                <dd id="search-unique"></dd>
-              </div>
-            </dl>
+            <p id="search-next" hidden></p>
+            <span id="progress" role="progressbar" aria-label="已完成的搜索轮数" hidden></span>
             <div id="search-best" role="status" hidden>
               <span id="search-metric"></span>
               <span id="search-last" title="按完成顺序计数，候选编号见详情"></span>
@@ -441,6 +444,21 @@
             <p id="search-outcome" role="status" hidden></p>
             <p id="search-note" hidden></p>
             <div id="search-log" hidden>
+              <span id="search-workers" title="正在求解的任务数 / 实际并发上限"></span>
+              <dl class="search-counts">
+                <div>
+                  <dt>已完成</dt>
+                  <dd id="search-rounds"></dd>
+                </div>
+                <div>
+                  <dt id="search-solved-label">出图</dt>
+                  <dd id="search-solved"></dd>
+                </div>
+                <div>
+                  <dt id="search-unique-label">去重后</dt>
+                  <dd id="search-unique"></dd>
+                </div>
+              </dl>
               <ul id="search-tasks" hidden></ul>
               <p id="search-blocked" hidden></p>
               <div id="search-trend" hidden>
@@ -805,6 +823,19 @@
       </footer>
     </dialog>
 
+    <dialog id="candidate-dialog" aria-labelledby="candidate-title">
+      <header>
+        <h2 id="candidate-title">候选布局</h2>
+        <button type="button" id="candidate-refresh" hidden>更新列表</button>
+        <button type="button" data-icon="close" aria-label="关闭候选布局" id="close-candidates"></button>
+      </header>
+      <div class="candidate-summary">
+        <span id="candidate-caption"></span>
+        <span>进深 × 接口宽度 · 单位为格</span>
+      </div>
+      <div id="candidate-list"></div>
+    </dialog>
+
     <dialog id="facility-editor" aria-labelledby="facility-title">
       <header>
         <h2 id="facility-title">图内供需与发电</h2>
@@ -983,6 +1014,7 @@
     <dialog id="library" aria-labelledby="library-title">
       <header>
         <h2 id="library-title">示例库</h2>
+        <select id="preset-surface" aria-label="按生产地点筛选示例"></select>
         <button type="button" data-icon="close" aria-label="关闭" data-dismiss></button>
       </header>
       <div id="preset-stages" role="group" aria-label="按游戏阶段或布局筛选"></div>

@@ -22,7 +22,8 @@ export function densityRows(result, label) {
   if (!items.length && measurement?.window_s > 0) {
     for (const row of measurement.products ?? []) {
       const received = row.withdrawn ?? row.total;
-      append("地面", row.product, received * 6000 / measurement.window_s / area, true);
+      const role = row.channel === "orbit" ? "轨道" : "地面";
+      append(role, row.product, received * 6000 / measurement.window_s / area, true);
     }
   }
   if (plan?.body_area === area) collect(plan, false);

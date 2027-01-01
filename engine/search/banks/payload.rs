@@ -103,8 +103,13 @@ pub(super) fn offers(
     let mut plans = BTreeMap::new();
     let mut ranked = Vec::new();
     let mut seen = BTreeSet::new();
-    for phase in 0..phases {
-        crate::progress::batch("比较装货面与供料排", phase + 1, phases);
+    // With a buried feeder the two opposing faces can share the same
+    // boundary. Sample one such pose per orientation before a full sweep.
+    let samples = (0..phases)
+        .filter(|phase| job.first_route.is_none() || phase % 6 == 3)
+        .collect::<Vec<_>>();
+    for (index, &phase) in samples.iter().enumerate() {
+        crate::progress::batch("比较装货面与供料排", index + 1, samples.len());
         let i = trial.wrapping_mul(phases).wrapping_add(phase);
         let variant = (3 * (i % 8) + i / 8) % 24;
         let paired = (i / 3) % 2 == 1;

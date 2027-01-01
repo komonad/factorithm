@@ -115,7 +115,7 @@ impl Line<'_> {
         winner.map(|(_,c)|c).ok_or(error)
     }
     fn commission(&self,mut b:Board,drain:P,size:P,job:&Job,plan:&Plan,trial:usize)->Answer<Candidate>{
-        let rounds=crate::heat::negotiate_headers(&mut b,size,&[],job,trial)?;
+        let rounds = self.route_headers(&mut b, size, job, trial)?;
         let id=b.occ[&drain];
         self.sensor(&mut b, id, false)?;
         crate::heat::extend_ports(&mut b)?;

@@ -240,7 +240,12 @@ impl Split {
             .iter()
             .filter(|(k, need)| {
                 let available = first[*k] * rows as f64 * utilization;
-                hand_limit(available) < **need
+                // A tap shared by production and secondary recovery must
+                // feed both branches during the other hand's return stroke.
+                let shared = net.factory.inputs_s.contains_key(*k)
+                    && net.branches.iter().any(|(item, _)| *item == k.as_str());
+                let reserve = if shared { MIN_DRAW } else { 1. };
+                hand_limit(available) * reserve < **need
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -422,6 +427,27 @@ impl Split {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secondary_conversion_and_dispatch_share_a_protected_draw() {
+        let job = Job::parse(include_str!("../../examples/fulgora-orbit.json")).unwrap();
+        let plan = crate::plan::for_layout(&job).unwrap();
+        let mut net = Network::new(&plan).unwrap();
+        let high = net.branches.iter().position(|(item, _)| *item == "iron-gear-wheel").unwrap();
+        let feed = "processing-unit";
+        let first = Rates::from([
+            ("iron-gear-wheel".to_owned(), 12.),
+            ("stone".to_owned(), 4.),
+            (feed.to_owned(), 8.),
+        ]);
+        let draw = Rates::from([(feed.to_owned(), hand_limit(8.) * (1. + MIN_DRAW) * 0.5)]);
+        let protected = |net: &Network<'_>| {
+            Split::plan(net, &first, &[high], 1, &draw, 1.).unwrap().protect.contains(feed)
+        };
+        assert!(protected(&net));
+        net.factory.inputs_s.remove(feed);
+        assert!(!protected(&net));
+    }
 
     #[test]
     fn side_loading_priorities_leave_distinct_surplus_at_each_tap() {

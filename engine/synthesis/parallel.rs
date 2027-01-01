@@ -22,7 +22,7 @@ mod stepped;
 #[cfg(test)]
 mod tests;
 mod track;
-pub(crate) use options::{offers, validate};
+pub(crate) use options::{offers, opening, validate};
 use options::{Inlet, Shape, Through};
 pub(crate) use refining::Refinements;
 
@@ -225,7 +225,15 @@ pub(crate) fn build(job: &Job, plan: &Plan, trial: usize) -> Answer<report::Cand
         manifold::assemble(job, plan, &choice)?
     } else {
         require(eligible(job, plan), "工艺不支持对向生产排")?;
-        arrange::assemble(job, plan, &choice)?
+        let mut reserved;
+        let sizing = if let Some(percent) = choice.capacity_reserve_percent {
+            reserved = job.clone();
+            reserved.utilization /= 1. + f64::from(percent) / 100.;
+            &reserved
+        } else {
+            job
+        };
+        arrange::assemble(sizing, plan, &choice)?
     };
     let arrange::Floor {
         mut b,
@@ -281,6 +289,7 @@ pub(crate) fn build(job: &Job, plan: &Plan, trial: usize) -> Answer<report::Cand
     } else {
         job
     };
+    crate::progress::phase(crate::progress::Phase::Route, "连接并行生产线");
     let result = route_floor(
         b,
         size,
@@ -298,6 +307,7 @@ pub(crate) fn build(job: &Job, plan: &Plan, trial: usize) -> Answer<report::Cand
     if mixed {
         b = power::mixed::combine(&b, routing_job).ok_or("没有可减少杆数的混合电网")?;
     }
+    crate::progress::phase(crate::progress::Phase::Check, "核算生产排负载");
     let loads = check(job, plan, &b)?;
     let mut metrics = report::estimate(&b, job, plan, &Value::Null);
     if choice.double_header {

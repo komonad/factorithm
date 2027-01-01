@@ -247,12 +247,8 @@ pub(super) fn weigh(b:&mut Board,hub:usize,net:&Network<'_>,stop:&str)->Answer<(
     b.wire(filter,meter,2);
     b.wires.push([meter+1,3,hub+1,1]);
     // A gate cannot recall the material in transit to the six chutes.
-    let capacity=db.rocket.weight as f64;
-    let hand=crate::inserters::hand_capacity(BULK) as f64;
-    let per_item=net.root.outputs.iter().map(|(k,&q)|q*db.cargo[k].weight).sum::<f64>();
-    let machines=b.entities.iter().filter(|e|e.recipe==net.root.recipe).count();
-    let margin=(2.*machines as f64*hand*per_item).ceil();
-    let threshold=(capacity-margin).clamp(0.4*capacity,0.85*capacity).floor() as i32;
+    let machines = b.entities.iter().filter(|e| e.recipe == net.root.recipe).count();
+    let threshold = super::gate_budget(net, machines).0;
     for e in &mut b.entities{
         let cond=&e.attrs["control_behavior"]["circuit_condition"];
         if e.name==BULK && cond["first_signal"]["name"]==stop && cond["comparator"]=="<"{

@@ -198,7 +198,7 @@ impl Search {
                         let request = inbox.lock().unwrap().recv();
                         let Ok(t) = request else { break };
                         let result = std::panic::catch_unwind(|| {
-                            evaluate(job, plans, t.trial, t.parent.as_ref())
+                            evaluate(job, plans, t.trial, t.parent.as_ref(), false)
                         })
                         .map_err(|_| format!("试号 {} 的工作线程异常退出", t.trial));
                         if tx.send((t.id, t.trial, result)).is_err() {

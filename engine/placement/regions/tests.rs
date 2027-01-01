@@ -156,3 +156,60 @@ fn outlet_capacity_is_checked_per_side_of_each_merge() {
     }
     assert!(collect::Runs::new(&part, &plan, 4).is_err());
 }
+
+#[test]
+fn independent_panels_keep_each_feeder_and_meet_the_aggregate_demand() {
+    let mut source = two_products();
+    source["floor"]["regions"]["independent"] = json!(true);
+    let original = generate(&source);
+    assert_eq!(original["outputs_s"]["automation-science-pack"], 6.);
+    assert_eq!(original["outputs_s"]["logistic-science-pack"], 4.);
+    assert_eq!(original["metrics"]["input_belts"], 8);
+    assert!(original["metrics"]["connected_supply"].as_f64().is_some_and(|q| q + crate::plan::EPS >= 1.));
+    assert!(original["search"]["violations"].as_array().unwrap().iter().any(|v|v["key"]=="minimum_input_belts"));
+    source.as_object_mut().unwrap().extend(original["search"]["replay"].as_object().unwrap().clone());
+    let replay = generate(&source);
+    assert_eq!(replay["blueprint"], original["blueprint"]);
+}
+
+#[test]
+fn independent_rows_preserve_panel_settings_in_the_replay() {
+    let mut source = two_products();
+    source["seed"] = json!(1);
+    source["first_route"] = json!("free");
+    source["beacons"] = json!(false);
+    source["design"] = json!({"shared":false});
+    source["floor"]["regions"]["independent"] = json!(true);
+    source["floor"]["gap"] = json!(4);
+    source["floor"]["aisle"] = json!(4);
+    let board = generate(&source);
+    let witness = &board["search"]["replay"];
+    assert_eq!(witness["design"]["shared"], false);
+    assert_eq!(witness["floor"]["gap"], 4);
+    source.as_object_mut().unwrap().extend(witness.as_object().unwrap().clone());
+    assert_eq!(generate(&source)["blueprint"], board["blueprint"]);
+}
+
+#[test]
+fn partitioned_parallel_rows_preserve_rates_and_repeatability() {
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/rocket-90.json")).unwrap();
+    for rate in source["per_min"].as_object_mut().unwrap().values_mut() {
+        *rate = json!(rate.as_f64().unwrap() * 1.5);
+    }
+    source["attempts"] = json!(1);
+    source["effort"] = json!("first");
+    let board = generate(&source);
+    let witness = &board["search"]["replay"];
+    let regions = &witness["floor"]["regions"];
+    assert_eq!(regions["independent"], true);
+    assert_eq!(regions["utilization"], source["utilization"]);
+    assert!(witness["floor"]["parallel_rows"].is_object());
+    for (item, rate) in source["per_min"].as_object().unwrap() {
+        assert!((board["outputs_s"][item].as_f64().unwrap() * 60. - rate.as_f64().unwrap()).abs() < crate::plan::EPS);
+    }
+    source.as_object_mut().unwrap().extend(witness.as_object().unwrap().clone());
+    let rebuilt = generate(&source);
+    assert_eq!(rebuilt["blueprint"], board["blueprint"]);
+    assert_eq!(rebuilt["construction_blueprint"], board["construction_blueprint"]);
+}

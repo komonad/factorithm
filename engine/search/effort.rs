@@ -1,5 +1,5 @@
-//! Adaptive stopping is a policy on completed trials. The trial graph,
-//! feasibility checks and ranking are identical at every effort level.
+//! Adaptive stopping compares only completed trials. A first layout may
+//! exceed a geometric target, but known supply deficits keep the search open.
 
 use super::{ranking, Search};
 use crate::plan::Effort;
@@ -115,6 +115,9 @@ impl Convergence {
         }
         let limit = 16 * policy.comparisons;
         if self.trial.is_none() {
+            // The first-layout policy samples several topologies per trial.
+            // A short diagnostic window remains resumable at balanced effort.
+            let limit = if level == Some(Effort::First) { policy.comparisons } else { limit };
             self.unsuccessful += 1;
             if matches!(outcome, Observation::Failure { new_cause: true }) {
                 self.last_cause = self.unsuccessful;
@@ -170,7 +173,7 @@ impl Search {
             .and_then(|n| {
                 let best = self.score(n)?;
                 let (worst, total) = super::limits::penalty(&self.job, &best.metrics);
-                if self.job.effort == Some(Effort::First) && worst > 0. {
+                if self.job.effort == Some(Effort::First) && super::supply_deficit(&best.metrics) {
                     return None;
                 }
                 let mut scores = ranking(&self.job)
@@ -300,6 +303,19 @@ mod tests {
         }
         assert_eq!(c.reason(), Some("plateau"));
         assert_eq!(c.window(), 8);
+    }
+
+    #[test]
+    fn first_layout_stops_on_repeated_failures_and_extends_for_new_evidence() {
+        for (novel, budget) in [(false, 8), (true, 16)] {
+            let mut c = Convergence::default();
+            for _ in 0..budget {
+                assert_eq!(c.reason(), None);
+                c.observe(Some(Effort::First), Observation::Failure { new_cause: novel }, None, false);
+            }
+            assert_eq!(c.reason(), Some("no_layout"));
+            assert_eq!(c.primary_gain(), None);
+        }
     }
 
     #[test]

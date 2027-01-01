@@ -254,3 +254,11 @@ test("hand research permits two and three layers before level seven", () => {
   setInserterLevel(config, undefined);
   assert.deepEqual(config, { inserters: ["bulk-inserter"] });
 });
+
+test("scrap productivity uses the prototype ceiling and keeps an explicit zero", () => {
+  const db = { ...settings, research: { "scrap-recycling": 30 } };
+  for (const level of [0, 10, 30])
+    assert.equal(equipmentError({ levels: { "scrap-recycling": level } }, db), undefined);
+  for (const level of [-1, 0.5, 31, NaN])
+    assert.match(equipmentError({ levels: { "scrap-recycling": level } }, db), /废料回收产能/);
+});
