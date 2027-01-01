@@ -60,7 +60,14 @@ pub(in crate::search) fn aisles(base: &Job, replay: &Value, steps: usize) -> Vec
 
 /// A routed floor can have different amounts of slack along each row.
 /// Rank the alternative margins at each cut before paying for a full route.
-pub(in crate::search) fn seams(base: &Job, replay: &Value, round: usize, steps: usize) -> Vec<Job> {
+pub(in crate::search) fn refine(
+    base: &Job,
+    demand: &Plan,
+    replay: &Value,
+    round: usize,
+    steps: usize,
+    retry: Option<usize>,
+) -> Vec<Job> {
     if steps == 0
         || !base.floor.is_empty()
         || base.joint_compaction == Some(false)
@@ -71,6 +78,9 @@ pub(in crate::search) fn seams(base: &Job, replay: &Value, round: usize, steps: 
             .any(|k| !replay["floor"][k].is_null())
     {
         return vec![];
+    }
+    if let Some(next) = retry.filter(|_| replay["floor"]["flow_rows"] != true) {
+        return super::rematch(base, demand, next, steps);
     }
     let Ok(cfg) = super::super::resolve(base, replay) else {
         return vec![];
@@ -182,6 +192,17 @@ mod tests {
             .all(|v| v.design["buried_feeds"] == false));
         job.floor.insert("aisle".into(), json!(2));
         assert!(adjoining(&job, &row).is_empty());
+    }
+
+    #[test]
+    fn a_selected_sequence_keeps_its_order_when_reopening_supplier_contacts() {
+        let job = Job::parse(include_str!(
+            "../../../examples/facilities/orbital-metallurgy.json"
+        ))
+        .unwrap();
+        let plan = plan::for_layout(&job).unwrap();
+        let replay = json!({"floor":{"sequence":[[0],[1]]},"design":{},"allocation":{}});
+        assert!(refine(&job, &plan, &replay, 0, 2, Some(1)).is_empty());
     }
 
     #[test]

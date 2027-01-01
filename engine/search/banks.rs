@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 mod chains;
 mod payload;
 mod spacing;
-pub(super) use spacing::{aisles, seams};
+pub(super) use spacing::{aisles, refine};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Bank {
@@ -87,6 +87,39 @@ fn shapes(job: &Job, plan: &Plan, step: usize) -> Vec<Bank> {
     shapes
 }
 
+fn receiver_feed(plan: &Plan) -> Option<(&str, usize)> {
+    plan.nodes.first()?
+        .inputs_s
+        .iter()
+        .filter(|(k, _)| !data().is_fluid(k))
+        .filter_map(|(k, &rate)| {
+            plan.processes
+                .iter()
+                .position(|p| p.outputs.contains_key(k))
+                .map(|s| ((k.as_str(), s), rate))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|v| v.0)
+}
+
+/// A routed fallback can have independent rows even though a shared receiver
+/// was feasible in the placement model. Reopen the contact search before
+/// committing to the spacing of that fallback.
+fn rematch(job: &Job, plan: &Plan, trial: usize, steps: usize) -> Vec<Job> {
+    let Some((item, step)) = receiver_feed(plan) else {
+        return vec![];
+    };
+    job.inserters
+        .scope(|| {
+            job.quality.build(job.modules, || {
+                crate::inserters::dispatch(job, plan, || {
+                    Ok(payload::offers(job, plan, item, step, trial, steps))
+                })
+            })
+        })
+        .unwrap_or_default()
+}
+
 fn jobs(job: &Job, plan: &Plan, trial: usize, steps: usize) -> Answer<Vec<Job>> {
     if steps == 0
         || !job.floor.is_empty()
@@ -106,19 +139,7 @@ fn jobs(job: &Job, plan: &Plan, trial: usize, steps: usize) -> Answer<Vec<Job>> 
     if n.count < 2 || n.count > 256 || job.utilization <= 0. {
         return Ok(vec![]);
     }
-    let Some((item, step)) = n
-        .inputs_s
-        .iter()
-        .filter(|(k, _)| !data().is_fluid(k))
-        .filter_map(|(k, &rate)| {
-            plan.processes
-                .iter()
-                .position(|p| p.outputs.contains_key(k))
-                .map(|s| ((k, s), rate))
-        })
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|v| v.0)
-    else {
+    let Some((item, step)) = receiver_feed(plan) else {
         return Ok(vec![]);
     };
     let shapes = shapes(job, plan, step);

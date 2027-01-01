@@ -158,6 +158,9 @@ pub(super) fn evaluate(
                 .max_by_key(|c|(c.design.get("shared_inlets").is_some_and(|v|v==true),
                     !c.design.get("dense").is_some_and(|v|v==true))).cloned()
         }else{None};
+        let has_flow_rows = proposals.iter().any(|cfg| {
+            cfg.floor.get("flow_rows").is_some_and(|v| v == true)
+        });
         let count=proposals.len();
         for (index,cfg) in proposals.into_iter().enumerate() {
             crate::progress::batch("验证装货和供料方案",index+1,count);
@@ -222,14 +225,15 @@ pub(super) fn evaluate(
         }
         let mut adjustments = batch.leader().map(|c| super::banks::aisles(job, &c.replay, steps)).unwrap_or_default();
         if let Some(c) = batch.leader() {
-            adjustments.extend(super::banks::seams(job, &c.replay, round, steps));
+            let retry = has_flow_rows.then_some(trial.saturating_add(1));
+            adjustments.extend(super::banks::refine(job, plan, &c.replay, round, steps, retry));
         }
         if !adjustments.is_empty() {
             let parent=batch.leader().map(|c|c.replay.clone());
             let mut history = Vec::new();
             let count=adjustments.len();
             for (index,proposal) in adjustments.into_iter().enumerate() {
-                crate::progress::batch("压缩装货与供料间距",index+1,count);
+                crate::progress::batch("复核装货布局与排间距",index+1,count);
                 let candidate = attempt(&proposal, plan, 0).and_then(&mut validate);
                 let mut stats = serde_json::json!({
                     "aisle":proposal.floor.get("aisle"),"border":proposal.floor.get("border"),
