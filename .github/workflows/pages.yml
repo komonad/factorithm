@@ -25,9 +25,11 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add wasm32-unknown-unknown
+          # Concurrent Cargo processes initialize their target roots independently.
+          mkdir -p target target-native
           cargo rustc --locked --profile web --lib --target wasm32-unknown-unknown -- -C link-arg=--compress-relocations &
           wasm=$!
-          cargo build --locked --profile site --bin factorithm-web --target-dir target/native &
+          cargo build --locked --profile site --bin factorithm-web --target-dir target-native &
           builder=$!
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
@@ -42,13 +44,13 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target/site-samples
-          key: samples-v1-${{ runner.os }}-${{ hashFiles('target/native/site/factorithm-web', 'target/wasm32-unknown-unknown/web/fbg_core.wasm') }}-${{ hashFiles('web/gallery.json', 'web/sample-runs.json', 'web/measurements.json', 'examples/*.json') }}
+          key: samples-v1-${{ runner.os }}-${{ hashFiles('target-native/site/factorithm-web', 'target/wasm32-unknown-unknown/web/fbg_core.wasm') }}-${{ hashFiles('web/gallery.json', 'web/sample-runs.json', 'web/measurements.json', 'examples/*.json') }}
           restore-keys: |
-            samples-v1-${{ runner.os }}-${{ hashFiles('target/native/site/factorithm-web', 'target/wasm32-unknown-unknown/web/fbg_core.wasm') }}-
+            samples-v1-${{ runner.os }}-${{ hashFiles('target-native/site/factorithm-web', 'target/wasm32-unknown-unknown/web/fbg_core.wasm') }}-
 
       - name: Generate the gallery and offline distribution
         run: |
-          target/native/site/factorithm-web --cache-dir target/site-samples
+          target-native/site/factorithm-web --cache-dir target/site-samples
           wc -c dist/web/fbg.wasm
           gzip -6 -c dist/web/fbg.wasm | wc -c
 
