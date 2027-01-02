@@ -230,7 +230,18 @@ pub(super) fn place(
         b.tag(arm, item);
     }
     let back = p.step(E, w - 1).step(d, 1);
-    b.add(BULK, back, d, filter(output, true))?;
+    let sender = b.add(BULK, back, d, filter(output, true))?;
+    // A return hand has no insertion priority over items already in motion.
+    // Keep its drop tile moving while holding the preceding feed tile.
+    let gate = b.occ[&p.step(E, w - 2)];
+    b.entities[sender].attrs["control_behavior"] =
+        json!({"circuit_read_hand_contents":true,"circuit_hand_read_mode":1});
+    b.entities[gate].attrs["control_behavior"] = json!({
+        "circuit_enabled":true,
+        "circuit_condition":{"first_signal":{"type":"virtual","name":"signal-everything"},
+            "comparator":"<","constant":1}
+    });
+    b.wire(sender, gate, 1);
     for k in op.outputs.keys().filter(|k| *k != output) {
         b.tag(back, k);
     }
@@ -334,6 +345,21 @@ mod tests {
             assert_eq!(b.get(arm.pickup.tile).unwrap().recipe, op.recipe);
             assert_eq!(arm.drop.tile.1, 0);
             assert_eq!(returned.attrs["filters"], chute.attrs["filters"]);
+            let sensor = &returned.attrs["control_behavior"];
+            assert_eq!(sensor["circuit_read_hand_contents"], true);
+            assert_eq!(sensor["circuit_hand_read_mode"], 1);
+            let drop = b.get(arm.drop.tile).unwrap();
+            assert!(drop.attrs.get("control_behavior").is_none());
+            let upstream = arm.drop.tile.step(drop.d, -1);
+            let belt = b.get(upstream).unwrap();
+            assert_eq!(belt.d, drop.d);
+            let gate = &belt.attrs["control_behavior"];
+            assert_eq!(gate["circuit_enabled"], true);
+            assert_eq!(gate["circuit_condition"]["first_signal"]["name"], "signal-everything");
+            assert_eq!(gate["circuit_condition"]["constant"], 1);
+            assert_eq!(gate["circuit_condition"]["comparator"], "<");
+            let signal = [b.occ[&returned.pos] + 1, 1, b.occ[&upstream] + 1, 1];
+            assert!(b.wires.contains(&signal));
             for x in 0..end.0 {
                 assert_eq!(b.get(P(x, 0)).unwrap().d, E);
             }
