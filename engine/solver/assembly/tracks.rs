@@ -87,11 +87,7 @@ struct Model<'a> {
 
 impl<'a> Model<'a> {
     fn lower(job: &'a Job, plan: &'a Plan, trial: usize, compact: bool) -> Option<Self> {
-        if !enabled(job, plan)
-            || plan.belts.input.stacked
-            || plan.belts.output.stacked
-            || job.design.get("mixed_inlets").is_some_and(|v| v == false)
-        {
+        if !enabled(job, plan) || job.design.get("mixed_inlets").is_some_and(|v| v == false) {
             return None;
         }
         let db = data();
@@ -379,6 +375,10 @@ pub(crate) fn enabled(job: &Job, plan: &Plan) -> bool {
 }
 
 pub(crate) fn candidate(job: &Job, plan: &Plan, trial: usize, compact: bool) -> Option<Candidate> {
+    inserters::single_layer_outputs(plan, || search(job, plan, trial, compact))
+}
+
+fn search(job: &Job, plan: &Plan, trial: usize, compact: bool) -> Option<Candidate> {
     // Paired thermal proposals vary the feed, then the drain geometry.
     // Visit the full rail before asking for a mandatory direct socket.
     let opening = job.first_route.is_some();
@@ -602,6 +602,66 @@ mod tests {
                 })
             })
         })
+    }
+
+    fn fuel_order() -> serde_json::Value {
+        json!({
+            "quality":{"machines":"normal","beacons":"normal","modules":"normal","inserters":"normal"},
+            "beacons":false, "machine_modules":false,
+            "power":{"pole":"medium-electric-pole"},
+            "belts":{"allowed":["basic","fast"], "input":{"tier":"basic","stacked":true},
+                "output":{"tier":"basic","stacked":true}},
+            "per_min":{"rocket-fuel":30},"raw":["light-oil"],"objective":"area","attempts":1
+        })
+    }
+
+    fn generate(order: &serde_json::Value) -> Answer<serde_json::Value> {
+        serde_json::from_str(&crate::generate(&order.to_string())?).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn shared_witness_replays_with_stack_capable_ports() -> Answer<()> {
+        let mut order = fuel_order();
+        let result = generate(&order)?;
+        let replay = &result["search"]["replay"];
+        assert!(replay["floor"]["shared_tracks"].is_string());
+        assert!(result["layout"]["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e[5] != STACK));
+        order
+            .as_object_mut()
+            .unwrap()
+            .extend(replay.as_object().unwrap().clone());
+        assert_eq!(
+            generate(&order)?["construction_blueprint"],
+            result["construction_blueprint"]
+        );
+        order["floor"]["shared_tracks"] = json!("unavailable");
+        assert!(Job::parse(&order.to_string()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_shared_candidate_keeps_the_independent_assignment_search_open() -> Answer<()> {
+        let mut order = fuel_order();
+        order["per_min"] = json!({"rocket-fuel":20, "sulfur":90});
+        order["raw"] = json!(["light-oil", "water", "petroleum-gas"]);
+        order["inserter_capacity_level"] = json!(0);
+        order["belt_stack_size"] = json!(1);
+        order["inserters"] = json!(["inserter", "long-handed-inserter", "fast-inserter"]);
+        for side in ["input", "output"] {
+            order["belts"][side]["stacked"] = json!(false);
+        }
+        let result = generate(&order)?;
+        let area = |v: &serde_json::Value| v["metrics"]["area"].as_u64().unwrap();
+        for mode in ["compact", "regular"] {
+            order["floor"] = json!({"shared_tracks":mode,"resolved":true,"variant":0});
+            let constrained = generate(&order)?;
+            assert!(area(&result) < area(&constrained));
+        }
+        Ok(())
     }
 
     #[test]

@@ -112,6 +112,29 @@ fn install<R>(plan: &Plan, lean: bool, f: impl FnOnce() -> Answer<R>) -> Answer<
     scoped(active, f)
 }
 
+/// Supply from a boundary loader retains its configured stack height.
+/// Inside a row whose discharge arms never stack, pickup service and lane
+/// capacity must both be evaluated with single-layer items.
+pub(crate) fn single_layer_outputs<R>(plan: &Plan, f: impl FnOnce() -> R) -> R {
+    let local = Side {
+        tier: plan.belts.allowed.primary().key,
+        stacked: false,
+        max_layers: plan.belts.input.max_layers,
+    };
+    let outlet = Side {
+        stacked: false,
+        ..plan.belts.output
+    };
+    let mut interfaces = Map::new();
+    for k in plan.inputs_s.keys() {
+        interfaces.insert(k.clone(), plan.belts.input);
+    }
+    for k in plan.outputs_s.keys() {
+        interfaces.insert(k.clone(), outlet);
+    }
+    scoped(Supply { tiers: plan.belts.allowed, local, interfaces }, f)
+}
+
 pub(crate) fn with_tiers<R>(tiers:Tiers,f:impl FnOnce()->R)->R{
     scoped(Supply{tiers,..Supply::default()},f)
 }
@@ -159,6 +182,30 @@ pub(crate) fn speed(arm: &str, mode: &str) -> f64 {
 mod tests {
     use super::*;
     use crate::plan::{for_layout, Job};
+
+    #[test]
+    fn shared_discharge_does_not_limit_inbound_stacks_or_other_families() -> Answer<()> {
+        let job = Job::parse(
+            r#"{"raw":["iron-plate","copper-plate"],"per_min":{"electronic-circuit":60},
+            "belts":{"input":{"tier":"fast","stacked":true},"output":{"tier":"express","stacked":true}}}"#,
+        )?;
+        let plan = for_layout(&job)?;
+        job.inserters.scope(|| {
+            supply(&plan, || {
+                assert!(stacked("electronic-circuit"));
+                single_layer_outputs(&plan, || {
+                    assert_eq!(belt("iron-plate"), plan.belts.input);
+                    assert!(stacked("copper-plate"));
+                    assert!(!stacked("copper-cable"));
+                    assert!(!stacked("electronic-circuit"));
+                    assert_eq!(belt("electronic-circuit").tier, plan.belts.output.tier);
+                });
+                assert!(stacked("electronic-circuit"));
+                assert!(stacked("copper-cable"));
+                Ok(())
+            })
+        })
+    }
 
     #[test]
     fn single_layer_intermediates_keep_the_boundary_contract() -> Answer<()> {

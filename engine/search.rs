@@ -268,8 +268,21 @@ fn build_variants(
             None => first,
         };
     }
+    if let Some(mode) = job.floor.get("shared_tracks") {
+        let index = variant(job, trial)?;
+        let mut base = job.clone();
+        base.floor.remove("shared_tracks");
+        let mut core = crate::inserters::dispatch(&base, plan, || {
+            crate::solver::assembly::tracks::candidate(&base, plan, index, mode == "compact")
+                .ok_or_else(|| "共带方案没有可接通的排布".into())
+        })?;
+        core.replay = replay_settings(job, plan, index, false)?;
+        return finalize(job, plan, core);
+    }
     let mut frontier = None;
-    if crate::solver::assembly::tracks::enabled(job, plan) {
+    if (job.first_route.is_some() || data().heating.contains(&plan.surface))
+        && crate::solver::assembly::tracks::enabled(job, plan)
+    {
         let index = variant(job, trial)?;
         for folded in [true, false] {
             let Some(core) = crate::inserters::dispatch(job, plan, || {

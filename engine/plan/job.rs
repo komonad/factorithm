@@ -80,6 +80,7 @@ const DESIGN: &[&str] = &[
 ];
 const FLOOR: &[&str] = &[
     "resolved",
+    "shared_tracks",
     "perimeter_taps",
     "assignment",
     "recovery_supply",
@@ -1408,6 +1409,15 @@ impl Job {
             !v.is_boolean() || (v == true && !self.floor.contains_key("variant"))
         }) {
             return Err("floor.resolved 需要布尔值，启用时须提供 floor.variant".into());
+        }
+        if let Some(mode) = self.floor.get("shared_tracks") {
+            if !matches!(mode.as_str(), Some("compact" | "regular"))
+                || self.floor.keys().any(|k| {
+                    !matches!(k.as_str(), "resolved" | "variant" | "shared_tracks")
+                })
+            {
+                return Err("floor.shared_tracks 取 compact 或 regular，可配合 variant 回放".into());
+            }
         }
         if let Some(taps) = self.floor.get("perimeter_taps") {
             if !taps.as_array().is_some_and(|v| v.len() == 2)

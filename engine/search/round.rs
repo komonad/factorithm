@@ -899,6 +899,23 @@ pub(super) fn evaluate(
         }
     }
     timer.record("direct_cells");
+    // Keep each row layout available to the refinements that depend on
+    // its assignment, even if a shared track has a smaller initial area.
+    if job.first_route.is_none()
+        && job.floor.is_empty()
+        && job.design.is_empty()
+        && !crate::catalog::data().heating.contains(&plan.surface)
+        && crate::solver::assembly::tracks::enabled(job, plan)
+    {
+        for mode in ["compact", "regular"] {
+            let mut cfg = job.clone();
+            cfg.floor.insert("shared_tracks".into(), serde_json::json!(mode));
+            if let Ok(candidate) = attempt(&cfg, plan, trial / plans.len()) {
+                submit_or_finish!(validate(candidate));
+            }
+        }
+    }
+    timer.record("shared_tracks");
     let (result, peers, cached) = batch.finish();
     (
         Outcome {
