@@ -391,7 +391,8 @@
                 <div id="heat-network-field" hidden>
                   <label for="heat_network">热网</label>
                   <select class="field" id="heat_network">
-                    <option value="">自动</option>
+                    <option value="">自动（优先闭合热管外框）</option>
+                    <option value="perimeter">闭合热管外框，地下进出料</option>
                     <option value="connected">全部连通</option>
                     <option value="stackable">全部连通，上下对接</option>
                   </select>
@@ -1224,7 +1225,7 @@
         </p>
         <p>
           一轮是一次布局尝试，可能失败，也可能得到重复的布局。增加轮数不能保证得到更小的工厂。
-          如果不同布局数和最佳结果长时间不变，可以暂停搜索，检查设备选择、外供原料或尺寸限制。
+          “排布 / 蓝图”分别统计不同的生产设备排布和完整蓝图。仅改变走线、电网或整厂位置时，生产排布数保持不变。
         </p>
         <p>
           点击“优化目标”旁的“自定义”或“编辑”，可添加指标、调整优先级和允许偏差。上方的指标先筛选候选，下方的指标在保留的候选中继续比较。

@@ -52,6 +52,10 @@ pub(crate) fn faces(e: &Entity, d: u8) -> bool {
     matches!(e.name.as_str(), "pipe" | FLUID) || (e.name == END && e.d == d)
 }
 
+pub(crate) fn connections(b: &Board) -> Answer<BTreeMap<P, Vec<P>>> {
+    Graph::read(b).map(|g| g.edges)
+}
+
 struct Graph {
     edges: BTreeMap<P, Vec<P>>,
     bridges: Points,

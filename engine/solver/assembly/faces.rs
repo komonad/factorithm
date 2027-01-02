@@ -87,7 +87,7 @@ impl<'a> Domain<'a> {
         }
     }
 
-    fn choices(&self, cargo: &[Cargo],stats:&mut Stats) -> Vec<Contact> {
+    pub(super) fn choices(&self, cargo: &[Cargo],stats:&mut Stats) -> Vec<Contact> {
         let mut result = vec![];
         for &hand in self.hands {
             if cargo.iter().any(|c|!c.feed && c.rate>inserters::discharge_lane(hand.name,&c.item)+EPS) {

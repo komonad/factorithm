@@ -41,6 +41,9 @@ pub(super) struct Frame {
     pub offset: i32,
     pub outer_header: i32,
     pub inner_header: i32,
+    pub header_shift: [i32; 2],
+    pub feed_edge: [Option<i32>; 2],
+    pub outlet_space: i32,
     pub separator: i32,
     pub first: i32,
     pub last: i32,
@@ -113,6 +116,9 @@ impl Frame {
             offset,
             outer_header: 9,
             inner_header: 9,
+            header_shift: [0; 2],
+            feed_edge: [None; 2],
+            outlet_space: 0,
             separator,
             first,
             last,
@@ -196,7 +202,7 @@ impl Frame {
         P(x, self.mid + s * y)
     }
     pub fn size(&self) -> P {
-        P(self.last + 8, 2 * self.mid + 1)
+        P(self.last + 8 + self.outlet_space, 2 * self.mid + 1)
     }
 }
 
@@ -272,12 +278,23 @@ pub(super) fn aligned(
                 x
             };
             hand(b, P(arm, y + 3 * s), inside, item, true, false)?;
-            hand(b, P(x, y - 3 * s), inside, a, false, true)?;
-            hand(b, P(x + 1, y - 3 * s), inside, raw, false, true)?;
+            let shared = f.feed_edge[usize::from(bank == Bank::Outer)].filter(|_|paired);
+            if let Some(offset) = shared {
+                let pickup = P(x + if j%2==1 {-offset} else {offset}, y - 3 * s);
+                hand(b,pickup,inside,a,false,false)?;
+                b.tag(pickup,raw);
+            } else {
+                hand(b, P(x, y - 3 * s), inside, a, false, true)?;
+                hand(b, P(x + 1, y - 3 * s), inside, raw, false, true)?;
+            }
             for sign in [-1, 1] {
                 let line = y + 4 * sign;
                 if paired && sign == s {
                     paired::discharge(b, f, P(x, line), j, s)?;
+                    continue;
+                }
+                if let Some(offset) = shared {
+                    paired::intake(b, f, P(x, line), j, offset)?;
                     continue;
                 }
                 if f.buffered && j == f.count && sign == s {
@@ -316,7 +333,7 @@ pub(super) fn aligned(
         returns.push(f.last + 3);
     }
     if paired {
-        paired::return_line(b, f, &returns, y, -s, c.back)?;
+        paired::return_line(b,f,&returns,y,-s,c.back,bank)?;
         if bank == Bank::Inner {
             paired::common(b, f, &supply, y, s, c.flow)?;
         }

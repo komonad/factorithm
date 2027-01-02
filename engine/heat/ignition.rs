@@ -196,7 +196,7 @@ impl Delivery {
             .get(&before)
             .filter(|&&id| {
                 let e = &b.entities[id];
-                before.0 > first_pick.0 && e.name == TURBO && e.d == E
+                before.0 > first_pick.0 && e.name.ends_with("transport-belt") && e.d == E
             })
             .ok_or("接力塔与主燃料投放点之间缺少地面带")?;
         let (_, arm) = donors
@@ -220,8 +220,7 @@ impl Delivery {
             .map(|n| self.last.step(E, n))
             .take_while(|&p| p.distance(start) <= WIRE_REACH)
             .filter_map(|p| b.occ.get(&p).copied())
-            .filter(|&i| b.entities[i].name == TURBO && b.entities[i].d == E)
-            .take(3)
+            .filter(|&i| b.entities[i].name.ends_with("transport-belt") && b.entities[i].d == E)
             .collect::<Vec<_>>();
         if readers.is_empty() {
             return Err("主燃料线上缺少可读余量的地面带".into());
@@ -235,7 +234,7 @@ impl Delivery {
 pub(crate) fn reserve_reader(b: &mut Board, at: P) -> Answer<()> {
     let id = *b.occ.get(&at).ok_or("主燃料线上缺少读数点")?;
     let e = &mut b.entities[id];
-    if e.name != TURBO || e.d != E {
+    if !e.name.ends_with("transport-belt") || e.d != E {
         return Err("燃料读数需要同向的地面传送带".into());
     }
     e.attrs["control_behavior"] = hold();
@@ -259,7 +258,7 @@ pub(super) fn export_gates(b: &Board) -> Vec<Pin> {
     let condition = export_condition();
     b.entities
         .iter()
-        .filter(|e| e.name == TURBO && e.attrs["control_behavior"] == condition)
+        .filter(|e| e.name.ends_with("transport-belt") && e.attrs["control_behavior"] == condition)
         .map(|e| Pin::new(e.pos, e.d))
         .collect()
 }
@@ -268,7 +267,7 @@ pub(super) fn monitor(b: &mut Board) -> Answer<()> {
     for gate in export_gates(b) {
         let feed = Delivery::locate(b, gate.p.1)?;
         let mut prev = feed.arm;
-        for reader in feed.readers(b)? {
+        for reader in feed.readers(b)?.into_iter().take(3) {
             b.entities[reader].attrs["control_behavior"] = hold();
             b.wire(prev, reader, 2);
             prev = reader;
@@ -287,7 +286,17 @@ pub(super) fn inspect(b: &Board) -> Answer<Vec<Pin>> {
             return Err("燃料接力闸门位置与生产行不符".into());
         }
         let mut ids = vec![feed.gate, feed.arm];
-        ids.extend(feed.readers(b)?);
+        // Opening a redundant crossing can expose new ground belts between
+        // existing sensors. Sensor identity comes from the hold controls.
+        let controls = hold();
+        ids.extend(
+            feed.readers(b)?
+                .into_iter()
+                .filter(|&i| b.entities[i].attrs["control_behavior"] == controls),
+        );
+        if !(3..=5).contains(&ids.len()) {
+            return Err("燃料接力回路缺少有效读数点".into());
+        }
         let number = |i: usize| {
             b.entities[i].attrs["entity_number"]
                 .as_u64()

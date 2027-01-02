@@ -210,7 +210,7 @@ local function commission(i,spec)
       if q~=expected then fail(c,"quality "..detail(c,e).." "..q) end
       c.equipment[q]=(c.equipment[q] or 0)+1
       c.counts[e.name]=(c.counts[e.name] or 0)+1
-      if spec.clean_edges then
+      if spec.clean_edges and not (spec.heat_border and e.name=="heat-pipe") then
         local half=e.prototype.tile_width/2
         if e.direction==4 or e.direction==12 then half=e.prototype.tile_height/2 end
         local x=e.position.x-c.dx

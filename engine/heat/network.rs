@@ -16,6 +16,12 @@ pub(super) struct Network {
 
 impl Network {
     pub fn trace(b: &Board) -> Answer<Self> {
+        Self::components(b, false)
+    }
+
+    // While joining a perimeter, a run between ports can still lack a
+    // source. Retain it as an independent component for the bridge search.
+    fn components(b: &Board, pending: bool) -> Answer<Self> {
         let t = &data().thermal;
         let mut pipes = BTreeSet::new();
         let mut towers = BTreeMap::new();
@@ -70,13 +76,13 @@ impl Network {
                 }
             }
         }
-        if distance.len() != towers.len() + pipes.len() {
+        if !pending && distance.len() != towers.len() + pipes.len() {
             return Err("存在无法从任一供热塔抵达的热管".into());
         }
 
         let mut groups = BTreeMap::new();
         let mut counts = Vec::new();
-        for &p in towers.keys() {
+        for &p in towers.keys().chain(pipes.iter().filter(|_| pending)) {
             if groups.contains_key(&p) {
                 continue;
             }
@@ -112,6 +118,7 @@ impl Network {
         options: &Crossings,
         blocked: &BTreeSet<P>,
         goal: Goal,
+        flexible: Option<&Board>,
     ) -> Option<BTreeSet<P>> {
         let (lo, hi) = b.bounds();
         let mut from = BTreeMap::new();
@@ -121,7 +128,7 @@ impl Network {
                 group,
                 pipes: 0,
                 cuts: 0,
-                distance: self.distance[&p],
+                distance: self.distance.get(&p).copied().unwrap_or_default(),
                 prev: p,
             };
             wave.push(start.event(p));
@@ -161,14 +168,28 @@ impl Network {
                     return;
                 }
                 let occupied = b.get(q).is_some();
-                if occupied && !options.allows(q) {
+                let displace = occupied && !options.allows(q);
+                if displace
+                    && !flexible.is_some_and(|base| {
+                        base.get(q).is_none()
+                            && b.get(q).is_some_and(|e| {
+                                matches!(e.name.as_str(), "pipe" | "pipe-to-ground")
+                            })
+                    })
+                {
                     return;
                 }
                 // All incoming edges to a tile have the same cost.
                 let next = Visit {
                     prev: p,
                     group: visit.group,
-                    pipes: cost + 1,
+                    pipes: cost
+                        + 1
+                        + if displace {
+                            (hi - lo).area() as usize
+                        } else {
+                            0
+                        },
                     cuts: visit.cuts + usize::from(occupied),
                     distance: visit.distance + 1,
                 };
@@ -198,8 +219,8 @@ impl Network {
 
     fn extend(&self, b: &mut Board, goal: Goal) -> Answer<bool> {
         let options = Crossings::new(b, &BTreeSet::new());
-        let mut blocked = BTreeSet::new();
-        while let Some(path) = self.path(b, &options, &blocked, goal) {
+        let mut blocked = super::terminals(b, &[]);
+        while let Some(path) = self.path(b, &options, &blocked, goal, None) {
             let conflicts = options.conflicts(&path);
             if conflicts.is_empty() {
                 super::install(b, &path, &options)?;
@@ -256,7 +277,8 @@ enum Goal {
 // The fuel circuit can release its initial isolation once all burners
 // hold a startup charge. Signal readers and pickups stay exposed.
 pub(super) fn join(b: &mut Board, mode: Option<&str>) -> Answer<()> {
-    let mut graph = Network::trace(b)?;
+    let pending = mode == Some("perimeter");
+    let mut graph = Network::components(b, pending)?;
     while graph.counts.len() > 1 {
         if !graph.extend(b, Goal::Join)? {
             if mode.is_some() {
@@ -264,7 +286,7 @@ pub(super) fn join(b: &mut Board, mode: Option<&str>) -> Answer<()> {
             }
             return Ok(());
         }
-        let next = Network::trace(b)?;
+        let next = Network::components(b, pending)?;
         if next.counts.len() >= graph.counts.len() {
             return Err("热管未接通相邻热网".into());
         }
@@ -276,13 +298,45 @@ pub(super) fn join(b: &mut Board, mode: Option<&str>) -> Answer<()> {
     Ok(())
 }
 
+/// A routing conflict between two disconnected heat components can be
+/// resolved by moving the surface mouths of a material route. Fixed pins
+/// and machine sockets are never negotiated away.
+pub(super) fn reopen(b: &Board, base: &Board, guard: &BTreeSet<P>) -> Option<BTreeSet<P>> {
+    let graph = Network::components(b, true).ok()?;
+    let options = Crossings::new(b, &BTreeSet::new());
+    let mut blocked = guard.clone();
+    while let Some(path) = graph.path(b, &options, &blocked, Goal::Join, Some(base)) {
+        let conflicts = options.conflicts(&path);
+        if conflicts.is_empty() {
+            let sites = path
+                .into_iter()
+                .filter(|&p| {
+                    b.get(p)
+                        .is_some_and(|e| matches!(e.name.as_str(), "pipe" | "pipe-to-ground"))
+                })
+                .collect::<BTreeSet<_>>();
+            return (!sites.is_empty()).then_some(sites);
+        }
+        blocked.extend(conflicts);
+    }
+    None
+}
+
 pub(crate) fn columns(b: &Board) -> Vec<i32> {
     let (lo, hi) = b.bounds();
     (lo.0 + 1..hi.0 - 1)
         .filter(|&x| {
-            [lo.1, hi.1 - 1]
+            [(lo.1, crate::board::N), (hi.1 - 1, crate::board::S)]
                 .into_iter()
-                .all(|y| b.get(P(x, y)).is_some_and(|e| e.name == HEAT))
+                .all(|(y, d)| {
+                    let p = P(x, y);
+                    b.get(p).is_some_and(|e| {
+                        e.name == HEAT
+                            || e.name == TOWER
+                                && heating_sockets()
+                                    .any(|(i, j, dir)| dir == d && e.pos + P(i, j) == p.step(d, 1))
+                    })
+                })
         })
         .map(|x| x - lo.0)
         .collect()

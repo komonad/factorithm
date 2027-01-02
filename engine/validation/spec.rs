@@ -504,7 +504,11 @@ impl Spec {
             }
             *equipment.entry(grade.into()).or_default() += 1;
             *counts.entry(e.name.clone()).or_default() += 1;
-            if e.name == TOWER && db.heating.iter().any(|k| k == site) {
+            if (e.name == TOWER
+                || e.name == "burner-inserter"
+                    && b.get(e.pos.step(e.d, -1)).is_some_and(|v| v.name == TOWER))
+                && db.heating.iter().any(|k| k == site)
+            {
                 continue;
             }
             let (mut prod, mut speed) = (0, 0);
@@ -582,6 +586,7 @@ impl Spec {
             "id":id,"surface":site,"properties":properties,"text":encoded,"width":size.0,"height":size.1,
             "left":lo.0,"top":lo.1,"min_x":min_x,"min_y":min_y,"entities":b.entities.len(),
             "modules":modules,"quality":quality,"loadouts":loadouts,"power":power,"clean_edges":true,
+            "heat_border":!heat.is_null() && crate::heat::perimeter::connected(&b),
             "sinks":outlets(layout,&b,&active)?,"heating":heat,"lightning":lightning(&b,site)?,
             "bonuses":db.bonus,"catalyst_limits":limits,"hidden_products":hidden,"regulators":[]
         });

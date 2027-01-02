@@ -10,7 +10,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[path = "heat/battery.rs"]
 mod battery;
+mod bootstrap;
 mod boundary;
+mod charge;
+pub(crate) mod coupling;
+mod relay;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use boundary::buried_supply;
 pub(crate) use boundary::{bank_access, extend_ports, ignition as ignition_load};
 #[path = "heat/compact.rs"]
 mod compact;
@@ -18,10 +24,12 @@ mod compact;
 mod crossings;
 #[path = "heat/forest.rs"]
 mod forest;
+pub(crate) use forest::Access;
 #[path = "heat/ignition.rs"]
 pub(crate) mod ignition;
 #[path = "heat/network.rs"]
 mod network;
+pub(crate) mod perimeter;
 
 #[path = "heat/prime.rs"]
 mod prime;
@@ -42,7 +50,10 @@ use tree::Grid;
 pub(crate) fn connect(b: &mut Board, job: &Job) -> Answer<()> {
     network::join(
         b,
-        job.constraints.get("heat_network").and_then(Value::as_str),
+        job.constraints
+            .get("heat_network")
+            .and_then(Value::as_str)
+            .filter(|&mode| mode != "perimeter"),
     )
 }
 
@@ -105,14 +116,23 @@ pub fn reserve(b: &mut Board, size: P, plan: &Plan, trial: usize, job: &Job) -> 
     let start = ((size.1 - count * 3) * [2, 1, 3, 0, 4][trial % 5]) / 4 + 1;
     for n in 0..count {
         let p = P(3, start + n * 3);
-        let y = p.1
-            + if count == 1 {
-                0
-            } else if n == 0 {
+        // At a frame edge the central tile beside the tower is the
+        // thermal connection. The burner can take the next slot inward.
+        let on_edge = perimeter::preferred(job) && size.1 > 3;
+        let offset = if count > 1 {
+            if n == 0 {
                 1
             } else {
                 -1
-            };
+            }
+        } else if on_edge && p.1 == 1 {
+            1
+        } else if on_edge && p.1 == size.1 - 2 {
+            -1
+        } else {
+            0
+        };
+        let y = p.1 + offset;
         add_tower(b, p, y, k)?;
     }
     // Thermal routing treats the first bank as the dedicated fuel supply.
@@ -126,13 +146,13 @@ pub fn reserve(b: &mut Board, size: P, plan: &Plan, trial: usize, job: &Job) -> 
 fn paired(b: &Board, size: P, offset: i32) -> Option<Board> {
     let p = b.entities.iter().find(|e| e.name == TOWER)?.pos;
     let q = p + P(0, 3 * offset);
-    let fuel = &b.ports.first()?.1;
+    let (first, fuel, _) = b.ports.first()?;
     if !square(q, 3).all(|u| u.inside(size) && !b.occ.contains_key(&u)) {
         return None;
     }
     let mut next = b.clone();
     for x in 0..=1 {
-        let old = P(x, p.1);
+        let old = P(x, first.1);
         let moved = P(x, p.1 + offset);
         let i = next.occ.remove(&old)?;
         if next.occ.insert(moved, i).is_some() {
@@ -140,7 +160,7 @@ fn paired(b: &Board, size: P, offset: i32) -> Option<Board> {
         }
         next.entities[i].pos = moved;
     }
-    next.ports[0].0 .1 += offset;
+    next.ports[0].0 .1 = p.1 + offset;
     add_tower(&mut next, q, p.1 + 2 * offset, fuel).ok()?;
     Some(next)
 }
@@ -276,7 +296,19 @@ pub(crate) fn negotiate(
     trial: usize,
     compact_tree: bool,
 ) -> Answer<usize> {
-    route_contacts(b, size, links, job, trial, compact_tree, compact_tree)
+    route_contacts(
+        b,
+        size,
+        links,
+        job,
+        trial,
+        if compact_tree {
+            Routing::Compact
+        } else {
+            Routing::Standard
+        },
+        &mut crate::fabric::Conflict::default(),
+    )
 }
 
 /// Fixed return headers leave few lateral escapes. Keep the solid feeds
@@ -288,7 +320,31 @@ pub(crate) fn negotiate_headers(
     job: &Job,
     trial: usize,
 ) -> Answer<usize> {
-    route_contacts(b, size, links, job, trial, false, true)
+    header_report(
+        b,
+        size,
+        links,
+        job,
+        trial,
+        &mut crate::fabric::Conflict::default(),
+    )
+}
+
+pub(crate) fn header_report(
+    b: &mut Board,
+    size: P,
+    links: &[Link],
+    job: &Job,
+    trial: usize,
+    failure: &mut crate::fabric::Conflict,
+) -> Answer<usize> {
+    route_contacts(b, size, links, job, trial, Routing::Headers, failure)
+}
+
+enum Routing {
+    Standard,
+    Compact,
+    Headers,
 }
 
 fn route_contacts(
@@ -297,11 +353,16 @@ fn route_contacts(
     links: &[Link],
     job: &Job,
     trial: usize,
-    compact_tree: bool,
-    refit: bool,
+    mode: Routing,
+    failure: &mut crate::fabric::Conflict,
 ) -> Answer<usize> {
+    let compact_tree = matches!(mode, Routing::Compact);
+    let refit = !matches!(mode, Routing::Standard);
     let mut offset = 0u32;
     'restart: loop {
+        if offset > 0 {
+            crate::progress::step("重选热管与物料交叉点", offset as usize, 3);
+        }
         let mut base = b.clone();
         let guard = terminals(&base, links);
         if compact_tree && trial % 3 == 1 {
@@ -334,7 +395,15 @@ fn route_contacts(
                 .seed
                 .wrapping_add((trial + pass) as u32)
                 .wrapping_add(offset);
-            match crate::fabric::priced(&mut next, size, links, seed, &prices, job.first_route.is_some()) {
+            match crate::fabric::priced_report(
+                &mut next,
+                size,
+                links,
+                seed,
+                &prices,
+                job.first_route.is_some() && (!refit || base.heat_clearance.is_empty()),
+                failure,
+            ) {
                 Ok(n) => rounds += n,
                 Err(_) if pass > 0 && offset < 3 => {
                     // Heat reservations depend on the previous material paths.
@@ -342,7 +411,12 @@ fn route_contacts(
                     offset += 1;
                     continue 'restart;
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    if pass > 0 {
+                        *failure = crate::fabric::Conflict::Unknown;
+                    }
+                    return Err(e);
+                }
             }
             crossings::open(&mut next)?;
             if compact_tree {
@@ -383,7 +457,15 @@ fn route_contacts(
             if ready {
                 next.open_spans()?;
                 compact_belts(&mut next)?;
-                if compact_tree {
+                if perimeter::covered(&base) {
+                    if let Err(reason) = network::join(&mut next, Some("perimeter")) {
+                        let Some(pads) = network::reopen(&next, &base, &guard) else {
+                            return Err(reason);
+                        };
+                        base.reserved.extend(pads);
+                        continue;
+                    }
+                } else if compact_tree {
                     if distributed {
                         forest::refine(&mut next, b, size)?;
                     } else {
@@ -475,13 +557,18 @@ pub fn finish(b: &mut Board) -> Answer<Value> {
         e.attrs["control_behavior"] = json!({"circuit_enabled":true,"circuit_condition":{
             "first_signal":{"type":"virtual","name":"signal-T"},"comparator":"<","constant":c}});
     }
-    let (_, k, _) = b.ports.first().filter(|(_, k, out)| !out && t.fuels.contains_key(k))
+    let (_, k, _) = b
+        .ports
+        .first()
+        .filter(|(_, k, out)| !out && t.fuels.contains_key(k))
         .ok_or("供热网络缺少独立燃料入口")?;
-    Ok(
-        json!({"networks":network::Network::trace(b)?.counts.len(),"edge_columns":network::columns(b),
+    let mut record = json!({"networks":network::Network::trace(b)?.counts.len(),"edge_columns":network::columns(b),
             "watts":demand,"capacity_watts":tower_watts()*n as f64,"sources":n,"pipes":steps.len(),"setpoint_c":c,"longest_path":longest,
-        "estimated_startup_s":estimate,"fuel":k,"fuel_per_s":demand/t.fuels[k]/t.effectivity}),
-    )
+        "estimated_startup_s":estimate,"fuel":k,"fuel_per_s":demand/t.fuels[k]/t.effectivity});
+    if coupling::outline(b).is_some() {
+        boundary::prime(b, &mut record)?;
+    }
+    Ok(record)
 }
 
 #[cfg(test)]

@@ -67,10 +67,22 @@ pub(super) fn penalty(job: &Job, metrics: &Value) -> (f64, f64) {
     if !job.best_effort {
         return (0., 0.);
     }
+    deviation(job, metrics)
+}
+
+fn deviation(job: &Job, metrics: &Value) -> (f64, f64) {
     misses(job, metrics).fold((0., 0.), |(worst, total), (_, cap, _, delta)| {
         let d = delta / if cap > 0. { cap } else { 1. };
         (worst.max(d), total + d)
     })
+}
+
+/// Compare preliminary envelopes before paying for a full routing pass.
+pub(crate) fn span_rank(job: &Job, size: crate::board::P) -> (f64, f64, i32) {
+    let metrics = json!({"depth":size.0,"width":size.0,"height":size.1,
+        "interface_width":size.1,"area":size.area()});
+    let (worst, total) = deviation(job, &metrics);
+    (worst, total, size.area())
 }
 
 pub(super) fn violations(job: &Job, metrics: &Value) -> Vec<Value> {

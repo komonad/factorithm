@@ -1862,6 +1862,7 @@ fn trace_grid(request: &Request, through: bool, isolate: bool,mut observe:Option
     let mut conflicts = Vec::new();
     let mut random = seed as u64 + 1664525;
     let mut misses = HashSet::new();
+    crate::progress::phase(crate::progress::Phase::Route, "连接管带");
     for round in 0..rounds {
         crate::progress::step("布线协商", round + 1, rounds);
         // A near-complete negotiation can require both relaxations of

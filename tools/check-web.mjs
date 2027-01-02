@@ -2,14 +2,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, inflateSync } from "node:zlib";
 import { pipeFace } from "../web/tracks.js";
 import { recyclerDrop } from "../web/preview.js";
 
 const site = "dist/web/";
 const read = (path) => readFileSync(site + path, "utf8");
 const manifest = JSON.parse(read("version.json"));
-const producers = new Set(Object.keys(JSON.parse(readFileSync("resources/rules.json", "utf8")).machines));
+const rules = JSON.parse(readFileSync("resources/rules.json", "utf8"));
+const producers = new Set(Object.keys(rules.machines));
 const { devices } = JSON.parse(readFileSync("resources/nodes.json", "utf8"));
 const producingDevices = new Set([
   "mining-drill", "offshore-pump", "lab", "rocket-silo", "generator", "boiler",
@@ -77,6 +78,88 @@ const ice = visible.filter(({ config }) => config.surface === "aquilo");
 for (const [stage, item] of [["玄冥", "ice-platform"], ["玄冥", "cryogenic-science-pack"], ["传说", "cryogenic-science-pack"]]) {
   assert.ok(ice.some((entry) => entry.stage === stage && entry.result.outputs_s[item] > 0),
     `aquilo · ${stage} · ${item}`);
+}
+// Reconstruct thermal connectivity and the first material crossing
+// from the exchange string after test fixtures have been removed.
+for (const { id, result, config } of ice) {
+  const { metrics: m, ports, heating, construction_blueprint: code } = result;
+  if (config.constraints?.heat_network !== "perimeter" && !m.heat_perimeter) continue;
+  assert.equal(heating.networks, 1, id);
+  const { entities } = JSON.parse(inflateSync(Buffer.from(code.slice(1), "base64"))).blueprint;
+  const heat = entities.filter(e => ["heating-tower", "heat-pipe"].includes(e.name));
+  const bounds = new Map(), links = new Map();
+  const key = (x, y) => x + "," + y;
+  for (const e of heat) {
+    const { x, y } = e.position, r = e.name === "heat-pipe" ? 0 : 1;
+    for (let i = -r; i <= r; i++) {
+      for (let j = -r; j <= r; j++) {
+        const tile = key(x + i, y + j);
+        assert.ok(!bounds.has(tile), id + " · " + tile);
+        bounds.set(tile, e);
+      }
+    }
+    links.set(e, new Set());
+  }
+  assert.equal(bounds.size, m.thermal_tiles, id);
+  const sides = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+  function socket(e, x, y, dir) {
+    return e.name === "heat-pipe" || rules.thermal.ports.some(([dx, dy, d]) =>
+      d === dir * 4 && e.position.x + dx === x && e.position.y + dy === y);
+  }
+  for (const [tile, e] of bounds) {
+    const [x, y] = tile.split(",").map(Number);
+    sides.forEach(([dx, dy], dir) => {
+      const other = bounds.get(key(x + dx, y + dy));
+      if (other && other !== e && socket(e, x, y, dir) && socket(other, x + dx, y + dy, dir ^ 2)) {
+        links.get(e).add(other);
+      }
+    });
+  }
+  const reached = new Set([heat[0]]);
+  for (const node of reached) for (const next of links.get(node)) reached.add(next);
+  assert.equal(reached.size, heat.length, id);
+  const floor = [...bounds.keys()].map(p => p.split(",").map(Number));
+  const x = floor.map(p => p[0]), y = floor.map(p => p[1]);
+  const left = Math.min(...x), right = Math.max(...x), top = Math.min(...y), bottom = Math.max(...y);
+  assert.deepEqual([right - left + 1, bottom - top + 1], [m.heat_frame_width, m.heat_frame_height], id);
+  const edge = floor.filter(([i, j]) => i === left || i === right || j === top || j === bottom);
+  assert.equal(edge.length, 2 * (right - left + bottom - top), id);
+  const towers = edge.filter(([i, j]) => bounds.get(key(i, j)).name === "heating-tower").length;
+  const pipes = heat.filter(e => e.name === "heat-pipe");
+  assert.equal(m.perimeter_tower_tiles, towers, id);
+  assert.equal(m.perimeter_heat_pipes, edge.length - towers, id);
+  assert.equal(m.interior_heat_pipes, pipes.length - m.perimeter_heat_pipes, id);
+  for (const [i, j] of edge) {
+    const e = bounds.get(key(i, j));
+    if (e.name === "heat-pipe") continue;
+    for (const [dx, dy] of sides) {
+      const u = i + dx, v = j + dy;
+      if (u !== left && u !== right && v !== top && v !== bottom) continue;
+      const q = bounds.get(key(u, v));
+      if (!q || q === e) continue;
+      assert.ok(links.get(q).has(e) || [...links.get(q)].some(t =>
+        t.name === "heat-pipe" && links.get(t).has(e)), id + " · " + key(i, j));
+    }
+  }
+  const outside = entities.filter(e => e.position.x < left || e.position.x > right);
+  assert.equal(outside.length, ports.length, id);
+  for (const port of ports) {
+    const input = port.role === "input", dx = input ? 1 : -1;
+    const at = (input ? left : right) - dx;
+    const mouth = outside.find(e => e.position.x === at && e.position.y === port.y);
+    assert.ok(mouth, id + " · " + port.item);
+    const fluid = mouth.name === "pipe-to-ground";
+    const tier = mouth.name.replace(/-?underground-belt$/, "") || "basic";
+    const reach = fluid ? rules.pipe_reach : rules.belts[tier].reach;
+    assert.equal(mouth.direction, fluid && input ? 12 : 4, id);
+    if (!fluid) assert.equal(mouth.type, port.role, id);
+    const distance = e => (e.position.x - at) * dx;
+    const [peer] = entities.filter(e => e.name === mouth.name && e.position.y === port.y
+      && distance(e) > 0 && [4, 12].includes(e.direction)).sort((a, b) => distance(a) - distance(b));
+    assert.ok(peer && distance(peer) >= 2 && distance(peer) <= reach, id + " · " + port.item);
+    assert.equal(peer.direction, fluid && !input ? 12 : 4, id);
+    if (!fluid) assert.equal(peer.type, input ? "output" : "input", id);
+  }
 }
 const builds = new Set();
 for (const { id, result } of visible) {

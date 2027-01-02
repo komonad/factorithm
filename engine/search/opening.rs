@@ -213,22 +213,51 @@ pub(super) fn solve(job: &Job, plan: &Plan, round: usize) -> Option<Candidate> {
         let index = outlet_order(&local, plan, index);
         match route(&local, job, plan, index) {
             Ok(v) if !selection::supply_deficit(&v.metrics) => {
+                if !selection::heat_ready(&v.metrics) {
+                    near = preferred(job, near.into_iter().chain([v]).collect());
+                    continue;
+                }
                 let mut options = near.into_iter().collect::<Vec<_>>();
                 if let Some(peer) = crate::heat::self_fueled::startup_alternative(&v, plan, index) {
                     crate::progress::stage("比较启动库存和供热路径");
                     if let Ok(other) = route(&local, job, plan, peer) {
-                        let warmup = |c: &Candidate| c.heating["estimated_startup_s"].as_u64();
-                        if !selection::supply_deficit(&other.metrics)
-                            && warmup(&other)
-                                .zip(warmup(&v))
-                                .is_some_and(|(new, old)| new <= old)
-                        {
+                        if !selection::supply_deficit(&other.metrics) {
+                            let area = |c: &Candidate| c.metrics["area"].as_u64();
+                            let time = |c: &Candidate| crate::heat::self_fueled::warmup(&c.metrics);
+                            // Give a distinctly slower, denser family another
+                            // placement at its own feeder density.
+                            let slower = |a: &Candidate, b: &Candidate| {
+                                area(a).zip(area(b)).is_some_and(|(x, y)| x < y)
+                                    && time(a).zip(time(b)).is_some_and(|((x, _), (_, y))| x > y)
+                            };
+                            let parent = if slower(&v, &other) {
+                                Some(index)
+                            } else if slower(&other, &v) {
+                                Some(peer)
+                            } else {
+                                None
+                            };
+                            if let Some(n) =
+                                parent.and_then(crate::heat::self_fueled::next_feed_layout)
+                            {
+                                crate::progress::stage("比较同等供热能力下的占地");
+                                if let Ok(next) = route(&local, job, plan, n) {
+                                    if !selection::supply_deficit(&next.metrics) {
+                                        options.push(next);
+                                    }
+                                }
+                            }
                             options.push(other);
                         }
                     }
                 }
                 options.push(v);
-                return preferred(job, options);
+                let best = preferred(job, options)?;
+                if crate::heat::self_fueled::exceeds_warmup(job, &best.metrics) {
+                    near = Some(best);
+                    continue;
+                }
+                return Some(best);
             }
             Err(e) => crate::progress::stage(&e),
             _ => {}
@@ -503,12 +532,26 @@ mod tests {
             crate::heat::self_fueled::distributed(&job, 1),
             crate::heat::self_fueled::distributed(&job, other)
         );
-        let selected = solve(&job, &plan, 0).unwrap();
+        let start = |v: &Candidate| v.heating["estimated_startup_s"].as_u64().unwrap();
+        let area = |v: &Candidate| v.metrics["area"].as_u64().unwrap();
+        let compact = solve(&job, &plan, 0).unwrap();
+        assert!(selection::heat_ready(&compact.metrics));
+        assert!(start(&compact) <= job.warmup.as_u64().unwrap());
+        assert!(area(&compact) <= area(&initial));
+
+        let peer = route(&cfg, &job, &plan, other).unwrap();
+        assert!(selection::heat_ready(&peer.metrics));
+        assert!(start(&peer) < start(&compact));
+        assert!(area(&compact) < area(&peer));
+        assert!(peer.metrics["grid_charge_s"].as_u64().unwrap() > start(&compact));
         assert!(
-            selected.heating["estimated_startup_s"].as_f64().unwrap()
-                < initial.heating["estimated_startup_s"].as_f64().unwrap()
+            compact.metrics["fuel_power_watts"].as_f64().unwrap()
+                < compact.heating["capacity_watts"].as_f64().unwrap()
         );
-        assert!(selected.metrics["area"].as_u64() < initial.metrics["area"].as_u64());
+        let mut early = job.clone();
+        early.warmup = json!(start(&compact) - 1);
+        let retained = solve(&early, &plan, 0).unwrap();
+        assert_eq!(area(&retained), area(&compact));
         initial.heating["seed"] = json!(10000);
         assert!(crate::heat::self_fueled::startup_alternative(&initial, &plan, 1).is_none());
     }

@@ -74,6 +74,7 @@
       "stacked": false
     }
   },
+  "constraints": {"heat_network": "perimeter"},
   "buildings": {
     "ammoniacal-solution-separation": "chemical-plant",
     "solid-fuel-from-ammonia": "chemical-plant",

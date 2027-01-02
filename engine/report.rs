@@ -96,6 +96,9 @@ pub fn metrics(b: &Board) -> Value {
 
 pub(crate) fn estimate(b: &Board, job: &Job, plan: &Plan, heating: &Value) -> Value {
     let mut m = body(b, &job.build_prices, plan.surface == "space-platform");
+    if let Some(seconds) = heating["estimated_startup_s"].as_u64() {
+        m["estimated_startup_s"] = json!(seconds);
+    }
     proximity::flows(b, plan, &mut m);
     m["balanced_terms"]=json!(proximity::terms(&m));
     let inputs = description::inputs(plan, heating);
@@ -381,6 +384,12 @@ impl Candidate {
         self.check_with(job, plan, false)
     }
 
+    /// Physical feasibility before service connections and adapters have
+    /// determined the final footprint. Soft bounds are ranked after routing.
+    pub(crate) fn check_placement(&self, job: &Job, plan: &Plan) -> Answer<()> {
+        self.check_with(job, plan, job.best_effort)
+    }
+
     /// An alternating-axis contraction can require more than one move
     /// to enter the target rectangle. Retain the physical checks between
     /// moves, and never leave a region that is already feasible.
@@ -394,11 +403,28 @@ impl Candidate {
 
     /// Admission applies the requested feasibility policy to the final layout.
     pub fn admit(&self, job: &Job, plan: &Plan) -> Answer<()> {
+        if job
+            .constraints
+            .get("heat_network")
+            .is_some_and(|v| v == "perimeter")
+            && data().heating.contains(&plan.surface)
+            && (self.heating["networks"] != 1 || crate::heat::coupling::outline(&self.b).is_none())
+        {
+            return Err("工厂需有连续闭合的热管外框".into());
+        }
+        if job.connected() && plan.surface != "space-platform" {
+            if self.metrics["construction_missing"] != 0 {
+                return Err(format!("建造范围有 {} 格未覆盖", self.metrics["construction_missing"]));
+            }
+            if self.metrics["robot_networks"] != 1 {
+                return Err("机器人平台没有接入同一网络".into());
+            }
+        }
         self.b.check_belt_spans()?;
         if crate::contacts::warehouse::rail_phase(&self.b)? != crate::board::P::default() {
             return Err("直轨需要落在建造网格上".into());
         }
-        self.check_with(job, plan, job.best_effort)
+        self.check_placement(job, plan)
     }
 
     fn check_with(&self, job: &Job, plan: &Plan, soft: bool) -> Answer<()> {
@@ -445,7 +471,7 @@ impl Candidate {
         for (key, val) in &job.constraints {
             if key == "heat_network" {
                 if !self.heating.is_null() {
-                    if self.heating["networks"] != 1 {
+                    if val != "perimeter" && self.heating["networks"] != 1 {
                         return Err("供热塔没有全部接通".into());
                     }
                     if val == "stackable"

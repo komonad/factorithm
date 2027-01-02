@@ -12,6 +12,8 @@ mod strips;
 mod inlet;
 pub(crate) use strips::compress;
 mod model;
+mod services;
+pub(crate) use services::embed;
 mod profile;
 mod rebuild;
 mod repeat;

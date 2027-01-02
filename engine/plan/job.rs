@@ -1477,7 +1477,7 @@ impl Job {
         for (key, value) in &self.constraints {
             let valid = match key.as_str() {
                 "minimum_input_belts" | "switches" => value.is_boolean(),
-                "heat_network" => matches!(value.as_str(), Some("connected" | "stackable")),
+                "heat_network" => matches!(value.as_str(), Some("connected" | "stackable" | "perimeter")),
                 "construction" => matches!(value.as_str(), Some("connected" | "perimeter")),
                 "min_occupancy" | "min_machine_occupancy" | "min_non_routing_occupancy" => {
                     value.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v))

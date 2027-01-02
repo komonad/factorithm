@@ -145,7 +145,14 @@ pub(super) fn half(
         b.machine(c.smelt, p(x, center - 1), N)?;
         hand(b, p(x, center + 1), out, solid(c.refining)?, false, false)?;
         let plate = solid(c.smelt)?;
-        hand(b, p(x, center - 3), out, plate, stack_drop(c.smelt, plate, 1), false)?;
+        hand(
+            b,
+            p(x, center - 3),
+            out,
+            plate,
+            stack_drop(c.smelt, plate, 1),
+            false,
+        )?;
         if c.smelt.beacons {
             b.beacon(p(x, center + 4))?;
         }
@@ -268,9 +275,41 @@ pub(super) fn header_at(
     tap: Option<i32>,
 ) -> Answer<()> {
     let at = |x| f.at(x, s, y);
-    let (inlet, outlet) = top_up(b, at(f.supply), s, c.back)?;
-    join_output(b, inlet, &c.makeup.recipe, c.back)?;
-    connect_header(b, outlet, at(f.first - 3), tap, c.back)
+    let target = at(f.first - 3);
+    let Some(tee) = tap else {
+        let (inlet, outlet) = top_up(b, at(f.supply), s, c.back)?;
+        join_output(b, inlet, &c.makeup.recipe, c.back)?;
+        return connect_header(b, outlet, target, None, c.back);
+    };
+    // The pump and the bank can enter a shared riser at different
+    // heights. The pump's upstream line must still face the maker.
+    let place = |b: &mut Board, offset: i32| -> Answer<()> {
+        let anchor = f.at(f.supply, s, y + offset);
+        let (inlet, outlet) = top_up(b, anchor, s, c.back)?;
+        join_output(b, inlet, &c.makeup.recipe, c.back)?;
+        let bend = P(tee, outlet.1);
+        connect_header(b, outlet, bend, None, c.back)?;
+        let stop = at(tee);
+        for k in bend.1.min(stop.1)..=bend.1.max(stop.1) {
+            b.pipe(P(tee, k), c.back)?;
+        }
+        connect_header(b, stop, target, None, c.back)
+    };
+    let limit = dimensions("storage-tank", N).1;
+    let original = b.clone();
+    let mut error = None;
+    for offset in std::iter::once(0).chain((1..=limit).flat_map(|j| [j, -j])) {
+        if offset != 0 {
+            *b = original.clone();
+        }
+        match place(b, offset) {
+            Ok(()) => return Ok(()),
+            Err(reason) => {
+                error.get_or_insert(reason);
+            }
+        }
+    }
+    Err(error.unwrap())
 }
 
 fn fuel(b: &mut Board, c: &Cycle<'_>, f: &Frame, trial: usize) -> Answer<()> {
@@ -292,13 +331,19 @@ fn fuel(b: &mut Board, c: &Cycle<'_>, f: &Frame, trial: usize) -> Answer<()> {
             let center = |at| f.at(at, s, 3);
             let available = |&at: &i32| {
                 let p = center(at);
-                square(p, 3).chain([p.step(forward(-s), 2)]).all(|q|
-                    b.get(q).is_none() && !b.openings.contains_key(&q) && !b.heat_clearance.contains(&q))
+                square(p, 3).chain([p.step(forward(-s), 2)]).all(|q| {
+                    b.get(q).is_none()
+                        && !b.openings.contains_key(&q)
+                        && !b.heat_clearance.contains(&q)
+                })
             };
             let anchor = if f.inner_header < 9 {
                 let lo = (x - pitch / 2).max(start::WIDTH + 8);
                 let hi = (x + pitch / 2).min(limit - 3);
-                let Some(at) = (lo..=hi).filter(available).min_by_key(|at| (at.abs_diff(x), *at)) else {
+                let Some(at) = (lo..=hi)
+                    .filter(available)
+                    .min_by_key(|at| (at.abs_diff(x), *at))
+                else {
                     // An obstructed bay can draw heat from the adjacent banks.
                     // Commissioning checks capacity and the cold-start path.
                     x += pitch;
@@ -345,7 +390,7 @@ pub(super) fn fluids(b: &mut Board, plan: &Plan, height: i32, shift: i32) -> Ans
     for (i, k) in fluids.iter().enumerate() {
         let y = 2 + (i as i32 * 2 + 1) * (height - 4) / (fluids.len() as i32 * 2);
         if !b.ports.iter().any(|(_, name, out)| !out && name == *k) {
-            let slot = (1..height-1)
+            let slot = (1..height - 1)
                 .filter(|&r| b.get(P(0, r + shift)).is_none())
                 .min_by_key(|r| (r.abs_diff(y), *r))
                 .ok_or("供料侧没有空余流体接口")?;
@@ -406,7 +451,12 @@ fn panel(
     }
     for s in [-1, 1] {
         for x in f.supply - 7..f.first - 2 {
-            for t in (if x <= f.supply - 2 { 6 } else { f.offset - f.inner_header })..=f.offset - f.inner_header {
+            for t in (if x <= f.supply - 2 {
+                6
+            } else {
+                f.offset - f.inner_header
+            })..=f.offset - f.inner_header
+            {
                 b.reserved.insert(f.at(x, s, t));
             }
         }

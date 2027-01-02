@@ -230,6 +230,7 @@ mod tests {
                 trial,
                 metrics,
                 fingerprint: trial as u64,
+                placement: trial as u64,
                 replay: json!({"floor":{"rows":rows}}),
             });
         }

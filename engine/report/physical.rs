@@ -28,7 +28,8 @@ fn elbow(b: &Board, p: P) -> bool {
 
 pub(crate) fn transport(b: &Board, m: &mut Value) {
     let (mut belts, mut pipes) = (0, 0);
-    let (mut handling, mut buffers) = (0, 0);
+    let (mut handling, mut buffers, mut thermal) = (0, 0, 0);
+    let mut heat_pipes = 0;
     let (mut turns, mut bends, mut short, mut shallow) = (0, 0, 0, 0);
     let (mut inline, mut opposing, mut filters) = (0, 0, 0);
     for e in &b.entities {
@@ -54,11 +55,40 @@ pub(crate) fn transport(b: &Board, m: &mut Value) {
         } else if matches!(name, "pipe" | "pipe-to-ground" | "overflow-valve" | "pump") {
             pipes += e.size.area();
             bends += i32::from(name == "pipe" && elbow(b, e.pos));
-        } else if name.ends_with("inserter") || name == HEAT {
+        } else if matches!(name, HEAT | TOWER) {
+            thermal += e.size.area();
+            heat_pipes += usize::from(name == HEAT);
+        } else if name.ends_with("inserter") {
             handling += e.size.area();
         } else if name.ends_with("-chest") || name == "storage-tank" {
             buffers += e.size.area();
         }
+    }
+    if thermal > 0 {
+        let core = crate::heat::coupling::outline(b);
+        let (lo, hi) = core.unwrap_or_else(|| b.bounds());
+        if core.is_some() {
+            m["heat_frame_width"] = json!(hi.0 - lo.0);
+            m["heat_frame_height"] = json!(hi.1 - lo.1);
+        }
+        let boundary = b
+            .entities
+            .iter()
+            .filter(|e| {
+                e.name == HEAT
+                    && (e.pos.0 == lo.0
+                        || e.pos.1 == lo.1
+                        || e.pos.0 == hi.0 - 1
+                        || e.pos.1 == hi.1 - 1)
+            })
+            .count();
+        let rim = b.entities.iter().filter(|e|e.name==TOWER).flat_map(|e|e.tiles())
+            .filter(|p|p.0==lo.0 || p.1==lo.1 || p.0==hi.0-1 || p.1==hi.1-1).count();
+        m["heat_perimeter"] = json!(core.is_some());
+        m["thermal_tiles"] = json!(thermal);
+        m["perimeter_tower_tiles"] = json!(rim);
+        m["perimeter_heat_pipes"] = json!(boundary);
+        m["interior_heat_pipes"] = json!(heat_pipes - boundary);
     }
     let surface = belts + pipes;
     m["surface_belt_tiles"] = json!(belts);
@@ -90,13 +120,13 @@ pub(crate) fn transport(b: &Board, m: &mut Value) {
     m["pipe_tiles"] = json!(pipes);
     m["routing_tiles"] = json!(belts + pipes);
     // Count a tunnel by span, even when its surface footprint is only two ends.
-    let logistics = belts + pipes + handling + buffers;
+    let logistics = belts + pipes + handling + thermal + buffers;
     m["buffer_tiles"] = json!(buffers);
     m["logistics_tiles"] = json!(logistics);
     if let Some(area) = m["area"].as_i64() {
         m["compact"] = json!(area + i64::from(logistics));
         if let Some(used) = m["used"].as_i64() {
-            let body = used - i64::from(surface);
+            let body = used - i64::from(surface + thermal);
             m["non_routing_tiles"] = json!(body);
             m["non_routing_occupancy"] = json!(body as f64 / area.max(1) as f64);
         }
@@ -308,6 +338,7 @@ fn power(b: &Board, m: &mut Value, platform: bool) {
     };
     m["construction_missing"] = json!(if platform { 0 } else { uncovered(crate::power::ports::BUILD) });
     m["logistics_missing"] = json!(uncovered(crate::power::ports::LOGISTICS));
+    m["robot_networks"] = json!(crate::power::ports::network_count(ports));
 }
 
 pub(super) fn extend(b: &Board, lo: P, hi: P, m: &mut Value, platform: bool) {
@@ -328,6 +359,24 @@ pub(super) fn extend(b: &Board, lo: P, hi: P, m: &mut Value, platform: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn heating_footprint_distinguishes_tower_tiles_from_pipe_items() -> Answer<()> {
+        let mut b=Board::default();
+        b.add(TOWER,P(1,1),N,json!({}))?;
+        crate::heat::perimeter::reserve(&mut b,P(11,8))?;
+        let m=metrics(&b);
+        let pipes=2*(11+8)-4-5;
+        assert_eq!(m["heat_perimeter"],true);
+        assert_eq!(m["perimeter_tower_tiles"],5);
+        assert_eq!(m["perimeter_heat_pipes"],pipes);
+        assert_eq!(m["interior_heat_pipes"],2);
+        assert_eq!(m["heat_pipes"],pipes+2);
+        assert_eq!(m["thermal_tiles"],pipes+2+9);
+        assert_eq!(m["non_routing_tiles"],0);
+        assert_eq!(m["logistics_tiles"],m["thermal_tiles"]);
+        Ok(())
+    }
+
     #[test]
     fn compact_charges_every_transfer_step_and_ignores_idle_fill() {
         let mut surface = Board::default();
@@ -404,7 +453,14 @@ mod tests {
         assert_eq!(m["pipe_tiles"], 2);
         assert_eq!(m["routing_tiles"], 4);
         assert_eq!(m["logistics_tiles"], 5);
-        assert_eq!(m["non_routing_tiles"], 1);
+        assert_eq!(m["non_routing_tiles"], 0);
+        b.add(HEAT, P(1, 3), N, json!({})).unwrap();
+        let extended = metrics(&b);
+        assert_eq!(
+            extended["non_routing_occupancy"],
+            m["non_routing_occupancy"]
+        );
+        assert_eq!(extended["logistics_tiles"], 6);
     }
     #[test]
     fn a_side_feed_is_distinct_from_a_bend() {

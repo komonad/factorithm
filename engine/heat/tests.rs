@@ -98,6 +98,31 @@ fn a_visible_hole_can_still_be_unreachable() {
 }
 
 #[test]
+fn fuel_pickups_leave_the_used_edges_of_a_tower_conducting() -> Answer<()> {
+    let job=Job::parse(include_str!("../../examples/aquilo.json"))?;
+    let plan=crate::plan::for_layout(&job)?;
+    let size=P(18,11);
+    for trial in [3,4] {
+        let mut b=Board::default();
+        reserve(&mut b,size,&plan,trial,&job)?;
+        let tower=b.entities.iter().find(|e|e.name==TOWER).unwrap().pos;
+        let contact=tower.step(W,2);
+        assert!(b.get(contact).is_none());
+        let direction=(size.1/2-tower.1).signum();
+        let alternate=paired(&b,size,direction).unwrap();
+        assert_eq!(alternate.ports[0].0.1,tower.1+direction);
+        perimeter::reserve(&mut b,size)?;
+        assert_eq!(b.get(contact).unwrap().name,HEAT);
+        let mut closed=coupling::close(&b,&plan)?;
+        perimeter::bridge(&mut closed)?;
+        assert!(perimeter::connected(&closed));
+        assert_eq!(crate::report::metrics(&closed)["perimeter_tower_tiles"],3);
+        assert_eq!(closed.bounds().1.1,size.1);
+    }
+    Ok(())
+}
+
+#[test]
 fn paired_towers_keep_ports_contiguous_and_resolve_disconnected_nodes() {
     let mut b = Board::default();
     add_tower(&mut b, P(3, 4), 4, "solid-fuel").unwrap();

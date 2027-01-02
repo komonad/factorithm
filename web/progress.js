@@ -280,10 +280,12 @@ export function searchPanel() {
       const routes = state.routes ? number.format(state.routed) + " / " + number.format(state.routes) : "";
       write("search-rounds", status.rounds);
       write("search-solved-label", provisional ? "布线通过" : "出图");
-      write("search-unique-label", provisional ? "当前预览" : "去重后");
+      const split = state.placements != null && state.unique != null;
+      write("search-unique-label", provisional ? "当前预览" : split ? "排布 / 蓝图" : "去重后");
       write("search-solved", provisional ? routes || "—" : number.format(state.solved));
       const unique = state.unique == null ? "—" : number.format(state.unique);
-      write("search-unique", provisional ? state.previewSize?.join(" × ") || "—" : unique);
+      write("search-unique", provisional ? state.previewSize?.join(" × ") || "—"
+        : split ? number.format(state.placements) + " / " + unique : unique);
       best = retained ? null : bestMetric(config, state.best_metrics);
       $("search-best").hidden = !best;
       if (best) {

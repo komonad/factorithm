@@ -16,6 +16,7 @@ mod capacity;
 pub use capacity::capacity_bands;
 mod effort;
 mod limits;
+pub(crate) use limits::span_rank;
 mod lines;
 mod neighborhood;
 mod opening;
@@ -36,7 +37,7 @@ mod selection;
 mod service;
 mod banks;
 use selection::{ranking, supply_deficit};
-pub(crate) use selection::select_metrics;
+pub(crate) use selection::{heat_ready,select_metrics};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod study;
 pub(crate) use schedule::branch_index;
@@ -267,6 +268,34 @@ fn build_variants(
             None => first,
         };
     }
+    let mut frontier = None;
+    if crate::solver::assembly::tracks::enabled(job, plan) {
+        let index = variant(job, trial)?;
+        for folded in [true, false] {
+            let Some(core) = crate::inserters::dispatch(job, plan, || {
+                Ok(crate::solver::assembly::tracks::candidate(
+                    job, plan, index, folded,
+                ))
+            })?
+            else {
+                continue;
+            };
+            let Ok(current) = finalize(job, plan, core) else {
+                continue;
+            };
+            if job.first_route.is_some()
+                && current.admit(job, plan).is_ok()
+                && selection::heat_ready(&current.metrics)
+            {
+                return Ok(current);
+            }
+            frontier = Some(if let Some(existing) = frontier {
+                choose(job, plan, Ok(existing), Ok(current))?
+            } else {
+                current
+            });
+        }
+    }
     let result = crate::inserters::dispatch(job, plan, || {
         if job.floor.contains_key("parallel_rows") && !job.floor.contains_key("regions") {
             return crate::synthesis::parallel::build(job,plan,variant(job,trial)?);
@@ -295,8 +324,12 @@ fn build_variants(
         } else {
             assemble(job, plan, trial)
         }
-    })?;
-    finalize(job, plan, result)
+    })
+    .and_then(|v| finalize(job, plan, v));
+    match frontier {
+        Some(other) => compete(job, plan, result, Ok(other), spare),
+        None => result,
+    }
 }
 
 fn align_rows(job: &Job, plan: &Plan, result: &mut Candidate) {
@@ -339,7 +372,9 @@ pub(crate) fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<
         // Underground tiers have different heat demand. The temperature
         // controller depends on the installed equipment and actual pipe tree.
         if heated {
-            heat::extend_ports(&mut result.b)?;
+            if !heat::perimeter::preferred(job) {
+                heat::extend_ports(&mut result.b)?;
+            }
             result.heating = if result.heating["self_fueled"] == true {
                 heat::self_fueled::finish(&mut result.b)?
             } else {
@@ -347,6 +382,21 @@ pub(crate) fn finalize(job: &Job, plan: &Plan, mut result: Candidate) -> Answer<
             };
         }
         result.metrics = report::estimate(&result.b, job, plan, &result.heating);
+    }
+    if heated
+        && job.joint_compaction != Some(false)
+        && (job.first_route.is_none() || !heat::perimeter::covered(&result.b))
+    {
+        crate::placement::envelope::embed(job, plan, &mut result);
+    }
+    if heated {
+        heat::perimeter::apply(job, plan, &mut result)?;
+        crate::circulation::update_demand(&mut result, plan)?;
+        if result.metrics["heat_perimeter"] != true {
+            heat::self_fueled::record_budget(
+                &mut result.metrics, &result.heating, &result.loads, plan,
+            );
+        }
     }
     for (key,count) in changes {
         if let Some(n)=count {result.metrics[key]=n;}
@@ -785,7 +835,9 @@ fn connect_rows(job: &Job, plan: &Plan, trial: usize, rows: Vec<cell::Cell>) -> 
     let connect = |draft| {
         let c = route_orders(job, plan, trial, &rows, draft, false)?;
         crate::import::check_edges(&c.b)?;
-        heat::extend_ports(&mut c.b.clone())?;
+        if !heat::perimeter::preferred(job) {
+            heat::extend_ports(&mut c.b.clone())?;
+        }
         Ok(c)
     };
     let first = draft.and_then(&connect);
@@ -1471,6 +1523,7 @@ struct Score {
     trial: usize,
     metrics: Value,
     fingerprint: u64,
+    placement: u64,
     replay: Value,
 }
 
@@ -2122,6 +2175,7 @@ mod tests {
                     trial,
                     task_id: None,
                     fingerprint: trial as u64,
+                    placement: trial as u64,
                     metrics: json!({"area": 24, "belt_tiles":belts, "pipe_tiles": pipes,
                         "routing_tiles":belts + pipes, "belt_entities":3, "pipe_entities":2, "interface_width":4, "arms":1,"cost_index":42,"underground_pairs":1,"unpaired_arms":1,"unpaired_output_arms":1,"beacon_irregularity":0}),
                     replay: Value::Null,

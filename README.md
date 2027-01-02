@@ -36,14 +36,14 @@
 | 火箭 | [火箭三件套](https://factorithm.pages.dev/?example=rocket-90) | 各 90 件 | 小电杆、黄带，只有处理器使用产能插件 | [配置](examples/rocket-90.json) · [蓝图串](docs/examples/rocket-90.txt) |
 | 三颗星 | [祝融星冶金科技](https://factorithm.pages.dev/?example=metallurgy) | 600 瓶 | 普通品质铸造厂，厂内制碳 | [配置](examples/metallurgy.json) · [蓝图串](docs/examples/metallurgy.txt) |
 | 三颗星 | [雷神星电磁科技](https://factorithm.pages.dev/?example=fulgora-recovery-1) | 120 瓶 | 废料回收增产 1 级，四条单层红带进料 | [配置](examples/fulgora-recovery-1.json) · [蓝图串](docs/examples/fulgora-recovery-1.txt) |
-| 玄冥 | [浮冰平台](https://factorithm.pages.dev/?example=ice-platform) | 20 块 | 氨溶液和原油进厂，点火需 200 个固体燃料 | [配置](examples/ice-platform.json) · [蓝图串](docs/examples/ice-platform.txt) |
-| 玄冥 | [低温科技](https://factorithm.pages.dev/?example=aquilo-120) | 120 瓶 | 普通品质，双排共 6 台制瓶机和 2 台冷却机 | [配置](examples/aquilo-120.json) · [蓝图串](docs/examples/aquilo-120.txt) |
+| 玄冥 | [浮冰平台](https://factorithm.pages.dev/?example=ice-platform) | 20 块 | 氨溶液和原油进厂，供热塔接入左侧热管外框，点火需 200 个固体燃料 | [配置](examples/ice-platform.json) · [蓝图串](docs/examples/ice-platform.txt) |
+| 玄冥 | [低温科技](https://factorithm.pages.dev/?example=aquilo-120) | 120 瓶 | 普通品质，6 台制瓶机共用 1 台冷却机，点火需 300 个固体燃料 | [配置](examples/aquilo-120.json) · [蓝图串](docs/examples/aquilo-120.txt) |
 | 玄冥 | [红板与蓝板联产](https://factorithm.pages.dev/?example=circuits-normal) | 红板 1,440，蓝板 720 | 原油和熔融金属进厂，低温工厂处理化工原料 | [配置](examples/circuits-normal.json) · [蓝图串](docs/examples/circuits-normal.txt) |
 | 传说 | [火箭零件原料](https://factorithm.pages.dev/?example=rocket-supplies) | 各 14,400 件 | 三条堆叠绿带分别出货 | [配置](examples/rocket-supplies.json) · [蓝图串](docs/examples/rocket-supplies.txt) |
 | 传说 | [六色科技](https://factorithm.pages.dev/?example=science-legendary) | 各 14,400 瓶 | 六个出口，接口宽度上限 59 格 | [配置](examples/science-legendary.json) · [蓝图串](docs/examples/science-legendary.txt) |
 | 传说 | [冶金科技包发射](https://factorithm.pages.dev/?example=vulcanus-orbit) | 14,400 瓶 | 钨矿、硫酸、方解石、煤和岩浆，六座井发射 | [配置](examples/vulcanus-orbit.json) · [测试蓝图串](docs/examples/vulcanus-orbit.txt) |
 | 传说 | [电磁科技包发射](https://factorithm.pages.dev/?example=fulgora-orbit) | 14,400 瓶 | 废料和重油，分拣库存控制进料，五座井发射 | [配置](examples/fulgora-orbit.json) · [测试蓝图串](docs/examples/fulgora-orbit.txt) |
-| 传说 | [低温科技](https://factorithm.pages.dev/?example=cryogenic) | 28,800 瓶 | 氟酮回流，自供热，接口宽度上限 70 格 | [配置](examples/cryogenic.json) · [蓝图串](docs/examples/cryogenic.txt) |
+| 传说 | [低温科技](https://factorithm.pages.dev/?example=cryogenic) | 28,800 瓶 | 氟酮回流，闭合热管外框，接口宽度上限 70 格 | [配置](examples/cryogenic.json) · [布局](docs/examples/cryogenic.png) · [蓝图串](docs/examples/cryogenic.txt) |
 
 ### 红绿灰瓶
 

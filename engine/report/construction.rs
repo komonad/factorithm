@@ -1,5 +1,5 @@
-//! Construction uses ordinary belts and pipes on the same boundary cells
-//! as the measured supplies. The test power interface stays outside the blueprint.
+//! A thermal crossing supplies its own physical connection. Other interfaces
+//! use surface adapters. Construction omits test supplies and test power.
 use super::*;
 
 fn physical_name(e: &Entity, plan: &Plan) -> Option<&'static str> {
@@ -18,7 +18,12 @@ fn prime(doc: &mut Value, b: &Board, plan: &Plan) -> Option<()> {
         return Some(());
     }
     let mut built = b.clone();
-    for e in built.entities.iter_mut().filter(|e| e.external()) {
+    let crossing = crate::heat::coupling::outline(b).is_some();
+    for e in built
+        .entities
+        .iter_mut()
+        .filter(|e| !crossing && e.external())
+    {
         e.name = physical_name(e, plan)?.to_owned();
     }
     let heat = crate::heat::finish(&mut built).ok()?;
@@ -54,10 +59,12 @@ fn adapters(doc: &mut Value, b: &Board, plan: &Plan) -> Option<()> {
     if entities.len() != b.entities.len() {
         return None;
     }
+    let crossing = crate::heat::coupling::outline(b).is_some();
     let mut indices = vec![0usize; entities.len() + 1];
     let mut count = 0;
     for (i, (raw, e)) in entities.iter_mut().zip(&b.entities).enumerate() {
-        if e.name == POWER {
+        if e.name == POWER || crossing && e.external() {
+            *raw = Value::Null;
             continue;
         }
         if e.name.ends_with("-valve") {
@@ -75,7 +82,7 @@ fn adapters(doc: &mut Value, b: &Board, plan: &Plan) -> Option<()> {
         }
         raw["entity_number"] = json!(count);
     }
-    entities.retain(|e| e["name"] != POWER);
+    entities.retain(|e| !e.is_null());
     let mut wires = Vec::new();
     for &[left, a, right, z] in &b.wires {
         let x = *indices.get(left)?;

@@ -99,7 +99,32 @@ pub(super) fn bridge(
         }
     }
     if let Some(path) = network.path(grid, size, &costs) {
-        return Ok(path);
+        if !crate::heat::perimeter::covered(b) {
+            return Ok(path);
+        }
+        // A relay can close the last heat crossing between production rows.
+        // Check the combined pad footprint, including the poles already fixed.
+        let access = crate::heat::Access::new(b, size);
+        let limit = access.radius(std::iter::empty());
+        let radius =
+            |points: &[P]| access.radius(points.iter().flat_map(|&p| square(p, grid.spec.size)));
+        let mut best = (radius(&path), path.clone());
+        let mut candidate = path;
+        while best.0 > limit {
+            let Some(&cut) = candidate.iter().max_by_key(|&&p| radius(&[p])) else {
+                break;
+            };
+            costs[cut.index(size.0)] = 0;
+            let Some(next) = network.path(grid, size, &costs) else {
+                break;
+            };
+            candidate = next;
+            let depth = radius(&candidate);
+            if depth < best.0 {
+                best = (depth, candidate.clone());
+            }
+        }
+        return Ok(best.1);
     }
     let island = nodes[start].0;
     if b.entities.iter().all(|e| e.name != TOWER) {
@@ -153,6 +178,43 @@ pub(super) fn bridge(
 mod tests {
     use super::*;
     use crate::power::Spec;
+    #[test]
+    fn a_relay_can_leave_the_short_heat_route_open() -> Answer<()> {
+        let spec = Spec {
+            supply: 2.,
+            reach: 4.6,
+            size: 1,
+        };
+        let grid = Grid {
+            name: "small-electric-pole",
+            quality: "normal",
+            align: "adaptive",
+            spec: &spec,
+        };
+        let mut b = Board::default();
+        let size = P(19, 15);
+        b.add(TOWER, P(4, 7), N, serde_json::json!({}))?;
+        crate::heat::perimeter::reserve(&mut b, size)?;
+        let mut nodes = vec![];
+        for y in 1..size.1 - 1 {
+            let p = P(8, y);
+            match y {
+                3 | 11 => grid.put(&mut b, &mut nodes, p)?,
+                7 => (),
+                _ => {
+                    b.belt(p, N)?;
+                }
+            }
+        }
+        let access = crate::heat::Access::new(&b, size);
+        let bound = access.radius(std::iter::empty());
+        assert!(access.radius([P(8, 7)].into_iter()) > bound);
+        let route = bridge(&grid, &mut b, size, &mut nodes, &[0, 1])?;
+        assert_eq!(route.len(), 1);
+        assert_eq!(access.radius(route.into_iter()), bound);
+        Ok(())
+    }
+
     #[test]
     fn an_obstructed_direct_path_can_take_a_step_away_from_the_destination() {
         let spec = Spec {

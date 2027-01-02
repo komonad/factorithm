@@ -102,13 +102,14 @@ pub(crate) fn read_board(doc: &Value, site: Option<&str>) -> Answer<Board> {
 
 pub(crate) fn check_edges(b: &Board) -> Answer<()> {
     let (lo, hi) = b.bounds();
+    let border = crate::heat::perimeter::connected(b);
     let nodes=b.entities.iter().any(|e|e.attrs["tags"]["factorithm_node"].is_string());
     let left=!nodes || b.entities.iter().any(|e|e.external()&&!is_output(e));
     let right=!nodes || b.entities.iter().any(is_output);
     for (&p, &i) in &b.occ {
         let e = &b.entities[i];
         if (left && p.0 == lo.0) || (right && p.0 == hi.0 - 1) {
-            if !e.external() || is_output(e) != (p.0 == hi.0 - 1) {
+            if !(border && matches!(e.name.as_str(), HEAT | TOWER)) && (!e.external() || is_output(e) != (p.0 == hi.0 - 1)) {
                 return Err(format!("接口列被占用 {p:?}"));
             }
         } else if e.external() {
@@ -171,7 +172,7 @@ pub(crate) fn annotate_tunnels(b: &mut Board) {
     for e in &b.entities {
         let pipe = e.name == "pipe-to-ground";
         let (layer, range) = if pipe {
-            (3, 10)
+            (3, data().pipe_reach)
         } else {
             let Some(tier) = BeltTier::by_name(&e.name).filter(|t| e.name == t.underground) else {
                 continue;

@@ -201,6 +201,24 @@ fn loads(b: &Board, plan: &Plan) -> Answer<Value> {
     Ok(Value::Array(entries))
 }
 
+/// A controlled drain consumes the balance after the burners. Routing,
+/// tier choice and the heated perimeter can all change the burner demand.
+pub(crate) fn update_demand(candidate: &mut Candidate, plan: &Plan) -> Answer<()> {
+    let Some(current) = candidate.dispatch.as_deref() else {
+        return Ok(());
+    };
+    if current.fluid_void_s.is_empty() || candidate.heating["self_fueled"] != true {
+        return Ok(());
+    }
+    let Some(line) = split::Line::recognize(plan) else {
+        return Ok(());
+    };
+    let dispatch = line.balance(plan, &candidate.heating)?;
+    candidate.loads = loads(&candidate.b, &dispatch)?;
+    candidate.dispatch = Some(std::sync::Arc::new(dispatch));
+    Ok(())
+}
+
 pub(crate) fn synthesize(job: &Job, plan: &Plan, trial: usize) -> Answer<Candidate> {
     if let Some(line) = split::Line::recognize(plan) {
         return line.build(job, plan, trial);
@@ -246,9 +264,18 @@ fn assemble(job: &Job, plan: &Plan, trial: usize, panel: &Cycle<'_>, frame: &row
     let packed = frame.extent()?;
     let independent = partitions > 1 && job.best_effort && job.first_route.is_some()
         && (job.first_route == Some(crate::plan::RouteBounds::Free) || partitions > 2);
-    let packed_result = if independent {
+    let fits = partitions == 1 || job.max_interface.is_none_or(|h| h >= packed.1 - 2);
+    let paired_first = (fits || independent) && bundle::precedes_stack(panel, frame, packed, trial);
+    let pair = if paired_first {
+        bundle::try_place(&mut b, panel, frame, plan, trial).ok().flatten()
+    } else {
+        None
+    };
+    let packed_result = if pair.is_some() {
+        pair
+    } else if independent {
         Some(supply::separate(&mut b, panel, frame, job, plan, trial)?)
-    } else if partitions > 1 && job.max_interface.is_some_and(|h| h < packed.1 - 2) {
+    } else if !fits {
         None
     } else {
         match supply::place(&mut b, panel, frame, job, plan, trial) {
@@ -265,7 +292,10 @@ fn assemble(job: &Job, plan: &Plan, trial: usize, panel: &Cycle<'_>, frame: &row
     } else {
         // Keep the independent supply panels in the search when shared
         // banks need more local heat or electrical clearance.
-        if let Some(result) = bundle::try_place(&mut b, panel, frame, plan, trial)? {
+        let pair = if paired_first { None } else {
+            bundle::try_place(&mut b, panel, frame, plan, trial)?
+        };
+        if let Some(result) = pair {
             result
         } else {
             strip::place(&mut b, panel, frame, job, plan, trial)?
@@ -292,7 +322,7 @@ fn assemble(job: &Job, plan: &Plan, trial: usize, panel: &Cycle<'_>, frame: &row
         replay: Value::Null,
         loads,
     };
-    result.check(job, plan)?;
+    result.check_placement(job, plan)?;
     Ok(result)
 }
 

@@ -99,10 +99,30 @@ pub(super) fn fingerprint(b: &Board) -> u64 {
     h.finish()
 }
 
+/// Measure the relative production sites independently of routes, power,
+/// support equipment and global shifts caused by a wider intake corridor.
+pub(super) fn placement(b: &Board) -> u64 {
+    let mut sites = b
+        .entities
+        .iter()
+        .filter(|e| e.production_site())
+        .collect::<Vec<_>>();
+    sites.sort_unstable_by_key(|e| e.pos);
+    let mut h = DefaultHasher::new();
+    if let Some(first) = sites.first() {
+        let origin = first.pos;
+        for site in sites {
+            (site.pos - origin, site.size, &site.name, &site.recipe).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 #[derive(Default)]
 pub(super) struct Telemetry {
     pub(super) near_miss: Option<NearMiss>,
     layouts: HashSet<u64>,
+    placements: HashSet<u64>,
     refining: usize,
     improvements: usize,
     pub(super) last_improvement: Option<usize>,
@@ -116,6 +136,7 @@ impl Telemetry {
         self.refining += usize::from(refined);
         match result {
             Ok(score) => {
+                self.placements.insert(score.placement);
                 if self.layouts.insert(score.fingerprint) {
                     Observation::New
                 } else {
@@ -174,7 +195,7 @@ pub(super) fn row(job: &super::Job, candidate: &super::Candidate, key: u64) -> V
         "area", "depth", "interface_width", "non_routing_occupancy", "machine_occupancy",
         "belt_tiles", "pipe_tiles", "arms", "splitters", "beacons", "machines",
         "connected_supply", "input_belts", "cost_index", "routing_tiles", "pattern_score",
-        "foreign_contacts", "lane_collisions",
+        "foreign_contacts", "lane_collisions", "thermal_tiles", "perimeter_tower_tiles",
     ] {
         if m[field].is_number() {
             metrics[field] = m[field].clone();
@@ -223,7 +244,7 @@ impl Search {
             "best_trial":best.map(|s|s.trial),
             "best_signature":best.map(|s|format!("{:016x}",s.fingerprint)),
             "best_metrics":best.map(|s|&s.metrics),
-            "unique":t.layouts.len(),"improvements":t.improvements,
+            "unique":t.layouts.len(),"placements":t.placements.len(),"improvements":t.improvements,
             "last_improvement":t.last_improvement,
             "exploring":self.n - t.refining,"refining":t.refining,
             "reason":self.last_error,"failures":t.common_failures(),
@@ -247,6 +268,21 @@ impl Search {
 mod tests {
     use super::*;
     use crate::board::{E, N, P};
+
+    #[test]
+    fn placement_identity_ignores_infrastructure_and_translation() {
+        let mut a = Board::default();
+        for x in [1, 8] {
+            a.add("electric-furnace", P(x, 3), N, json!({})).unwrap();
+        }
+        let mut b = Board::default();
+        b.append(&a, P(11, -3)).unwrap();
+        b.belt(P(3, 4), E).unwrap();
+        assert_ne!(fingerprint(&a), fingerprint(&b));
+        assert_eq!(placement(&a), placement(&b));
+        b.entities[0].pos.0 += 1;
+        assert_ne!(placement(&a), placement(&b));
+    }
 
     #[test]
     fn signatures_ignore_entity_and_wire_order_but_distinguish_connections_and_orientations() {

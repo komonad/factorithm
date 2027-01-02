@@ -115,7 +115,9 @@ export function candidatePanel(draw, bounds = []) {
     metric("生产占比", percent(m.machine_occupancy));
     metric("带长", fmt(m.belt_tiles));
     metric("管长", fmt(m.pipe_tiles));
-    metric("供料估算", percent(m.connected_supply));
+    if (m.thermal_tiles > 0 && !Number.isFinite(m.connected_supply))
+      metric("供热占地", fmt(m.thermal_tiles));
+    else metric("供料估算", percent(m.connected_supply));
     metric("生产机器", fmt(m.machines));
     metric("机械臂", fmt(m.arms));
     metric("分流器", fmt(m.splitters));
@@ -131,6 +133,10 @@ export function candidatePanel(draw, bounds = []) {
     }
     if (Number.isFinite(m.pattern_score) && score?.label !== "排布规律度")
       line.append(element("span", "", "规律度 " + fmt(Math.round(m.pattern_score * 10) / 10)));
+    if (m.thermal_tiles > 0 && Number.isFinite(m.connected_supply))
+      line.append(element("span", "", "供热占地 " + fmt(m.thermal_tiles) + " 格"));
+    if (m.perimeter_tower_tiles > 0)
+      line.append(element("span", "", "供热塔占外框 " + fmt(m.perimeter_tower_tiles) + " 格"));
     if (line.childElementCount) item.append(line);
     if (row.violations?.length)
       item.append(element("div", "candidate-limits", layoutWarning(row.violations, bounds, true)));

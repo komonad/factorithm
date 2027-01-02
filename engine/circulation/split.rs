@@ -59,19 +59,7 @@ impl<'a> Line<'a> {
     }
 
     fn sensor(&self, b: &mut Board, arm: usize, high: bool) -> Answer<()> {
-        let at = b.entities[arm].pos;
-        let reader = b.entities.iter().enumerate()
-            .filter(|(_, e)| e.name == "pipe" && e.cargo.iter().any(|k| k == self.vapour))
-            .filter(|(_, e)| e.pos.distance(at) <= 9)
-            .filter(|(id,_)| !b.wires.iter().any(|w|w[0]==id+1 || w[2]==id+1))
-            .min_by_key(|(_, e)| (e.pos.distance(at), e.pos))
-            .map(|(id, _)| id).ok_or("缺少邻近的气体测量管段")?;
-        let (cmp, limit) = if high { (">", 75) } else { ("<", 20) };
-        b.entities[arm].attrs["control_behavior"] = json!({"circuit_enabled":true,
-            "circuit_condition":{"first_signal":{"type":"fluid","name":self.vapour},
-            "comparator":cmp,"constant":limit}});
-        b.wire(reader, arm, 2);
-        Ok(())
+        crate::heat::regulator::sensor(self.vapour, b, arm, high)
     }
 
     fn rows(&self, job: &Job, plan: &Plan, trial: usize) -> Answer<(i32, i32)> {
@@ -265,7 +253,7 @@ impl<'a> Line<'a> {
         let loads=loads(&b,plan)?;
         let metrics=report::estimate(&b,job,plan,&heating);
         let candidate=Candidate{compaction_sites:None,dispatch:None,b,metrics,loads,trial,rounds,heating,replay:Value::Null};
-        candidate.check(job,plan)?;
+        candidate.check_placement(job,plan)?;
         Ok(candidate)
     }
 }

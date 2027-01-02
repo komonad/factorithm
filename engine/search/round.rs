@@ -960,7 +960,7 @@ impl Score {
     pub(super) fn capture(v: &Candidate, fingerprint: u64) -> Answer<Self> {
         let mut metrics = v.metrics.clone();
         if let Some(obj) = metrics.as_object_mut() {
-            obj.retain(|_, v| v.is_number());
+            obj.retain(|_, v| v.is_number() || v.is_boolean());
             obj.insert(
                 "balanced".into(),
                 serde_json::json!(crate::report::score(&v.metrics, "balanced")?),
@@ -972,6 +972,7 @@ impl Score {
             trial: v.trial,
             metrics,
             fingerprint,
+            placement: super::telemetry::placement(&v.b),
             replay: v.replay.clone(),
         })
     }
@@ -1225,13 +1226,30 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn perimeter_preference_survives_worker_score_capture() -> Answer<()> {
+        let job = Job::parse(r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"],"objective":"area"}"#)?;
+        let mut candidate = attempt(&job, &crate::plan::for_layout(&job)?, 0)?;
+        let mut entries = Vec::new();
+        for (area, closed) in [(100, false), (120, true)] {
+            candidate.metrics["area"] = json!(area);
+            candidate.metrics["heat_perimeter"] = json!(closed);
+            let item = Score::capture(&candidate, area)?;
+            let decoded: Score = serde_json::from_value(serde_json::to_value(item).unwrap()).unwrap();
+            assert_eq!(decoded.metrics["heat_perimeter"], closed);
+            entries.push(decoded.metrics);
+        }
+        assert_eq!(selection::select_metrics(&job, &[&entries[0], &entries[1]])?, Some(1));
+        Ok(())
+    }
+
+    #[test]
     fn a_plateau_expands_distinct_assignments_before_repeating_an_inlet_choice() {
         let job=Job::parse(r#"{"per_min":{"iron-gear-wheel":120},"raw":["iron-plate"],"optimize":["area"]}"#).unwrap();
         let base=attempt(&job,&crate::plan::for_layout(&job).unwrap(),0).unwrap().metrics;
         let mut batch=Offers::new(&job, 0, &[]);
         for (id,(x,inlet)) in [(1,0),(1,1),(2,1)].into_iter().enumerate() {
             batch.peers.push(Score{
-                task_id:None,trial:0,fingerprint:id as u64,
+                task_id:None,trial:0,fingerprint:id as u64,placement:id as u64,
                 metrics:base.clone(),
                 replay:json!({"design":{"shared":true},"allocation":{"inlet_run":inlet},
                     "floor":{"assignment":{"free":true,"sites":[[0,0,x,0]]}}})

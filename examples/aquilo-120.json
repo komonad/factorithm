@@ -67,6 +67,7 @@
   "seconds": 3600,
   "period": 1,
   "warmup": 1200,
+  "constraints": {"heat_network": "perimeter"},
   "belt_stack_size": 4,
   "belts": {
     "allowed": [

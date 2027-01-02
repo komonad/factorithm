@@ -201,3 +201,67 @@ fn overlapping_cuts_preserve_exact_root_distances_and_contact_counts() -> Answer
     }
     Ok(())
 }
+
+#[test]
+fn a_shared_edge_can_replace_a_parallel_branch_within_the_radius() -> Answer<()> {
+    let mut b = line(14)?;
+    for x in 5..=17 {
+        b.add(HEAT, P(x, 4), N, json!({}))?;
+    }
+    let size = P(20, 10);
+    let (mut grid, mut f) = Grid::build(&b, &Board::default(), size);
+    for x in 5..=17 {
+        grid.tiles[P(x, 4).index(size.0)].fixed = true;
+    }
+    let end = P(14, 5).index(size.0);
+    grid.tiles[end].fixed = true;
+    grid.prune(&mut f);
+    let (_, count, peak, _) = f.score();
+    let direct = f.depth[end];
+    grid.thin_cycles(&mut f);
+    assert_consistent(&grid, &f);
+    assert!(f.depth[end] > direct && f.score().2 == peak);
+    assert_eq!(count - f.score().1, 8);
+    Ok(())
+}
+
+#[test]
+fn adjacent_heaters_connect_their_exposed_ports_without_a_parallel_path() -> Answer<()> {
+    let mut b = Board::default();
+    let size = P(16, 9);
+    for x in [5, 8] {
+        b.add(TOWER, P(x, 4), N, json!({}))?;
+    }
+    for x in [3, 10] {
+        b.add(HEAT, P(x, 4), N, json!({}))?;
+    }
+    let (mut grid, f) = Grid::build(&b, &Board::default(), size);
+    grid.link_towers(&b, size);
+    assert_eq!(grid.components(&f), 1);
+    assert_eq!(f.score().2, 1);
+    assert_eq!(super::super::network::Network::trace(&b)?.counts, [2]);
+    Ok(())
+}
+
+#[test]
+fn shared_heat_supply_can_restore_an_entire_surface_corridor() -> Answer<()> {
+    let mut b = line(13)?;
+    let size = P(18, 10);
+    b.underground(P(6, 4), P(12, 4), E, 1)?;
+    for x in [7, 10, 11] {
+        b.add(HEAT, P(x, 4), N, json!({}))?;
+    }
+    let (mut grid, mut f) = Grid::build(&b, &Board::default(), size);
+    for x in 5..=13 {
+        grid.tiles[P(x, 5).index(size.0)].fixed = true;
+    }
+    grid.corridors(&b, size, &mut f);
+    assert_consistent(&grid, &f);
+    install(&mut b, size, &f)?;
+    assert!(b.tunnels.is_empty());
+    for x in 6..=12 {
+        assert_eq!(b.get(P(x, 4)).unwrap().name, TURBO);
+        assert!(served(&b, P(x, 4)));
+    }
+    Ok(())
+}

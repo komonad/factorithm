@@ -1,9 +1,9 @@
 //! Belt-fed recycling cells. A closed pair ejects directly into the opposite
 //! recycler. A single pass returns the product to an explicit output belt.
 
+use crate::board::{dimensions, Board, Pin, BULK, P};
 #[cfg(test)]
 use crate::board::{modules, Flow};
-use crate::board::{dimensions, Board, Pin, BULK, P};
 use crate::board::{E, N, S, W};
 use crate::catalog::data;
 use crate::plan::{Answer, Job, EPS};
@@ -18,7 +18,12 @@ pub(crate) use return_path::attach;
 
 #[cfg(test)]
 pub(crate) fn ejection(center: P, direction: u8, mirrored: bool) -> P {
-    pairs::Machine { pos: center, direction, mirrored }.drop_tile()
+    pairs::Machine {
+        pos: center,
+        direction,
+        mirrored,
+    }
+    .drop_tile()
 }
 
 /// Either transfer arm may occupy the chute. A free tile here can spill
@@ -352,7 +357,7 @@ pub(crate) fn direct(
 
 /// Repeated returns form a geometric series. Ejected items occupy one
 /// unstacked lane even when the fresh feed arrives in stacks.
-fn return_load(item: &str, rate: f64, job: &Job) -> Option<(usize,f64)> {
+fn return_load(item: &str, rate: f64, job: &Job) -> Option<(usize, f64)> {
     let c = Conversion::read(item, job).ok()?;
     if c.product != item || c.yield_each >= 1. || !rate.is_finite() || rate <= 0. {
         return None;
@@ -362,12 +367,12 @@ fn return_load(item: &str, rate: f64, job: &Job) -> Option<(usize,f64)> {
     let slots = c
         .slots((gross * 1.15).max(gross + 2. * returns.sqrt()))
         .ok()?;
-    let side=crate::inserters::belt(item);
-    (returns<=0.45*side.speed(data())).then_some((slots,returns))
+    let side = crate::inserters::belt(item);
+    (returns <= 0.45 * side.speed(data())).then_some((slots, returns))
 }
 
 pub(crate) fn single_sink(item: &str, rate: f64, job: &Job) -> Option<Board> {
-    let (slots,returns)=return_load(item,rate,job)?;
+    let (slots, returns) = return_load(item, rate, job)?;
     let batch = data().stack(item).min(12);
     let feed = crate::inserters::belt_service(BULK, item, true, batch);
     let loose = crate::inserters::throughput(BULK, "feed-running-single") * batch as f64 / 12.;
@@ -426,21 +431,115 @@ pub(crate) fn absorb(
     )
 }
 
-fn belt_loop(
-    b: &mut Board,
+fn belt_options(
+    b: &Board,
     mut local: Board,
     frame: Frame,
     item: &str,
     rate: f64,
     job: &Job,
-) -> Answer<()> {
+) -> Answer<Vec<Board>> {
     let c = Conversion::read(item, job)?;
     if c.product != item {
         return Err(format!("回收 {item} 会返回 {}，需要独立出口", c.product));
     }
     let hands = frame.inlet(&mut local, item, rate)?;
-    let options = loop_options(b, [(frame, local)], hands, c.loop_slots(rate)?)?;
+    loop_options(b, [(frame, local)], hands, c.loop_slots(rate)?)
+}
+
+fn belt_loop(
+    b: &mut Board,
+    local: Board,
+    frame: Frame,
+    item: &str,
+    rate: f64,
+    job: &Job,
+) -> Answer<()> {
+    let options = belt_options(b, local, frame, item, rate, job)?;
     join(b, &options[0])
+}
+
+/// Identical terminal sinks can draw from opposite edges of one belt.
+/// Only the pickup tiles coincide. Each side still closes its own loop.
+pub(crate) fn opposed(
+    b: &Board,
+    start: P,
+    d: u8,
+    item: &str,
+    rate: f64,
+    job: &Job,
+) -> Answer<Vec<Board>> {
+    let sides = |sign, offset| {
+        let frame = Frame::new(start.step(d, offset), d, sign)?;
+        let mut seen = std::collections::BTreeSet::new();
+        Ok::<_, String>(
+            belt_options(b, Board::default(), frame, item, rate, job)?
+                .into_iter()
+                .filter(|v| seen.insert(v.bounds()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mut options = Vec::new();
+    let mut hands = Board::default();
+    let count = Frame::new(start, d, 1)?.inlet(&mut hands, item, rate)?;
+    for phase in -count..=count {
+        let Some(forward) = sides(1, phase.max(0)).ok() else {
+            continue;
+        };
+        for reverse in sides(-1, (-phase).max(0)).unwrap_or_default() {
+            for unit in &forward {
+                let mut other = reverse.clone();
+                let common = other
+                    .entities
+                    .iter()
+                    .filter(|e| e.name.ends_with("-belt") && unit.occ.contains_key(&e.pos))
+                    .map(|e| e.pos)
+                    .collect();
+                other.remove_unwired(&common);
+                let mut pair = unit.clone();
+                join(&mut pair, &other)?;
+                options.push(pair);
+            }
+        }
+    }
+    options.sort_by_key(|u| {
+        let (lo, hi) = u.bounds();
+        ((hi - lo).area(), u.entities.len())
+    });
+    Ok(options)
+}
+
+/// Return one representative per nondominated footprint at a contact.
+/// Width follows the material track, depth is normal to its working face.
+pub(crate) fn track_pairs(
+    item: &str,
+    rate: f64,
+    job: &Job,
+    dir: u8,
+    side: i32,
+) -> Answer<Vec<Board>> {
+    let b = Board::default();
+    let frame = Frame::new(P::default(), dir, side)?;
+    let options = belt_options(&b, Board::default(), frame, item, rate, job)?;
+    let mut best = i32::MAX;
+    let mut sorted = options
+        .into_iter()
+        .map(|board| {
+            let (lo, hi) = board.bounds();
+            (hi - lo, board)
+        })
+        .collect::<Vec<_>>();
+    sorted.sort_by_key(|(p, _)| (p.1, p.0));
+    Ok(sorted
+        .into_iter()
+        .filter_map(|(p, b)| {
+            if p.0 >= best {
+                return None;
+            }
+            best = p.0;
+            Some(b)
+        })
+        .collect())
 }
 
 /// Put the original route on the priority output. The returned pin is the

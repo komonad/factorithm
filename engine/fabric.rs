@@ -139,9 +139,30 @@ pub fn priced(
     prices: &BTreeMap<P, i32>,
     opening: bool,
 ) -> Answer<usize> {
+    priced_report(
+        b,
+        size,
+        links,
+        seed,
+        prices,
+        opening,
+        &mut Conflict::default(),
+    )
+}
+
+pub(crate) fn priced_report(
+    b: &mut Board,
+    size: P,
+    links: &[Link],
+    seed: u32,
+    prices: &BTreeMap<P, i32>,
+    opening: bool,
+    failure: &mut Conflict,
+) -> Answer<usize> {
     let mode = if opening { Mode::Opening } else { Mode::Fixed };
-    match solve(b, size, links, seed, prices, mode)? {
-        Run::Routed(rounds,_) => Ok(rounds),
+    *failure = Conflict::Unknown;
+    match solve_report(b, size, links, seed, prices, mode, failure)? {
+        Run::Routed(rounds, _) => Ok(rounds),
         Run::Preview(..) => Err("正式布线没有返回几何路径".into()),
     }
 }

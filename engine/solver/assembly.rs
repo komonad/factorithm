@@ -15,6 +15,7 @@ mod emit;
 mod exchange;
 pub(crate) use emit::{compile, Program};
 mod faces;
+pub(crate) mod tracks;
 mod placement;
 pub(crate) use placement::{distribute,unanchored,supply_layouts};
 #[cfg(not(target_arch = "wasm32"))]

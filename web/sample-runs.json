@@ -1,11 +1,11 @@
 {
   "aquilo-120": {
-    "config_sha256": "647bf65c7ff8a09c87c303e1721eb6caf18b63de0d9d1de316c27b1da472855a",
-    "blueprint_sha256": "9845db3198b36f8c10f468c16108730648af54b4dc8eda92a4909c8d80492d72",
-    "construction_sha256": "38a4da47227aea9b109c0f8d00f063c6b67982cf38fe3d4a323486ef90be2fd0",
+    "config_sha256": "cb34f3d7b6ca52de54f452862b736985e9825622059860dfec800866ad0686ab",
+    "blueprint_sha256": "cfbbe6ef0ad6d3218a87f206d0f26a7d7af5dda8cf15d92462733a0f961b852c",
+    "construction_sha256": "377cddcd5d620692506c9cecd95c800d6cfccd624c5bcd70f7edd165c253a092",
     "search": {
-      "trial": 2,
-      "rounds": 80,
+      "trial": 0,
+      "rounds": 10,
       "attempts": 5,
       "solved": 5
     }
@@ -330,14 +330,14 @@
     }
   },
   "cryogenic": {
-    "config_sha256": "e9b344a2dcc1dae965936c7b68c3dec1121275675f7f0f6fd7b8af4e943944e3",
-    "blueprint_sha256": "04001b9029109a8d107898a241a055ffd81d626ae86054ac3089d4546d36b63f",
-    "construction_sha256": "cb8509f4c3aebf81afae0d6d5b55e25b9ea2a3e0143771b3c412ff9e28a481b0",
+    "config_sha256": "5f514c13f683daccd6431e2252e7e2d31b99515d8d40ce34ee91b38f72aa2afb",
+    "blueprint_sha256": "d2341e1ee82fd1ae8de08bca349ccac38426fbb254ab87ccf78b3834927afdcf",
+    "construction_sha256": "33b00511d02b3d5b5a853cd82c7a5d2740cb6a302d37454839ea238c246b8ceb",
     "search": {
-      "trial": 2,
-      "rounds": 66,
+      "trial": 0,
+      "rounds": 61,
       "attempts": 3,
-      "solved": 1
+      "solved": 3
     }
   },
   "early-pair": {
@@ -845,14 +845,14 @@
     }
   },
   "ice-platform": {
-    "config_sha256": "eef3b7b5ec49d0a7e893a80c62b21bf05bf0aac45ee3f9f246e48ac90eff5313",
-    "blueprint_sha256": "e2f35727deb07e3fc91499f46022b646616403a9ab8a679227d3036163a4a143",
-    "construction_sha256": "e4caefa237c9a7698aadbfafbe66e9cfe49e9992a0175cfa586d19cb2ddecd37",
+    "config_sha256": "3727dfa2b030a2f40ce8532638e61982485fedb5ba576911331d0d8972867c70",
+    "blueprint_sha256": "8ebc56f4d636d1b7c0f90b7efd112c3e313c832f12c5c02502479b4a2e9380f6",
+    "construction_sha256": "6150bea3a0e92276e90df4b8958f25ed543a21259fe20c68e3ad36fddfa5721d",
     "search": {
-      "trial": 5,
-      "rounds": 4,
+      "trial": 1,
+      "rounds": 7,
       "attempts": 16,
-      "solved": 7
+      "solved": 12
     }
   },
   "iron-smelting": {

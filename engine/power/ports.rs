@@ -251,6 +251,50 @@ impl Pads {
     }
 }
 
+/// Test fixtures and buried adapters can extend a factory beyond its
+/// production envelope. Refit the pads against the completed boundary.
+pub(crate) fn refit(b:&mut Board, size:P, job:&Job, surface:&str) -> Answer<()> {
+    if !job.connected() {
+        return Ok(());
+    }
+    let pads=b.entities.iter().filter(|e|e.name=="roboport").map(|e|e.pos).collect::<Vec<_>>();
+    let r=radius(job);
+    if network_count(pads.clone())==1 && rect(P::default(),size).all(|p|pads.iter().any(|&at| {
+        let P(x,y)=p-at;
+        (-r..r).contains(&x) && (-r..r).contains(&y)
+    })){
+        return Ok(());
+    }
+    let mut next=super::without_service_grid(b).ok_or("供电设施带有控制线路")?;
+    if next.wires.iter().any(|&[i,_,j,_]|next.entities[i-1].name=="roboport" || next.entities[j-1].name=="roboport") {
+        return Err("机器人平台带有控制线路".into());
+    }
+    next.remove_unwired(&pads.into_iter().collect());
+    crate::progress::stage("按最终外框校核机器人平台");
+    super::construction(&mut next,size,job)?;
+    super::thermal::reroute(&mut next,size)?;
+    super::install(&mut next,size,job,surface)?;
+    next.finish_spans()?;
+    *b=next;
+    Ok(())
+}
+
+pub(crate) fn network_count(mut ports:Vec<P>) -> usize {
+    let mut count=0;
+    while let Some(p) = ports.pop() {
+        count+=1;
+        let mut stack=vec![p];
+        while let Some(p) = stack.pop() {
+            ports.retain(|&q| {
+                let linked=within(p,q,LINK);
+                if linked {stack.push(q);}
+                !linked
+            });
+        }
+    }
+    count
+}
+
 pub(crate) fn required(b: &Board, job: &Job) -> bool {
     job.connected() && !b.entities.iter().any(|e| e.name == "roboport")
 }
@@ -381,6 +425,72 @@ pub(crate) fn place(
     Err("没有可连通且覆盖全部建筑的机器人平台站址".into())
 }
 
+/// A pad can span a heat branch if the payload and the pad are both
+/// covered after reconnection. Keep circuit endpoints and all four edges
+/// fixed. Each proposed cover is evaluated on an independent heat network.
+pub(super) fn thermal(b: &mut Board, size: P, radius: i32) -> bool {
+    if !b.entities.iter().any(|e| e.name == TOWER) {
+        return false;
+    }
+    crate::progress::stage("协调机器人平台与热管占地");
+    let wired = super::thermal::fixed(b);
+    let mut choices = Vec::new();
+    for p in rect(P(3, 3), P(size.0 - 2, size.1 - 2)) {
+        let mut displaced = 0;
+        if !square(p, SIDE).all(|q| {
+            if b.reserved.contains(&q) || b.heat_clearance.contains(&q) {
+                return false;
+            }
+            let Some(&i) = b.occ.get(&q) else {
+                return true;
+            };
+            displaced += 1;
+            b.entities[i].name == HEAT && !wired.contains(&i)
+        }) {
+            continue;
+        }
+        let heated = square(p, SIDE + 2).any(|q| {
+            !square(p, SIDE).any(|v| v == q)
+                && b.get(q)
+                    .is_some_and(|e| matches!(e.name.as_str(), TOWER | HEAT))
+        });
+        choices.push((p, 100 + displaced * 8 + i32::from(!heated) * 12));
+    }
+    for _ in 0..8 {
+        let (pts, prices) = choices.iter().copied().unzip::<_, _, Vec<_>, Vec<_>>();
+        let sites = if pts.len() > 1200 {
+            construction_sites(size, pts, radius).ok()
+        } else {
+            Pads::new(size, pts, prices, radius).and_then(|c| c.solve())
+        };
+        let Some(sites) = sites else {
+            return false;
+        };
+        let mut copy = b.clone();
+        let cells = sites.iter().flat_map(|&p| square(p, SIDE)).collect();
+        copy.remove_unwired(&cells);
+        let result = (|| -> Answer<()> {
+            for &site in &sites {
+                copy.add("roboport", site, N, serde_json::json!({}))?;
+            }
+            super::thermal::reroute(&mut copy, size)
+        })();
+        if result.is_ok() {
+            *b = copy;
+            return true;
+        }
+        let Some(&(blocked, _)) = choices
+            .iter()
+            .filter(|v| sites.contains(&v.0))
+            .max_by_key(|v| v.1)
+        else {
+            break;
+        };
+        choices.retain(|v| v.0 != blocked);
+    }
+    false
+}
+
 /// Keep the routed network immutable while testing smaller covers. A
 /// replacement occupies empty, powered land and cannot claim a wire endpoint.
 pub(crate) fn shrink(board: &Board, job: &Job) -> Option<Board> {
@@ -461,6 +571,30 @@ mod tests {
         assert!(port.contact().any(|q| q == warm));
         assert!(rect(P(0, 0), size)
             .all(|q| (q - port.pos + P(BUILD, BUILD)).inside(P(BUILD * 2, BUILD * 2))));
+        Ok(())
+    }
+
+    #[test]
+    fn enlarged_thermal_envelope_reopens_construction_coverage() -> Answer<()> {
+        let job = Job::parse(include_str!("../../examples/cryogenic.json"))?;
+        let mut b=Board::default();
+        let size=P(BUILD * 2 + 2, 16);
+        crate::heat::perimeter::reserve(&mut b,size)?;
+        b.add(TOWER,P(8,5),N,serde_json::json!({}))?;
+        for y in 1..=3 {
+            b.add(HEAT,P(8,y),N,serde_json::json!({}))?;
+        }
+        b.add("roboport",P(BUILD,3),N,serde_json::json!({}))?;
+        assert_eq!(crate::report::metrics(&b)["construction_missing"], 2*size.1);
+        refit(&mut b, size, &job, "aquilo")?;
+        let placed=crate::report::metrics(&b);
+        assert_eq!(placed["construction_missing"],0);
+        assert_eq!(placed["robot_networks"],1);
+        assert!(crate::heat::perimeter::connected(&b));
+        super::super::check_consumers(&b)?;
+        let original=b.clone();
+        refit(&mut b, size, &job,"aquilo")?;
+        assert!(original==b);
         Ok(())
     }
 

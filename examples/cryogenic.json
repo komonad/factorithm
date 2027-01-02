@@ -11,6 +11,6 @@
   "warmup": 1800,
   "seconds": 600,
   "quality": {"burner_inserters": "normal"},
-  "constraints": {"max_interface_width": 70, "construction": "connected", "heat_network": "stackable"},
+  "constraints": {"max_interface_width": 70, "construction": "connected", "heat_network": "perimeter"},
   "productivity_modules": {"solid-fuel-from-ammonia": 0}
 }

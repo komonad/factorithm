@@ -24,6 +24,7 @@ pub(crate) mod mixed;
 pub(crate) use network::census;
 pub(crate) mod ports;
 mod relay;
+mod thermal;
 
 /// Circuit endpoints and their physical wire lengths belong to the board.
 pub(crate) fn without_service_grid(b:&Board)->Option<Board>{
@@ -206,6 +207,18 @@ pub(crate) fn validation_source(b: &Board, surface: &str) -> Option<P> {
             covered(q) && square(q,2).all(|p| !(p-lo).inside(hi-lo) && !b.occ.contains_key(&p))
         }).min_by_key(|p| (p.square(e.pos),*p))
     }).min()
+}
+
+/// Expanding a service boundary can move the first exterior tile past
+/// the last pole's supply radius, even when every internal load is served.
+pub(crate) fn reach_edge(b: &mut Board, size: P, job: &Job) -> Answer<()> {
+    if !b.generates_power()
+        && b.entities.iter().any(Entity::is_pole)
+        && external_source(b).is_none()
+    {
+        extend_to_edge(b, size, &Grid::parse(job)?)?;
+    }
+    Ok(())
 }
 
 fn extend_to_edge(b: &mut Board, size: P, grid: &Grid) -> Answer<()> {
@@ -584,9 +597,14 @@ fn cover(b: &mut Board, size: P, grid: &Grid, bounds: Option<(P, P)>) -> Answer<
     let right = (grid.spec.size - 1) / 2;
     lo = lo + P(left, left);
     hi = hi - P(right, right);
-    let pads = rect(P(1, 0), P(size.0 - 1, size.1))
+    let mut pads = rect(P(1, 0), P(size.0 - 1, size.1))
         .filter(|&p| free(b, size, p, grid.spec.size))
         .collect::<BTreeSet<_>>();
+    if grid.spec.size > 1 && crate::heat::perimeter::covered(b) {
+        let access = crate::heat::Access::new(b, size);
+        let radius = access.radius(std::iter::empty());
+        pads.retain(|&p| access.radius(square(p, grid.spec.size)) <= radius);
+    }
     let mut needed = BTreeSet::new();
     let mut sites = BTreeMap::<P, Vec<usize>>::new();
     let mut adj = BTreeMap::new();
@@ -888,7 +906,14 @@ pub fn install(b: &mut Board, size: P, job: &Job, surface: &str) -> Answer<()> {
             Err(_) => {
                 trial = b.clone();
                 let poles = match cover(&mut trial, size, &grid, None) {
-                    Err(first) if !data().heating.iter().any(|s| s == surface) => {
+                    Err(first) if data().heating.iter().any(|s| s == surface) => {
+                        trial = b.clone();
+                        if !thermal::relieve(&mut trial, size, &grid)? {
+                            return Err(first);
+                        }
+                        cover(&mut trial, size, &grid, None)?
+                    }
+                    Err(first) => {
                         trial = b.clone();
                         // Opening an empty crossing can consume the last free pad.
                         // Re-evaluate straight spans against the final surface.
@@ -1089,6 +1114,13 @@ pub fn construction(b: &mut Board, size: P, job: &Job) -> Answer<()> {
         &BTreeSet::new(),
         true,
         ports::radius(job),
-    )?;
+    )
+    .or_else(|reason| {
+        if ports::thermal(b, size, ports::radius(job)) {
+            Ok(Vec::new())
+        } else {
+            Err(reason)
+        }
+    })?;
     Ok(())
 }

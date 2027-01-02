@@ -290,7 +290,7 @@ function optionError(cfg) {
       return name + " 应为 JSON 对象。";
   }
   const { construction, heat_network, minimum_input_belts } = cfg.constraints ?? {};
-  if (heat_network !== undefined && !["connected", "stackable"].includes(heat_network))
+  if (heat_network !== undefined && !["connected", "stackable", "perimeter"].includes(heat_network))
     return "不支持的热网连接方式。";
   if (construction !== undefined && !["connected", "perimeter"].includes(construction))
     return "不支持的机器人平台模式。";
@@ -1468,7 +1468,8 @@ function renderOverview(value) {
       "进深 × 宽度",
       (m.depth ?? m.width) + " × " + (m.interface_width ?? m.height),
       "格",
-      "含接口 " + layout.width + " × " + layout.height + " 格",
+      m.heat_perimeter ? `热管外框 ${m.heat_frame_width} × ${m.heat_frame_height} 格`
+        : "含接口 " + layout.width + " × " + layout.height + " 格",
     ],
     envelope && Number.isFinite(m.manhattan_hull)
       ? ["曼哈顿凸包", number.format(m.manhattan_hull), "格",
@@ -1631,7 +1632,10 @@ function renderDetails(value) {
   const ports = belts && beltSettings({ belts, belt_stack_size });
   const rows = [
     ["生产地点", worlds[surface] || surface],
-    ["放置尺寸（含接口）", layout.width + " × " + layout.height + " 格"],
+    m.heat_perimeter
+      ? ["施工尺寸（含接头）", `${m.depth} × ${m.interface_width} 格`]
+      : ["放置尺寸（含接口）", layout.width + " × " + layout.height + " 格"],
+    ["含测试接口", m.heat_perimeter ? `${layout.width} × ${layout.height} 格` : null],
     ...densityRows(value, label).map((d) => [
       d.name + " · " + d.role + (d.actual ? "实测" : "计划") + "每百格", d.rate, d.unit.trim(),
     ]),
@@ -1730,9 +1734,21 @@ function renderDetails(value) {
           ["斜向电线", m.diagonal_wires, "条"],
         ]),
     ["供热塔", m.heat_sources, "座"],
+    ["供热占地（含塔）", m.thermal_tiles, "格"],
     ["热管", m.heat_pipes, "格"],
+    ["外圈热管", m.perimeter_heat_pipes, "格"],
+    ["外圈供热塔占地", m.perimeter_tower_tiles || null, "格"],
+    ["内部热管", m.interior_heat_pipes, "格"],
     ["独立热网", heating?.networks, "个"],
-    ["上下对接", heating?.edge_columns?.length ? heating.edge_columns.map((x) => "第 " + (x + 1) + " 列").join("、") : null],
+    ["热管外框", m.heat_frame_width && m.heat_frame_height ? `${m.heat_frame_width} × ${m.heat_frame_height}` : null, "格"],
+    ["热网对接", m.heat_perimeter && heating?.networks === 1 ? "四边闭合，地下进出料"
+      : heating?.edge_columns?.length ? "上下第 " + heating.edge_columns.map((x) => x + 1).join("、") + " 列" : null],
+    ["热源到最远热管", heating?.longest_path, "节"],
+    ["供热塔总功率", heating?.capacity_watts > 0 ? heating.capacity_watts / 1e6 : null, "MW"],
+    ["燃料产能折合供热上限", m.fuel_power_watts > 0 ? m.fuel_power_watts / 1e6 : null, "MW"],
+    ["点火链最远供热距离", m.ignition_depth, "节"],
+    ["补料链同时解冻（估算）", m.ignition_overlap_s, "秒"],
+    ["首批燃料生产与投料（估算）", m.ignition_cycle_s, "秒"],
     ["出图轮数", search && search.solved + " / " + search.attempts, "", "search-count"],
   ];
   $("details").replaceChildren(

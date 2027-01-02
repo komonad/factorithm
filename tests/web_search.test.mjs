@@ -198,6 +198,7 @@ function pool({
         best_id: best() == null ? null : best() + 100,
         solved: noWinner ? 0 : committed,
         unique: noWinner ? 0 : Math.min(2, committed),
+        placements: noWinner ? 0 : Math.min(1, committed),
         improvements: !noWinner && answered.has(2) ? 1 : 0,
         last_improvement: noWinner ? null : answered.has(2) ? 2 : 1,
         best_metrics: best() == null ? null : { area: best() === 2 ? 60 : 72 },
@@ -239,6 +240,7 @@ test("independent branches publish cached winners before a lower-numbered trial 
   assert.equal(result.step, 11);
   assert.equal(result.solved, 11);
   assert.equal(result.unique, 2);
+  assert.equal(result.placements, 1);
   assert.equal(result.improvements, 1);
   assert.equal(result.last_improvement, 2);
   assert.equal(result.best_metrics.area, 60);
@@ -359,6 +361,7 @@ test("a failed finite search returns the coordinator diagnostic", async () => {
   assert.equal(search.state.completed, 4);
   assert.deepEqual(search.state.failures, [{ reason: "无可用通道", count: 4 }]);
   assert.equal(search.state.unique, 0);
+  assert.equal(search.state.placements, 0);
   assert.equal(search.state.active, 0);
 });
 
@@ -439,6 +442,7 @@ test("the last serial summary can finish without materializing an unchanged winn
   assert.deepEqual(ops, [3, 4, 10, 4]);
   assert.equal(searchStatus(state, "已完成").winner, "第 1 轮首解");
   assert.equal(state.unique, 1);
+  assert.equal(state.placements, 1);
   assert.equal(state.solved, 2);
   assert.equal(state.completed, 2);
   assert.equal(state.refining, 1);

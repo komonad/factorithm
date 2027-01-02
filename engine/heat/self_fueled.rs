@@ -27,7 +27,8 @@ fn filters(fuel: &str) -> Value {
 
 pub(crate) fn requests(fuel: &str, seed: u32) -> Answer<Value> {
     let db = data();
-    let size = db.inventory_stack(fuel)
+    let size = db
+        .inventory_stack(fuel)
         .filter(|&n| n > 0 && db.thermal.fuels.contains_key(fuel))
         .ok_or("缺少供热燃料的堆叠上限")? as u32;
     if seed > 2 * size {
@@ -89,6 +90,53 @@ pub(crate) fn seed_count(items: &Value, fuel: &str) -> Answer<u32> {
         return Err("供热塔启动库存物品、品质或槽位错误".into());
     }
     Ok(n)
+}
+
+/// A burner hand can exhaust its initial energy chasing a moving stack.
+/// Keep the full charge in the towers when the material balance cannot
+/// replace fuel at the combined burn rate during initial warmup.
+pub(super) fn prime_hands(b: &mut Board, available_watts: f64) -> Answer<()> {
+    let peak = b.entities.iter().filter(|e| e.name == TOWER).count() as f64 * super::tower_watts();
+    if available_watts < peak {
+        return Ok(());
+    }
+    for i in 0..b.entities.len() {
+        let e = &b.entities[i];
+        if e.name != "burner-inserter" || !e.attrs["items"].is_null() {
+            continue;
+        }
+        let Some(k) = e.attrs["filters"][0]["name"].as_str() else {
+            continue;
+        };
+        let Some(port) = b
+            .get(e.pos.step(e.d, 1))
+            .filter(|v| v.name.ends_with("-belt"))
+        else {
+            continue;
+        };
+        if port.attrs["type"] != "input"
+            && !b
+                .get(port.pos.step(port.d, 1))
+                .is_some_and(|v| v.name.ends_with("-belt"))
+        {
+            continue;
+        }
+        let Some(&j) = b.occ.get(&e.pos.step(e.d, -1)) else {
+            continue;
+        };
+        let tower = &b.entities[j];
+        if tower.name != TOWER {
+            continue;
+        }
+        let seed = seed_count(&tower.attrs["items"], k)?;
+        if seed < 2 {
+            continue;
+        }
+        let (charge, first) = (requests(k, seed - 1)?, requests(k, 1)?);
+        b.entities[j].attrs["items"] = charge;
+        b.entities[i].attrs["items"] = first;
+    }
+    Ok(())
 }
 
 type BurnerSettings = Vec<(usize, i64)>;
@@ -156,8 +204,8 @@ fn report(b: &Board, audit: bool) -> Answer<(Value, BurnerSettings)> {
         .zip(&counts)
         .map(|(&w, &k)| w / k as f64)
         .fold(watts / n as f64, f64::max);
-    let target =
-        10 * ((t.freezing + 30. + longest as f64 * (1. + peak / 15e6)) / 10.).ceil() as i64;
+    let target = 10
+        * ((t.freezing + 30. + longest as f64 * super::charge::gradient(peak)) / 10.).ceil() as i64;
     if target as f64 >= t.maximum {
         return Err("局部热网最远距离超过热源温差上限".into());
     }
@@ -249,16 +297,23 @@ fn report(b: &Board, audit: bool) -> Answer<(Value, BurnerSettings)> {
                     && pickup.step(pin.d, pickup.distance(pin.p)) == pin.p)
         });
         let setpoint = if backup {
-            10 * ((t.freezing + 30. + reach[&center] as f64 * (1. + peak / 15e6)) / 10.).ceil()
-                as i64
+            10 * ((t.freezing + 30. + reach[&center] as f64 * super::charge::gradient(peak)) / 10.)
+                .ceil() as i64
         } else {
             target
         };
         if audit && arm.attrs["control_behavior"] != control(setpoint) {
             return Err(format!("供热塔温控阈值与热网不符 {center:?}"));
         }
-        seed += amount as u64;
+        let feeder = seed_count(&arm.attrs["items"], k)?;
+        if feeder > 1 {
+            return Err("点火机械臂预装超过一件燃料".into());
+        }
+        seed += u64::from(amount) + u64::from(feeder);
         ignition.push(json!({"x":center.0,"y":center.1,"count":amount,"network":groups[&center],"arm":[arm.pos.0,arm.pos.1]}));
+        if feeder > 0 {
+            ignition.last_mut().unwrap()["feeder_seed"] = json!(feeder);
+        }
         if !gates.is_empty() {
             ignition.last_mut().unwrap()["setpoint_c"] = json!(setpoint);
         }
@@ -305,15 +360,15 @@ fn report(b: &Board, audit: bool) -> Answer<(Value, BurnerSettings)> {
 
 const FEED_PHASE: usize = 4;
 
-/// Estimate whether the seed alone can cover a full-power startup. A cold
-/// fuel maker cannot be counted on to replenish inventory from tick zero.
-pub(crate) fn startup_alternative(
-    candidate: &crate::report::Candidate,
+/// Compare a full-power start against charging the whole grid under
+/// steady demand. Refilling a fluid-fed machine also depends on competing
+/// input inventories, so neither estimate determines a precise thaw time.
+pub(super) fn charge_budget(
+    heat: &Value,
+    loads: &Value,
     plan: &crate::plan::Plan,
-    trial: usize,
-) -> Option<usize> {
-    let heat = &candidate.heating;
-    if !heat.get("self_fueled")?.as_bool()? {
+) -> Option<(f64, Option<u64>)> {
+    if heat["self_fueled"] != true {
         return None;
     }
     let item = heat["fuel"].as_str()?;
@@ -321,16 +376,79 @@ pub(crate) fn startup_alternative(
     let rated = heat["capacity_watts"].as_f64()?;
     let stock = heat["seed"].as_f64()? * energy;
     let startup = heat["estimated_startup_s"].as_f64()?;
-    if stock >= startup * rated {
+    if stock >= startup * rated || rated <= 0. {
         return None;
     }
-    let production = candidate.loads.as_array()?.iter().filter_map(|row| {
-        let recipe = row["recipe"].as_str()?;
-        let process = plan.processes.iter().find(|op| op.recipe == recipe)?;
-        Some(row["capacity_s"].as_f64()? * process.outputs.get(item)?)
-    }).sum::<f64>();
-    // Pair the two heat supply strategies at the same routing phase.
-    (production > 0. && production * energy < rated).then_some(trial ^ FEED_PHASE)
+    let production = loads
+        .as_array()?
+        .iter()
+        .filter_map(|row| {
+            let recipe = row["recipe"].as_str()?;
+            let process = plan.processes.iter().find(|op| op.recipe == recipe)?;
+            Some(row["capacity_s"].as_f64()? * process.outputs.get(item)?)
+        })
+        .sum::<f64>();
+    let supply = production * energy;
+    if supply <= 0. || supply >= rated {
+        return None;
+    }
+    let draw = heat["watts"].as_f64()?;
+    let total =
+        heat["heat_capacity"].as_f64()? * (heat["setpoint_c"].as_f64()? - super::charge::AMBIENT);
+    let seed_s = stock / rated;
+    let deficit = (total - seed_s * (rated - draw)).max(0.);
+    let seconds = if supply > draw {
+        seed_s + deficit / (supply - draw)
+    } else {
+        f64::INFINITY
+    };
+    Some((
+        supply,
+        seconds
+            .is_finite()
+            .then(|| seconds.max(startup).ceil() as u64),
+    ))
+}
+
+pub(crate) fn record_budget(m: &mut Value, heat: &Value, loads: &Value, plan: &crate::plan::Plan) {
+    if let Some((supply, seconds)) = charge_budget(heat, loads, plan) {
+        m["fuel_power_watts"] = json!(supply);
+        m["grid_charge_s"] = json!(seconds);
+    }
+}
+
+/// A missing full-charge time leaves an open interval when production
+/// cannot fill the network while serving its steady heat load.
+pub(crate) fn warmup(m: &Value) -> Option<(u64, u64)> {
+    let nominal = m["estimated_startup_s"].as_u64()?;
+    let charge = match m["grid_charge_s"].as_u64() {
+        Some(t) => t.max(nominal),
+        None if m["fuel_power_watts"].is_number() => u64::MAX,
+        None => nominal,
+    };
+    Some((nominal, charge))
+}
+
+pub(crate) fn exceeds_warmup(job: &crate::plan::Job, m: &Value) -> bool {
+    job.warmup
+        .as_u64()
+        .filter(|&n| n > 0)
+        .zip(warmup(m))
+        .is_some_and(|(target, (nominal, charge))| nominal == charge && nominal > target)
+}
+
+pub(crate) fn startup_alternative(
+    candidate: &crate::report::Candidate,
+    plan: &crate::plan::Plan,
+    trial: usize,
+) -> Option<usize> {
+    charge_budget(&candidate.heating, &candidate.loads, plan).map(|_| trial ^ FEED_PHASE)
+}
+
+/// Advancing a full period retains the feeder density while changing
+/// the supply placement and the routing seed.
+pub(crate) fn next_feed_layout(trial: usize) -> Option<usize> {
+    trial.checked_add(2 * FEED_PHASE)
 }
 
 /// Alternate coverage of the returning coolant bays with a design sized

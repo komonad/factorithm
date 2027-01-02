@@ -82,6 +82,83 @@ pub(crate) fn install(
     Ok((inlet, outlet))
 }
 
+/// Read one surface pipe after routing has fixed the buried spans. A signal
+/// wire also retains the reader during physical compaction.
+pub(crate) fn sensor(vapour: &str, b: &mut Board, arm: usize, high: bool) -> Answer<()> {
+    use std::collections::{BTreeMap, VecDeque};
+    let readers = b
+        .entities
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.name == "pipe" && e.cargo.iter().any(|k| k == vapour))
+        .filter(|(id, _)| !b.wires.iter().any(|w| w[0] == id + 1 || w[2] == id + 1))
+        .map(|(id, e)| (id, e.pos))
+        .collect::<Vec<_>>();
+    let mut route = None;
+    for color in [2, 1] {
+        let mut relays =
+            b.entities
+                .iter()
+                .enumerate()
+                .filter(|(id, e)| {
+                    e.is_pole()
+                        && !b.wires.iter().any(|w| {
+                            w[0] == id + 1 && w[1] == color || w[2] == id + 1 && w[3] == color
+                        })
+                })
+                .map(|(id, e)| (id, crate::power::wire_reach(e).unwrap_or(0.)))
+                .collect::<BTreeMap<_, _>>();
+        let mut from = BTreeMap::new();
+        let mut queue = VecDeque::from([(arm, 9_f64)]);
+        while let Some((at, radius)) = queue.pop_front() {
+            let p = b.entities[at].pos;
+            let distance = |q: P| {
+                let delta = q - p;
+                f64::from(delta.0).hypot(f64::from(delta.1))
+            };
+            if let Some(&(reader, _)) = readers
+                .iter()
+                .filter(|&&(_, q)| distance(q) <= radius.min(9.))
+                .min_by_key(|&&(_, q)| (q.distance(p), q))
+            {
+                let mut path = vec![reader, at];
+                let mut prev = at;
+                while prev != arm {
+                    prev = from[&prev];
+                    path.push(prev);
+                }
+                if route
+                    .as_ref()
+                    .is_none_or(|(_, v): &(usize, Vec<usize>)| v.len() > path.len())
+                {
+                    route = Some((color, path));
+                }
+                break;
+            }
+            relays.retain(|&id, r| {
+                if distance(b.entities[id].pos) > radius.min(*r) {
+                    return true;
+                }
+                queue.push_back((id, *r));
+                from.insert(id, at);
+                false
+            });
+        }
+        if route.as_ref().is_some_and(|(_, v)| v.len() == 2) {
+            break;
+        }
+    }
+    let (color, path) = route.ok_or_else(|| format!("{} 缺少可达的液位测点", vapour))?;
+    let (cmp, limit) = if high { (">", 75) } else { ("<", 20) };
+    b.entities[arm].attrs["control_behavior"] = json!({"circuit_enabled":true,
+        "circuit_condition":{"first_signal":{"type":"fluid","name":vapour},
+        "comparator":cmp,"constant":limit}});
+    for w in path.windows(2) {
+        b.wire(w[0], w[1], color);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

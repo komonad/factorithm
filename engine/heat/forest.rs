@@ -10,6 +10,8 @@ use std::collections::{BTreeSet, BinaryHeap};
 
 #[path = "forest/branches.rs"]
 mod branches;
+#[path = "forest/corridors.rs"]
+mod corridors;
 
 #[derive(Default)]
 struct Tile {
@@ -81,11 +83,12 @@ impl Grid {
             }
         }
         let free = |p: P| {
-            p.0 > 0
-                && p.0 < width - 1
-                && (p - lo).inside(hi - lo)
+            (p - lo).inside(hi - lo)
                 && (old[p.index(width)]
-                    || (!b.occ.contains_key(&p) && !b.heat_clearance.contains(&p)))
+                    || (p.0 > 0
+                        && p.0 < width - 1
+                        && !b.occ.contains_key(&p)
+                        && !b.heat_clearance.contains(&p)))
         };
         let mut sockets = Vec::new();
         for p in rect(lo, hi).filter(|&p| free(p)) {
@@ -349,6 +352,130 @@ impl Grid {
         Some(added)
     }
 
+    // A thermal path may enter and leave different sockets on a tower.
+    // Active sockets are sources at depth one, so these links change
+    // connectivity without shortening any source-to-consumer distance.
+    fn link_towers(&mut self, b: &Board, size: P) {
+        let mut centers = b
+            .entities
+            .iter()
+            .filter(|e| e.name == TOWER)
+            .map(|e| e.pos)
+            .collect::<BTreeSet<_>>();
+        while let Some(first) = centers.pop_first() {
+            let mut stack = vec![first];
+            let mut ends = BTreeSet::new();
+            while let Some(p) = stack.pop() {
+                for (x, y, d) in crate::geometry::heating_sockets() {
+                    let q = p + P(x, y);
+                    if !q.inside(size) {
+                        continue;
+                    }
+                    if let Some(t) = b.get(q).filter(|e| e.name == TOWER) {
+                        if crate::geometry::heating_sockets()
+                            .any(|(x, y, dir)| dir == d ^ 2 && t.pos + P(x, y) == q.step(d, -1))
+                            && centers.remove(&t.pos)
+                        {
+                            stack.push(t.pos);
+                        }
+                    } else if self.tiles[q.index(size.0)].socket {
+                        ends.insert(q.index(size.0));
+                    }
+                }
+            }
+            for &i in &ends {
+                let edges = &mut self.tiles[i].edges;
+                for &j in &ends {
+                    if i != j && !edges.contains(&j) {
+                        edges.push(j);
+                    }
+                }
+            }
+        }
+    }
+
+    // A mandatory perimeter supplies alternate routes to the same contacts.
+    // Preserve connectivity between neighboring pipes even when several
+    // independent towers could supply the two halves of a cut.
+    fn thin_cycles(&self, f: &mut Forest) {
+        let mut active = f.depth.iter().map(|&d| d != 0).collect::<Vec<_>>();
+        let mut order = (0..active.len())
+            .filter(|&i| active[i] && !self.tiles[i].fixed && !self.tiles[i].socket)
+            .collect::<Vec<_>>();
+        order.sort_unstable_by_key(|&i| {
+            let edges = &self.tiles[i].edges;
+            let fixed = edges.iter().filter(|&&j| self.tiles[j].fixed).count();
+            let filled = edges.iter().filter(|&&j| active[j]).count();
+            Reverse((fixed, filled, f.depth[i], i))
+        });
+        let mut seen = vec![usize::MAX; active.len()];
+        let mut queue = Vec::new();
+        let mut cover = f.cover.clone();
+        for i in order {
+            let tile = &self.tiles[i];
+            if tile.hits.iter().any(|&g| cover[g] < 2) {
+                continue;
+            }
+            let mut near = tile.edges.iter().copied().filter(|&j| active[j]);
+            let Some(first) = near.next() else { continue };
+            queue.clear();
+            queue.push(first);
+            seen[first] = i;
+            let mut cursor = 0;
+            let joined = near.all(|end| {
+                while seen[end] != i {
+                    let Some(&u) = queue.get(cursor) else {
+                        return false;
+                    };
+                    cursor += 1;
+                    for &v in &self.tiles[u].edges {
+                        if v != i && active[v] && seen[v] != i {
+                            seen[v] = i;
+                            queue.push(v);
+                        }
+                    }
+                }
+                true
+            });
+            if !joined {
+                continue;
+            }
+            active[i] = false;
+            for &g in &tile.hits {
+                cover[g] -= 1;
+            }
+        }
+        // Recompute shortest paths after sharing a run. A shorter spur can
+        // cover the slowest contact without restoring the entire removed run.
+        let score = f.score();
+        let mut next = self.connected(&active);
+        let mut slow = (0..active.len())
+            .filter(|&i| next.depth[i] > score.2)
+            .collect::<Vec<_>>();
+        slow.sort_unstable_by_key(|&i| Reverse(next.depth[i]));
+        for i in slow {
+            if next.depth[i] <= score.2 {
+                continue;
+            }
+            let point = Demand {
+                sites: vec![i],
+                span: Vec::new(),
+            };
+            let Some(path) = self.bridge(&next, &point, score.2) else {
+                return;
+            };
+            for p in path {
+                active[p] = true;
+            }
+            next = self.connected(&active);
+        }
+        self.prune(&mut next);
+        let value = next.score();
+        if value.1 < score.1 && value.2 <= score.2 && value < score && !next.cover.contains(&0) {
+            *f = next;
+        }
+    }
+
     fn prune(&self, f: &mut Forest) {
         let mut order = (0..self.tiles.len())
             .filter(|&i| f.depth[i] > 0 && !self.tiles[i].fixed)
@@ -520,6 +647,164 @@ pub(super) fn refine(b: &mut Board, base: &Board, size: P) -> Answer<()> {
     let best = grid.optimize(initial);
     grid.confine(b, size, &best);
     let best = grid.polish(best);
+    install(b, size, &best)
+}
+
+/// Reconnect the service edge as part of the same cover problem as the
+/// machine contacts. The deepest possible shortest path is a lower bound
+/// on the thermal radius of any cover that retains the full edge.
+pub(super) fn boundary(b: &mut Board, size: P, share: bool) -> Answer<()> {
+    let (mut grid, mut best) = Grid::build(b, &Board::default(), size);
+    grid.link_towers(b, size);
+    let (lo, hi) = super::coupling::outline(b).unwrap_or_else(|| b.bounds());
+    let mut boundary = super::perimeter::path(b, lo, hi).ok_or("供热塔接口朝向不匹配")?;
+    boundary.sort_unstable_by_key(|p| p.index(size.0));
+    for p in boundary {
+        let i = p.index(size.0);
+        if best.depth[i] > 0 {
+            let tile = &mut grid.tiles[i];
+            tile.fixed = true;
+            tile.hits.push(grid.groups.len());
+            grid.groups.push(Demand {
+                sites: vec![i],
+                span: Vec::new(),
+            });
+            best.cover.push(1);
+        }
+    }
+    grid.prune(&mut best);
+    let least = grid
+        .groups
+        .iter()
+        .map(|g| {
+            g.sites
+                .iter()
+                .chain(&g.span)
+                .map(|&i| grid.lower[i])
+                .filter(|&d| d > 0)
+                .min()
+                .unwrap_or_default()
+        })
+        .max()
+        .unwrap_or_default();
+    let mut active = best.depth.iter().map(|&d| d > 0).collect::<Vec<_>>();
+    let mut order = (0..active.len())
+        .filter(|&i| grid.lower[i] > 0)
+        .collect::<Vec<_>>();
+    order.sort_unstable_by_key(|&i| (grid.lower[i], i));
+    let mut route = vec![(0usize, 0usize); active.len()];
+    // Choose a shortest route to each service point, paying only for
+    // vacant positions. Reusing a segment can serve many boundary cells.
+    for &i in &order {
+        let (cost, prev) = grid.tiles[i]
+            .edges
+            .iter()
+            .filter(|&&j| grid.lower[j] > 0 && grid.lower[j] + 1 == grid.lower[i])
+            .map(|&j| (route[j].0, j))
+            .min()
+            .unwrap_or((0, i));
+        route[i] = (cost + usize::from(!active[i]), prev);
+    }
+    let mut ends = order
+        .iter()
+        .copied()
+        .filter(|&i| best.depth[i] > least)
+        .collect::<Vec<_>>();
+    ends.sort_unstable_by_key(|&i| Reverse((best.depth[i] - grid.lower[i], best.depth[i])));
+    for end in ends {
+        if best.depth[end] <= least {
+            continue;
+        }
+        let mut i = end;
+        loop {
+            active[i] = true;
+            if best.depth[i] == grid.lower[i] || route[i].1 == i {
+                break;
+            }
+            i = route[i].1;
+        }
+        best = grid.connected(&active);
+    }
+    // Locate the first usable source-to-feeder chain at the optimistic
+    // depths of the vacant grid. A slower contact on the opposite side
+    // of a machine is not interchangeable during initial thaw.
+    let contacts = |e: &Entity| {
+        tiles(e.pos, e.size + P(2, 2))
+            .filter(move |&p| p.inside(size))
+            .map(move |p| p.index(size.0))
+    };
+    let lower = |e: &Entity| {
+        if e.contact()
+            .any(|p| b.get(p).is_some_and(|q| q.name == TOWER))
+        {
+            return 0;
+        }
+        contacts(e)
+            .map(|i| grid.lower[i])
+            .filter(|&d| d > 0)
+            .min()
+            .unwrap_or(0)
+    };
+    if let Some(chain) = super::bootstrap::chain(b, lower) {
+        let mut terminals = Vec::new();
+        for id in chain.devices {
+            let e = &b.entities[id];
+            if e.external()
+                || e.contact()
+                    .any(|p| b.get(p).is_some_and(|q| q.name == TOWER))
+            {
+                continue;
+            }
+            let Some((d, _, end)) = contacts(e)
+                .map(|i| (grid.lower[i], route[i].0, i))
+                .filter(|&(d, _, _)| d > 0)
+                .min()
+            else {
+                continue;
+            };
+            let current = contacts(e)
+                .map(|i| best.depth[i])
+                .filter(|&v| v > 0)
+                .min()
+                .unwrap_or(0);
+            if current > chain.depth || current > d * 2 {
+                terminals.push((Reverse(current - d), id, end));
+            }
+        }
+        terminals.sort_unstable();
+        for (_, id, end) in terminals {
+            let mut i = end;
+            loop {
+                active[i] = true;
+                if best.depth[i] == grid.lower[i] || route[i].1 == i {
+                    break;
+                }
+                i = route[i].1;
+            }
+            best = grid.connected(&active);
+            let limit = best.depth[end];
+            let sites = contacts(&b.entities[id])
+                .filter(|&j| best.depth[j] > 0 && best.depth[j] <= limit)
+                .collect::<Vec<_>>();
+            for &j in &sites {
+                grid.tiles[j].hits.push(grid.groups.len());
+            }
+            best.cover.push(sites.len());
+            grid.groups.push(Demand {
+                sites,
+                span: vec![],
+            });
+        }
+    }
+    grid.prune(&mut best);
+    grid.thin_cycles(&mut best);
+    if share {
+        grid.corridors(b, size, &mut best);
+    }
+    install(b, size, &best)
+}
+
+fn install(b: &mut Board, size: P, best: &Forest) -> Answer<()> {
     let mut remove = BTreeSet::new();
     for (i, &d) in best.depth.iter().enumerate() {
         let p = P(i as i32 % size.0, i as i32 / size.0);
@@ -536,3 +821,62 @@ pub(super) fn refine(b: &mut Board, base: &Board, size: P) -> Answer<()> {
 #[cfg(test)]
 #[path = "forest_tests.rs"]
 mod tests;
+
+/// Lower bound on the thermal radius after reserving a service pad.
+/// Evaluate the same set of consumers for each placement, including
+/// fixed edge contacts. All remaining free cells are available to route.
+pub(crate) struct Access {
+    grid: Grid,
+    width: i32,
+    edge: Vec<usize>,
+}
+impl Access {
+    pub(crate) fn new(b: &Board, size: P) -> Self {
+        let bounds = super::coupling::outline(b).unwrap_or_else(|| b.bounds());
+        // Underground interfaces leave the heat path continuous across
+        // provisional loader positions before the adapters are installed.
+        let mut skeleton = b.clone();
+        if super::perimeter::covered(b) {
+            for e in skeleton.entities.iter_mut().filter(|e| e.external()) {
+                e.name = HEAT.to_owned();
+            }
+        }
+        let (grid, _) = Grid::build(&skeleton, &Board::default(), size);
+        let edge = super::perimeter::path(b, bounds.0, bounds.1)
+            .unwrap_or_else(|| super::perimeter::frame(bounds.0, bounds.1).collect())
+            .into_iter()
+            .filter(|&p| b.get(p).is_some_and(|e| e.name == HEAT))
+            .map(|p| p.index(size.0))
+            .collect();
+        Self {
+            grid,
+            width: size.0,
+            edge,
+        }
+    }
+
+    pub(crate) fn radius(&self, pads: impl Iterator<Item = P>) -> usize {
+        let mut allowed = vec![true; self.grid.tiles.len()];
+        for p in pads {
+            allowed[p.index(self.width)] = false;
+        }
+        let distance = self.grid.distances(&allowed);
+        let demands = self.grid.groups.iter().map(|g| {
+            g.sites
+                .iter()
+                .chain(&g.span)
+                .map(|&i| distance[i])
+                .filter(|&d| d > 0)
+                .min()
+                .unwrap_or(usize::MAX)
+        });
+        let edge = self.edge.iter().map(|&i| {
+            if distance[i] > 0 {
+                distance[i]
+            } else {
+                usize::MAX
+            }
+        });
+        edge.chain(demands).max().unwrap_or(0)
+    }
+}

@@ -209,7 +209,7 @@ fn hardware(b: &Board, m: &mut Value, platform: bool) {
     } else {
         (width - 106).max(0) * (height - 106).max(0)
     });
-    let mut ports = b
+    let ports = b
         .entities
         .iter()
         .filter(|e| e.name == "roboport")
@@ -229,21 +229,7 @@ fn hardware(b: &Board, m: &mut Value, platform: bool) {
         .collect::<Vec<_>>();
     m["switches_in_network"] = json!(distances.iter().filter(|&&d| d <= 25.).count());
     m["switch_distances"] = json!(distances);
-    let mut networks = 0;
-    while let Some(p) = ports.pop() {
-        networks += 1;
-        let mut stack = vec![p];
-        while let Some(p) = stack.pop() {
-            ports.retain(|&q| {
-                let P(x, y) = p - q;
-                let linked = x.abs().max(y.abs()) <= 50;
-                if linked {
-                    stack.push(q);
-                }
-                !linked
-            });
-        }
-    }
+    let networks=crate::power::ports::network_count(ports);
     m["robot_networks"] = json!(networks);
 }
 

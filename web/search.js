@@ -42,6 +42,7 @@ export function searchSession(config, coordinator, requested, reference) {
   let reason = "";
   let near_miss = null;
   let unique = 0;
+  let placements = 0;
   let improvements = 0;
   let last_improvement = null;
   let best_metrics = null;
@@ -81,6 +82,7 @@ export function searchSession(config, coordinator, requested, reference) {
     threads: Math.max(threads, active.size),
     fallback,
     unique,
+    placements,
     improvements,
     last_improvement,
     best_metrics,
@@ -282,6 +284,7 @@ export function searchSession(config, coordinator, requested, reference) {
     const stats = summary.search ?? summary;
     solved = stats.solved;
     unique = stats.unique ?? (solved <= 1 ? solved : null);
+    placements = stats.placements ?? (unique <= 1 ? unique : null);
     improvements = stats.improvements ?? improvements + Number(changed && trial != null);
     last_improvement = stats.last_improvement ?? (changed ? completed : last_improvement);
     best_metrics = stats.best_metrics ?? summary.metrics ?? layout?.metrics ?? best_metrics;

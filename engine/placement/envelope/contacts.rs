@@ -280,6 +280,12 @@ impl Contacts {
                 }
             }
         }
+        if elastic && b.entities.iter().any(|e|e.name==HEAT) {
+            for &(a,z) in extend.keys() {
+                avoid.push((z,a,0));
+            }
+            super::services::thermal(b,axis,&mut uf,&mut seams,&mut avoid)?;
+        }
         let mut map=vec![usize::MAX;b.entities.len()];
         let mut count=0;
         let groups=(0..b.entities.len()).map(|i|{

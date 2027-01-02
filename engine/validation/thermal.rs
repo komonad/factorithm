@@ -104,7 +104,7 @@ fn supply(b: &Board, tower: &Entity, left: i32, target: i64) -> Result<(String, 
             && b.get(pickup).is_some_and(|e| {
                 e.d == E && BeltTier::by_name(&e.name).is_some_and(|tier| e.name == tier.ground)
             });
-        if seed > 0 && !adapter {
+        if seed > 0 && !adapter && crate::heat::buried_supply(b, pickup) != Some(source.pos) {
             return Err(format!("点火塔缺少直连燃料带 {p:?}"));
         }
         return Ok((fuel.to_owned(), source.pos, pickup == source.pos, seed));

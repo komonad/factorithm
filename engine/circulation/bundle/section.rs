@@ -43,8 +43,7 @@ impl Layout {
 fn output_pair(c: &Cycle<'_>, f: &mut Frame, pitch: i32) -> Answer<Board> {
     // A one-sided cooler frees the discharge end for the two side feeds.
     // Verify each row on its own, including asymmetric beacon coverage.
-    if f.buffered {
-        f.inlet_cooling = true;
+    if f.inlet_cooling {
         f.last = f.first + pitch * f.count;
         let mut pair = Board::default();
         if strip::fold::product(&mut pair, c, f, 0, 1).is_ok()
@@ -91,12 +90,15 @@ fn stagger(span: i32) -> i32 {
 
 /// An opposing product bank supplies its own outer and inner clearance.
 /// The fuel line shares the near return corridor with the tower taps.
-fn section(c: &Cycle<'_>, template: &Frame) -> Answer<Layout> {
+fn template_pair(c: &Cycle<'_>, template: &Frame) -> (Frame, i32) {
     let p = c.product;
     let mut f = template.clone();
     let product_pitch = machine(p) + 1;
+    if !f.spread_headers {
+        f.inlet_cooling = c.job.discharge != "straight";
+    }
     f.spread_headers = true;
-    let loss = if f.buffered {
+    let loss = if f.inlet_cooling || f.buffered {
         p.capacity(5) - p.capacity(4)
     } else {
         0.
@@ -105,9 +107,130 @@ fn section(c: &Cycle<'_>, template: &Frame) -> Answer<Layout> {
     f.count = 2 * pairs.max(1);
     f.first = 0;
     f.mid = 0;
+    (f, product_pitch)
+}
+
+// A return tee may share the beacon row. An inset beacon covers
+// both middle pickup positions, leaving the edges of the machine face.
+pub(super) fn shared_edge(c: &Cycle<'_>, pitch: i32) -> Option<i32> {
+    let arm = crate::inserters::pickup();
+    let db = data();
+    let mut duty = 0.;
+    let mut materials = 0;
+    for (k, amount) in &c.product.inputs {
+        if db.is_fluid(k) {
+            continue;
+        }
+        materials += 1;
+        let batch = crate::inserters::hand_capacity(arm).min(db.stack(k));
+        let speed = crate::inserters::belt_service(arm, k, true, batch);
+        if speed <= EPS {
+            return None;
+        }
+        duty += amount * c.product.capacity(5) / speed;
+    }
+    if materials != 2 || duty > 1. + EPS || arm == STACK {
+        return None;
+    }
+    let clearance = dimensions(BEACON, N).0 / 2 + 1;
+    let reach = BeltTier::by_layer(1)?.routing_reach();
+    (clearance..=machine(c.product) / 2).find(|&edge| pitch + edge * 2 <= reach)
+}
+
+pub(super) fn profiles(c: &Cycle<'_>, template: &Frame) -> Vec<Frame> {
+    let first = contact(c.product) + 2;
+    let mut choices = vec![];
+    for inlet_only in [true, false] {
+        if inlet_only && c.job.discharge == "straight" {
+            continue;
+        }
+        let mut profile = template.clone();
+        profile.spread_headers = true;
+        profile.inlet_cooling = inlet_only;
+        let (base, pitch) = template_pair(c, &profile);
+        let shared = shared_edge(c, pitch);
+        let headers = |limit| {
+            let mut domain = Vec::new();
+            for depth in first..=limit {
+                for shift in -1i32..=1 {
+                    if depth == limit && shift != 0 {
+                        continue;
+                    }
+                    domain.push((depth, shift, None));
+                    if shared.is_some() {
+                        domain.push((depth, shift, shared));
+                    }
+                }
+            }
+            domain
+        };
+        let inside_choices = headers(base.inner_header);
+        for (outside, dx, outer) in headers(base.outer_header) {
+            for &(inside, dy, inner) in &inside_choices {
+                let mut test = base.clone();
+                test.header_shift = [dy, dx];
+                test.outer_header = outside;
+                test.inner_header = inside;
+                test.feed_edge = [inner, outer];
+                let Ok(mut plate) = output_pair(c, &mut test, pitch) else {
+                    continue;
+                };
+                if test.inlet_cooling != inlet_only {
+                    continue;
+                }
+                let (lo, hi) = plate.bounds();
+                if (dx == 0
+                    && dy == 0
+                    && inside == base.inner_header
+                    && outside == base.outer_header
+                    && inner.is_none()
+                    && outer.is_none())
+                    || crate::heat::prepare(&mut plate, 0)
+                {
+                    // A straight inner feed can clear the makeup regulator
+                    // when the near aisle includes the full tank footprint.
+                    let feed = inner_offset(lo) - contact(c.product);
+                    let regulator = contact(c.makeup) + dimensions("storage-tank", N).1;
+                    let height = required_height(c, inner_offset(lo) + hi.1);
+                    let excess = c
+                        .job
+                        .max_interface
+                        .map_or(0, |limit| (height - limit).max(0));
+                    if !c.job.best_effort && excess > 0 {
+                        continue;
+                    }
+                    choices.push((
+                        (
+                            excess,
+                            height,
+                            (regulator - feed).max(0),
+                            !inlet_only,
+                            test.feed_edge.iter().filter(|e| e.is_none()).count(),
+                            Reverse(inside),
+                            dx.abs() + dy.abs(),
+                        ),
+                        test,
+                    ));
+                }
+            }
+        }
+    }
+    choices.sort_by_key(|(score, f)| (*score, Reverse(f.header_shift[0])));
+    choices.into_iter().map(|(_, f)| f).collect()
+}
+fn required_height(c: &Cycle<'_>, mid: i32) -> i32 {
+    2 * mid - 1 + 2 * i32::from(crate::heat::perimeter::preferred(c.job))
+}
+
+fn inner_offset(low: P) -> i32 {
+    dimensions(TOWER, N).1 / 2 + 2 - low.1
+}
+
+fn section(c: &Cycle<'_>, template: &Frame) -> Answer<Layout> {
+    let (mut f, product_pitch) = template_pair(c, template);
     let slice = output_pair(c, &mut f, product_pitch)?;
     let (low, high) = slice.bounds();
-    let inner = dimensions(TOWER, N).1 / 2 + 2 - low.1;
+    let inner = inner_offset(low);
     f.mid = inner + high.1;
     let beacon = dimensions(BEACON, N);
     let furnace_pitch = machine(c.smelt) + 1;
@@ -194,6 +317,10 @@ fn margin(c: &Cycle<'_>, l: &Layout, sites: &[P]) -> Option<i32> {
     if c.refining.capacity(hits) + EPS < c.refining.runs_s {
         return None;
     }
+    let maker = P(l.makeup, l.f.mid + contact(c.makeup));
+    if c.makeup.capacity(covers(c.makeup, maker, sites)) + EPS < c.makeup.runs_s {
+        return None;
+    }
     let need = c.smelt.runs_s / 2. * 1.05;
     let mut least = f64::INFINITY;
     for side in [-1, 1] {
@@ -215,7 +342,11 @@ fn margin(c: &Cycle<'_>, l: &Layout, sites: &[P]) -> Option<i32> {
 
 pub(super) fn layouts(c: &Cycle<'_>, template: &Frame) -> Answer<Vec<Layout>> {
     let core = section(c, template)?;
-    if c.job.max_interface.is_some_and(|h| h < 2 * core.f.mid - 1) {
+    if !c.job.best_effort
+        && c.job
+            .max_interface
+            .is_some_and(|h| h < required_height(c, core.f.mid))
+    {
         return Err("接口侧无法放入对向供料单元".into());
     }
     let width = dimensions(BEACON, N).0;
@@ -231,7 +362,8 @@ pub(super) fn layouts(c: &Cycle<'_>, template: &Frame) -> Answer<Vec<Layout>> {
             l.f.first = l.trunk + width + contact(c.cooling) - 1;
             l.f.last = l.f.first + l.product_pitch * (l.f.count + i32::from(!l.f.inlet_cooling));
             let mut board = Board::default();
-            let Ok(tap) = bank(&mut board, c, &l, 1, 0) else {
+            let test = bank(&mut board, c, &l, 1, 0);
+            let Ok(tap) = test else {
                 continue;
             };
             let row = l.f.mid + l.refine;

@@ -600,18 +600,22 @@ impl Board {
         self.add(TURBO, p, d, json!({}))
     }
     pub fn underground(&mut self, a: P, b: P, d: u8, layer: usize) -> Answer<()> {
-        self.tunnel(a, b, d, layer, false)
+        self.tunnel(a, b, d, layer, false, BeltTier::routing_reach)
+    }
+    /// Once tiers have been installed a layer denotes the actual item grade.
+    pub(crate) fn installed_span(&mut self, a: P, b: P, d: u8, layer: usize) -> Answer<()> {
+        self.tunnel(a, b, d, layer, false, BeltTier::reach)
     }
     pub fn connect_socket(&mut self, a: P, b: P, d: u8) -> Answer<()> {
-        self.tunnel(a, b, d, 3, true)
+        self.tunnel(a, b, d, 3, true, BeltTier::routing_reach)
     }
-    fn tunnel(&mut self, a: P, b: P, d: u8, layer: usize, on_port: bool) -> Answer<()> {
+    fn tunnel(&mut self, a: P, b: P, d: u8, layer: usize, on_port: bool, reach_of: fn(BeltTier) -> i32) -> Answer<()> {
         let (reach, belt) = if layer == 3 {
             (data().pipe_reach, None)
         } else {
             let tier =
                 BeltTier::by_layer(layer).ok_or_else(|| format!("未知的地下线路层 {layer}"))?;
-            (tier.routing_reach(), Some(tier.underground))
+            (reach_of(tier), Some(tier.underground))
         };
         let span = a.distance(b);
         if d > W || !(1..=reach).contains(&span) || a.step(d, span) != b {
